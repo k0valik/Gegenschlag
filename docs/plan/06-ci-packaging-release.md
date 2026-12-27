@@ -16,7 +16,17 @@ Current root workflows:
   tests with `--locked`, and `cargo build --workspace --locked --release`.
 - Both support `workflow_dispatch`; push runs only on `main` (path-filtered) and PRs are path-filtered
   too, so unrelated commits do not re-run every workflow. Actions are pinned by full commit SHA.
-
+- Security/supply-chain automation:
+  - `renovate.json` (Renovate GitHub App required on the repo): weekly grouped dependency updates
+    (npm, cargo, GitHub Actions), 7-day `minimumReleaseAge`, major updates gated via the dependency
+    dashboard, separate immediate vulnerability-alert PRs, lockfile maintenance and digest pinning
+    for actions.
+  - `.github/workflows/dependency-review.yml`: blocks high-severity dependency changes in PRs.
+  - `.github/workflows/codeql.yml`: JavaScript/TypeScript CodeQL analysis on main/PR/weekly schedule.
+  - `ci-js.yml` also runs `pnpm audit --audit-level high`; pnpm 7-day release-age policy and build-script
+    allowlist remain in `pnpm-workspace.yaml`.
+- Note: Rust dependency vulnerability scanning beyond GitHub/Dependabot/Renovate advisory coverage is
+  a candidate follow-up (e.g. cargo-audit/OSV scanner), not yet wired.
 ### Proposed jobs (broader release pipeline) 
 
 - **JS / Electron check** (Ubuntu + Windows): `pnpm install --frozen-lockfile`, syntax/lint/format

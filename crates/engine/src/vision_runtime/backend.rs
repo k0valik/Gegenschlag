@@ -1022,8 +1022,6 @@ pub fn apply_selection_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::vision::runtime::OcrRequest;
-
     #[test]
     fn pin_verification_detects_mismatch_without_path_leak() {
         let tmp = tempfile::tempdir().unwrap();
