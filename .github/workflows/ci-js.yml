@@ -1,22 +1,6 @@
 name: CI (JS)
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'src/**'
-      - 'tests/**'
-      - 'scripts/**'
-      - 'package.json'
-      - 'pnpm-lock.yaml'
-      - 'pnpm-workspace.yaml'
-      - '.oxfmtrc.json'
-      - '.oxlintrc.json'
-      - 'resources/runtime-dependencies/**'
-      - 'crates/recording/scripts/**'
-      - 'licenses/**'
-      - 'THIRD-PARTY-NOTICES.md'
-      - '.github/workflows/ci-js.yml'
   pull_request:
     paths:
       - 'src/**'
@@ -33,7 +17,7 @@ on:
       - 'THIRD-PARTY-NOTICES.md'
       - '.github/workflows/ci-js.yml'
   workflow_dispatch:
-
+  workflow_call:
 permissions:
   contents: read
 
@@ -95,9 +79,5 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-      - name: Audit npm dependencies (report only)
-        shell: bash
-        run: |
-          if ! pnpm audit --audit-level high; then
-            echo "::warning::pnpm audit reported vulnerabilities or failed; continuing as a report-only check."
-          fi
+      - name: Audit npm dependencies
+        run: pnpm audit --audit-level high

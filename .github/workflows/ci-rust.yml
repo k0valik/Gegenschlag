@@ -1,16 +1,6 @@
 name: CI (Rust)
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain.toml'
-      - 'crates/**'
-      - 'replay/**'
-      - 'tools/map-export/**'
-      - '.github/workflows/ci-rust.yml'
   pull_request:
     paths:
       - 'Cargo.toml'
@@ -21,7 +11,11 @@ on:
       - 'tools/map-export/**'
       - '.github/workflows/ci-rust.yml'
   workflow_dispatch:
-
+  workflow_call:
+    inputs:
+      run-release-build:
+        type: boolean
+        default: true
 permissions:
   contents: read
 
@@ -73,5 +67,6 @@ jobs:
         shell: bash
         run: cargo test --workspace --locked
       - name: Build release
+        if: ${{ github.event_name != 'workflow_call' || inputs.run-release-build }}
         shell: bash
         run: cargo build --workspace --locked --release

@@ -9,30 +9,42 @@ Current root workflows:
 
 - `.github/workflows/ci-js.yml` — `CI (JS)`, path-filtered to JS/app/manifest/helper-script paths,
   runs on `ubuntu-latest` and `windows-latest` with Node `26.15.1` and pnpm caching:
-  frozen-lockfile install, `node --check` syntax sweep, oxlint, oxfmt check, full JS test suite.
+  frozen-lockfile install, `node --check` syntax sweep, oxlint, oxfmt check, full JS test suite, and
+  `pnpm audit --audit-level high`.
 - `.github/workflows/ci-rust.yml` — `CI (Rust)`, path-filtered to Cargo/crates/replay/tools paths,
   runs on `ubuntu-latest` and `windows-latest` with pinned Rust `1.100.1`, `Swatinem/rust-cache` and
   Linux replay system deps: `cargo fmt --all --check`, workspace clippy with `-D warnings`, workspace
   tests with `--locked`, and `cargo build --workspace --locked --release`.
-- Both support `workflow_dispatch`; push runs only on `main` (path-filtered) and PRs are path-filtered
-  too, so unrelated commits do not re-run every workflow. Actions are pinned by full commit SHA.
+- **Frequency:** normal CI runs on path-filtered pull requests, `workflow_dispatch`, or when called
+  by the release workflow — **not on every push/commit**. Full Windows/Linux builds are avoided on
+  routine pushes; weekly scheduled workflows cover CodeQL, OSV-Scanner and upstream runtime watch.
+  Actions are pinned by full commit SHA.
+- `.github/workflows/release.yml` — tag `v*` or manual `workflow_dispatch`: calls the full JS + Rust
+  validation workflows first (Rust release build skipped in validation because the package job
+  builds release binaries), checks tag matches `package.json`, builds Windows NSIS + Linux AppImage
+  packages, uploads artifacts, and on tag pushes downloads/attests/publishes the GitHub Release.
 - Security/supply-chain automation:
   - `renovate.json` (Renovate GitHub App required on the repo): weekly grouped dependency updates
     (npm, cargo, GitHub Actions), 7-day `minimumReleaseAge`, major updates gated via the dependency
     dashboard, lockfile maintenance and digest pinning for actions. Immediate security updates are
     left to GitHub's built-in Dependabot security updates, so Renovate vulnerability alerts are
     disabled to avoid duplicate PRs.
-  - Security scanners are report-only / non-blocking: OSV-Scanner uses `fail-on-vuln: false`,
-    dependency-review uses `warn-only: true`, and `pnpm audit` runs as a warning-only job. They surface
-    findings without failing normal CI.
+  - Security thresholds: high/critical dependency findings fail (`dependency-review` fails PRs at
+    `high`; `pnpm audit --audit-level high` fails high/critical npm findings); lower/medium findings
+    are surfaced as warnings/report comments. OSV-Scanner is report-only (`fail-on-vuln: false`,
+    SARIF/artifact/summary) because its v1.7.1 reusable action only supports fail-on-any-vuln, not a
+    severity threshold; Dependabot security updates remain enabled for vulnerability PRs.
   - `.github/workflows/upstream-watch.yml` + `scripts/check-upstream-dependencies.js`: scheduled
     weekly (and manual) read-only check of pinned external runtime upstreams (HLAE, FFmpeg-Builds,
     awpy-data, OBS, MNN, demoparser npm release, OCR runtime commits, Node LTS). Creates/updates a
     single `upstream-watch` issue when a newer release is available; does not edit pins or download
     binaries automatically because URLs/sizes/SHA-256/layout must be re-vetted together.
-  - `.github/workflows/osv-scanner.yml`: OSV-Scanner on push/PR/weekly schedule.
-  - `.github/workflows/dependency-review.yml`: blocks high-severity dependency changes in PRs.
-  - `.github/workflows/codeql.yml`: JavaScript/TypeScript CodeQL analysis on main/PR/weekly schedule.
+  - `.github/workflows/osv-scanner.yml`: OSV-Scanner on PR/merge_group/weekly schedule/manual (not
+    every push).
+  - `.github/workflows/dependency-review.yml`: fails PRs on high/critical dependency changes;
+    medium/lower are reported as warnings.
+  - `.github/workflows/codeql.yml`: JavaScript/TypeScript CodeQL analysis on PR/weekly schedule/manual
+    (not every push).
   - `ci-js.yml` also runs `pnpm audit --audit-level high`; pnpm 7-day release-age policy and build-script
     allowlist remain in `pnpm-workspace.yaml`.
   - `crates/engine/scripts/ocr` validation-only Python/Cargo probe pins were bumped/cleaned
