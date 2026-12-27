@@ -30,6 +30,24 @@ test('fixture runtime-dependency manifest validates and preserves exact pins', (
     findDependency(manifest, 'ffmpeg').targets['win32-x64'].sha256,
     '81085b0f9ab1bebfa9cb4431d81a3843213ceac813d132cb05ac94510ae26117'
   );
+  const ffmpegWin = resolvePlatform(manifest, 'ffmpeg', 'win32-x64');
+  assert.deepEqual(ffmpegWin.download.checksums, {
+    type: 'sha256-list',
+    url: 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-21-12-44/checksums.sha256',
+    file: 'ffmpeg-N-130505-g065ec55e1d-win64-gpl-shared.zip'
+  });
+  const ffmpegLinux = resolvePlatform(manifest, 'ffmpeg', 'linux-x64');
+  assert.equal(ffmpegLinux.download.checksums.file, 'ffmpeg-N-130505-g065ec55e1d-linux64-gpl.tar.xz');
+  const hlaeWin = resolvePlatform(manifest, 'hlae', 'win32-x64');
+  assert.deepEqual(hlaeWin.download.signature, {
+    type: 'pgp-detached',
+    url: 'https://github.com/advancedfx/advancedfx/releases/download/v2.193.2/hlae_2_193_2.zip.asc'
+  });
+  assert.deepEqual(findDependency(manifest, 'recording-helper').pin.nodeChecksums, {
+    type: 'sha256-list',
+    url: 'https://nodejs.org/dist/v26.15.1/SHASUMS256.txt',
+    file: 'win-x64/node.exe'
+  });
   assert.ok(findDependency(manifest, 'obs'));
   assert.ok(findDependency(manifest, 'ocr-small'));
   assert.equal(findDependency(manifest, 'pov-hook'), null, 'experimental POV hook is not in the production manifest');
@@ -161,6 +179,74 @@ test('manifest validator rejects schema drift, non-official origins, unsafe layo
       /root is not valid for archive "file"/
     ],
     ['download with external executor', m => (dep(m, 'hlae').executor = 'external-probe'), /download entries must use a download executor/],
+    ['checksum unknown type', m => (dep(m, 'ffmpeg').targets['win32-x64'].checksums.type = 'md5-list'), /checksums\.type must be one of/],
+    [
+      'checksum url non-https',
+      m =>
+        (dep(m, 'ffmpeg').targets['win32-x64'].checksums.url =
+          'http://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-21-12-44/checksums.sha256'),
+      /checksums\.url must be an exact https URL/
+    ],
+    [
+      'checksum url outside pinned origin',
+      m =>
+        (dep(m, 'ffmpeg').targets['win32-x64'].checksums.url =
+          'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/other/checksums.sha256'),
+      /checksums\.url must start with the official pinned origin prefix/
+    ],
+    [
+      'checksum url latest',
+      m =>
+        (dep(m, 'ffmpeg').targets['win32-x64'].checksums.url =
+          'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/latest/checksums.sha256'),
+      /checksums\.url must not use releases\/latest/
+    ],
+    [
+      'checksum unsafe entry file',
+      m => (dep(m, 'ffmpeg').targets['win32-x64'].checksums.file = '../checksums.sha256'),
+      /checksums\.file must be a safe relative checksum entry name/
+    ],
+    ['signature unknown type', m => (dep(m, 'hlae').targets['win32-x64'].signature.type = 'gpg'), /signature\.type must be one of/],
+    [
+      'signature url outside pinned origin',
+      m =>
+        (dep(m, 'hlae').targets['win32-x64'].signature.url =
+          'https://github.com/advancedfx/advancedfx/releases/download/v9.9.9/hlae_2_193_2.zip.asc'),
+      /signature\.url must start with the official pinned origin prefix/
+    ],
+    [
+      'signature bad fingerprint',
+      m => (dep(m, 'hlae').targets['win32-x64'].signature.keyFingerprint = 'not-hex'),
+      /keyFingerprint must be a 16, 40 or 64 character hex fingerprint/
+    ],
+    [
+      'checksums on bundled target',
+      m =>
+        (dep(m, 'demoparser2').targets['win32-x64'].checksums = {
+          type: 'sha256-list',
+          url: 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-21-12-44/checksums.sha256'
+        }),
+      /checksums is only valid for download targets/
+    ],
+    [
+      'signature on external target',
+      m =>
+        (dep(m, 'ocr-small').targets['linux-x64'].signature = {
+          type: 'pgp-detached',
+          url: 'https://github.com/advancedfx/advancedfx/releases/download/v2.193.2/hlae_2_193_2.zip.asc'
+        }),
+      /signature is only valid for download targets/
+    ],
+    [
+      'node checksum unknown type',
+      m => (dep(m, 'recording-helper').pin.nodeChecksums.type = 'md5-list'),
+      /pin\.nodeChecksums\.type must be one of/
+    ],
+    [
+      'node checksum outside official origin',
+      m => (dep(m, 'recording-helper').pin.nodeChecksums.url = 'https://example.invalid/SHASUMS256.txt'),
+      /pin\.nodeChecksums\.url must start with the official pinned origin prefix/
+    ],
     [
       'bundled with download executor',
       m => (dep(m, 'demoparser2').executor = 'builtin-download'),
@@ -206,6 +292,7 @@ test('manifest diff reports added, removed, changed and unchanged dependencies',
   hlae.source = `${ORIGINS.hlae.sourcePrefix}v2.194.0`;
   hlae.targets['win32-x64'].url = `${ORIGINS.hlae.downloadPrefix}v2.194.0/hlae_2_194_0.zip`;
   hlae.targets['win32-x64'].sha256 = '1'.repeat(64);
+  hlae.targets['win32-x64'].signature.url = `${ORIGINS.hlae.downloadPrefix}v2.194.0/hlae_2_194_0.zip.asc`;
   next.dependencies = next.dependencies.filter(entry => entry.id !== 'ocr-medium');
   next.dependencies.push({
     id: 'extra-asset',

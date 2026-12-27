@@ -6,6 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const { verifyFile, downloadFile } = require('./pinned-download');
+const { validateChecksumsMetadata, parseSha256List, checksumForEntry } = require('../src/lib/runtimeDependencyVerification');
 
 const MANIFEST_PATH = path.join(__dirname, '..', 'resources', 'runtime-dependencies', 'manifest.json');
 const DEFAULT_CACHE_NAME = path.join('build', 'node');
@@ -35,7 +36,8 @@ function loadNodePin(manifestPath = MANIFEST_PATH) {
         url: pin.nodeUrl,
         fileName: pin.nodeFileName,
         size: pin.nodeSize,
-        sha256: pin.nodeSha256
+        sha256: pin.nodeSha256,
+        ...(pin.nodeChecksums ? { checksums: { ...pin.nodeChecksums } } : {})
       }
     }
   };
@@ -78,6 +80,13 @@ function verifyPin(pin = PIN) {
     }
     if (typeof target.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(target.sha256)) {
       fail(`targets.${platform}.sha256 must be a 64-character lowercase SHA-256`);
+    }
+    if (target.checksums !== undefined) {
+      const errors = validateChecksumsMetadata(target.checksums, {
+        label: `targets.${platform}.checksums`,
+        allowedPrefix: pin.source
+      });
+      if (errors.length) fail(errors.join('; '));
     }
   }
   return pin;
@@ -132,6 +141,51 @@ function verifyNodeExe(file, { platform = 'win32', pin = PIN } = {}) {
   return { ...target, version: pin.version, file };
 }
 
+async function defaultFetchChecksums(url) {
+  const res = await fetch(url, {
+    redirect: 'follow',
+    headers: { 'User-Agent': 'gegenschlag' }
+  });
+  if (!res.ok) throw new Error(`Node.js upstream checksum list request failed (HTTP ${res.status}): ${url}`);
+  const text = await res.text();
+  if (typeof text !== 'string' || text.length > 1024 * 1024) {
+    throw new Error(`Node.js upstream checksum list is invalid or too large: ${url}`);
+  }
+  return text;
+}
+
+// Verifies the pinned SHA-256 against the official upstream checksum list entry before downloading
+// the build-time Node.js executable. Fail closed on fetch/parse/missing-entry/mismatch errors.
+async function verifyChecksumListEntry(target, { fetchImpl = defaultFetchChecksums, log = () => {} } = {}) {
+  if (!target?.checksums) return null;
+  const checksums = target.checksums;
+  if (checksums.type !== 'sha256-list') {
+    throw new Error(`Unsupported Node.js upstream checksum type: ${checksums.type}`);
+  }
+  let text;
+  try {
+    text = await fetchImpl(checksums.url);
+  } catch (error) {
+    throw new Error(`Could not fetch Node.js upstream checksum list ${checksums.url}: ${error?.message || error}`);
+  }
+  let entries;
+  try {
+    entries = parseSha256List(text);
+  } catch (error) {
+    throw new Error(`Node.js upstream checksum list could not be parsed: ${error?.message || error}`);
+  }
+  const file = checksums.file || target.fileName;
+  const upstream = checksumForEntry(entries, file);
+  if (!upstream) {
+    throw new Error(`Node.js upstream checksum list has no entry for ${file}.`);
+  }
+  if (upstream !== target.sha256.toLowerCase()) {
+    throw new Error(`Node.js upstream checksum for ${file} does not match the manifest-pinned SHA-256.`);
+  }
+  log(`verified upstream checksum entry for Node.js ${file}`);
+  return { type: checksums.type, url: checksums.url, file, sha256: upstream, verified: true };
+}
+
 async function ensureNodeExe({
   platform = 'win32',
   repoRoot = path.join(__dirname, '..'),
@@ -140,7 +194,8 @@ async function ensureNodeExe({
   pin = PIN,
   nodeExe,
   log = () => {},
-  downloadImpl = downloadFile
+  downloadImpl = downloadFile,
+  fetchChecksumsImpl = defaultFetchChecksums
 } = {}) {
   verifyPin(pin);
   const target = platformTarget(platform, pin);
@@ -159,6 +214,10 @@ async function ensureNodeExe({
   }
   const file = nodeCachePath({ platform, repoRoot, cacheDir, env, pin });
   if (!verifyFile(file, target)) {
+    if (target.checksums) {
+      log(`verifying upstream Node.js checksum list for ${target.fileName}`);
+      await verifyChecksumListEntry(target, { fetchImpl: fetchChecksumsImpl, log });
+    }
     if (fs.existsSync(file)) fs.rmSync(file, { force: true });
     await downloadImpl(target.url, file, { log, label: `Node.js ${pin.version} ${target.fileName}` });
     if (!verifyFile(file, target)) {
@@ -184,5 +243,6 @@ module.exports = {
   nodeCachePath,
   verifyNodeExe,
   ensureNodeExe,
-  ensureNodeAsset
+  ensureNodeAsset,
+  verifyChecksumListEntry
 };

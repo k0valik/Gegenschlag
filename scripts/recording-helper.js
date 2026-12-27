@@ -16,6 +16,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { loadEmbeddedManifest, findDependency } = require('../src/lib/runtimeDependencyManifest');
+const { validateChecksumsMetadata } = require('../src/lib/runtimeDependencyVerification');
 const nodeVendor = require('./node-vendor');
 
 const MANIFEST_PATH = path.join(__dirname, '..', 'resources', 'runtime-dependencies', 'manifest.json');
@@ -74,6 +75,13 @@ function verifyHelperPin(pin = HELPER_PIN) {
   }
   if (!SHA256_RE.test(pin.nodeSha256 || '')) fail('nodeSha256 must be a 64-character lowercase SHA-256');
   if (!Number.isInteger(pin.nodeSize) || pin.nodeSize <= 0) fail('nodeSize must be a positive integer');
+  if (pin.nodeChecksums !== undefined) {
+    const errors = validateChecksumsMetadata(pin.nodeChecksums, {
+      label: 'nodeChecksums',
+      allowedPrefix: `https://nodejs.org/dist/v${pin.nodeVersion}/`
+    });
+    if (errors.length) fail(errors.join('; '));
+  }
   return pin;
 }
 

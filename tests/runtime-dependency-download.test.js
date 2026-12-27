@@ -330,6 +330,44 @@ test('download target validation enforces allowlist origin, pinned URL, size, SH
       JSON.stringify(patch)
     );
   }
+  const checksumMeta = {
+    type: 'sha256-list',
+    url: 'https://github.com/pnxenopoulos/awpy-data/releases/download/2000955/checksums.sha256',
+    file: 'geometry.zip'
+  };
+  const signatureMeta = {
+    type: 'pgp-detached',
+    url: 'https://github.com/pnxenopoulos/awpy-data/releases/download/2000955/geometry.zip.asc'
+  };
+  const verifiedGood = fixtureEffective(payload, {
+    download: { ...good.download, checksums: checksumMeta, signature: signatureMeta }
+  });
+  assert.equal(validateDownloadTarget(verifiedGood), verifiedGood);
+  const metadataCases = [
+    [{ checksums: { ...checksumMeta, type: 'md5-list' } }, /checksums metadata\.type must be one of/],
+    [
+      { checksums: { ...checksumMeta, url: 'https://github.com/pnxenopoulos/awpy-data/releases/download/other/checksums.sha256' } },
+      /official pinned origin prefix/
+    ],
+    [
+      { checksums: { ...checksumMeta, url: 'http://github.com/pnxenopoulos/awpy-data/releases/download/2000955/checksums.sha256' } },
+      /exact https URL/
+    ],
+    [{ checksums: { ...checksumMeta, file: '../geometry.zip' } }, /checksums metadata\.file must be a safe/],
+    [{ signature: { ...signatureMeta, type: 'sigstore' } }, /signature metadata\.type must be one of/],
+    [
+      { signature: { ...signatureMeta, url: 'https://github.com/pnxenopoulos/awpy-data/releases/download/other/geometry.zip.asc' } },
+      /official pinned origin prefix/
+    ],
+    [{ signature: { ...signatureMeta, keyFingerprint: 'not-a-fingerprint' } }, /keyFingerprint must be/]
+  ];
+  for (const [patch, pattern] of metadataCases) {
+    assert.throws(
+      () => validateDownloadTarget({ ...good, download: { ...good.download, ...patch } }),
+      error => error.code === 'DOWNLOAD_TARGET_INVALID' && pattern.test(error.message),
+      JSON.stringify(patch)
+    );
+  }
   const fileGood = fixtureEffective(payload, {
     managedDir: 'obs',
     download: { ...good.download, archive: 'file', fileName: 'tool.bin', files: ['tool.bin'] }
@@ -338,6 +376,184 @@ test('download target validation enforces allowlist origin, pinned URL, size, SH
   delete fileGood.download.executable;
   assert.equal(validateDownloadTarget(fileGood), fileGood);
   assert.throws(() => validateDownloadTarget({ ...fileGood, download: { ...fileGood.download, fileName: '../x' } }), /safe plain fileName/);
+});
+
+test('upstream checksum metadata is fetched from the pinned origin and must equal the pinned SHA-256 before download', async () => {
+  const payload = makeZip([{ name: 'de_dust2.mesh', data: 'mesh' }]);
+  const digest = sha256(payload);
+  const checksumsUrl = 'https://github.com/pnxenopoulos/awpy-data/releases/download/2000955/checksums.sha256';
+  const assetUrl = 'https://github.com/pnxenopoulos/awpy-data/releases/download/2000955/geometry.zip';
+  const effectiveWith = meta => fixtureEffective(payload, { download: { checksums: { type: 'sha256-list', url: checksumsUrl, ...meta } } });
+
+  // Explicit declared entry name wins; the checksum list is fetched before the asset through the
+  // normal pinned-origin/redirect validation and the provenance marker records the verification.
+  const ok = makeDownloader({
+    payload,
+    fetchImpl: async url => {
+      if (url === checksumsUrl) {
+        return response(Buffer.from(`# upstream list\n${'0'.repeat(64)}  other.zip\n${digest}  geometry.zip\n`));
+      }
+      if (url === assetUrl) return response(payload);
+      throw new Error(`unexpected fetch ${url}`);
+    }
+  });
+  try {
+    const logs = [];
+    const result = await ok.downloader.downloadAndInstall(effectiveWith({ file: 'geometry.zip' }), {
+      onLog: message => logs.push(message)
+    });
+    assert.equal(result.ok, true);
+    assert.deepEqual(
+      ok.calls.map(call => call.url),
+      [checksumsUrl, assetUrl]
+    );
+    assert.equal(ok.calls[0].init.redirect, 'manual');
+    const marker = JSON.parse(fs.readFileSync(path.join(ok.dir, 'geometry', INSTALL_MARKER), 'utf8'));
+    assert.deepEqual(marker.verification.checksums, {
+      type: 'sha256-list',
+      url: checksumsUrl,
+      file: 'geometry.zip',
+      sha256: digest,
+      verified: true
+    });
+    assert.equal(result.record.verification.checksums.verified, true);
+    assert.ok(logs.some(line => /verified upstream checksum entry/.test(line)));
+  } finally {
+    ok.cleanup();
+  }
+
+  // Omitting `file` defaults to the downloaded asset basename from the pinned URL.
+  const byBasename = makeDownloader({
+    payload,
+    fetchImpl: async url => {
+      if (url === checksumsUrl) return response(Buffer.from(`${digest} *geometry.zip\n`));
+      return response(payload);
+    }
+  });
+  try {
+    const result = await byBasename.downloader.downloadAndInstall(effectiveWith({}));
+    assert.equal(result.ok, true);
+    const marker = JSON.parse(fs.readFileSync(path.join(byBasename.dir, 'geometry', INSTALL_MARKER), 'utf8'));
+    assert.equal(marker.verification.checksums.file, 'geometry.zip');
+  } finally {
+    byBasename.cleanup();
+  }
+
+  // Every fetch/parse/missing/mismatch failure fails closed before the asset download or extraction
+  // and leaves an existing managed installation untouched.
+  const dir = tempDir('demolab-dep-upstream-checksums-');
+  const existing = path.join(dir, 'geometry');
+  fs.mkdirSync(existing, { recursive: true });
+  fs.writeFileSync(path.join(existing, 'de_dust2.mesh'), 'existing-local-cache');
+  try {
+    const failures = [
+      {
+        fetch: async () => response(Buffer.from(`${'f'.repeat(64)}  geometry.zip\n`)),
+        code: 'DOWNLOAD_UPSTREAM_CHECKSUM_MISMATCH',
+        pattern: /does not match the manifest-pinned SHA-256/
+      },
+      {
+        fetch: async () => response(Buffer.from(`${digest}  other.zip\n`)),
+        code: 'DOWNLOAD_UPSTREAM_CHECKSUM_MISSING',
+        pattern: /no entry for geometry\.zip/
+      },
+      {
+        fetch: async () => response(Buffer.from('not a checksum line\n')),
+        code: 'DOWNLOAD_UPSTREAM_CHECKSUM_INVALID',
+        pattern: /could not be parsed/
+      },
+      {
+        fetch: async () => response(Buffer.from('# only comments\n')),
+        code: 'DOWNLOAD_UPSTREAM_CHECKSUM_INVALID',
+        pattern: /could not be parsed/
+      },
+      {
+        fetch: async () => response('nope', { status: 500 }),
+        code: 'DOWNLOAD_HTTP_ERROR',
+        pattern: /HTTP 500/
+      },
+      {
+        fetch: async () => response('', { status: 302, headers: { location: 'https://evil.example/checksums.sha256' } }),
+        code: 'DOWNLOAD_REDIRECT_REJECTED',
+        pattern: /allowlisted host/
+      }
+    ];
+    for (const item of failures) {
+      let assetFetches = 0;
+      const h = makeDownloader({
+        userData: dir,
+        payload,
+        fetchImpl: async (url, init) => {
+          if (url === assetUrl) {
+            assetFetches += 1;
+            return response(payload);
+          }
+          assert.equal(url, checksumsUrl);
+          return item.fetch(url, init);
+        }
+      });
+      await assert.rejects(h.downloader.downloadAndInstall(effectiveWith({ file: 'geometry.zip' })), error => {
+        assert.equal(error.code, item.code);
+        assert.match(error.message, item.pattern);
+        return true;
+      });
+      assert.equal(assetFetches, 0, 'asset must not be fetched after checksum verification failure');
+      assert.equal(h.calls.length, 1);
+      assert.equal(fs.readFileSync(path.join(existing, 'de_dust2.mesh'), 'utf8'), 'existing-local-cache');
+      assert.equal(
+        fs.existsSync(path.join(dir, 'dependencies', '.tmp')) ? fs.readdirSync(path.join(dir, 'dependencies', '.tmp')).length : 0,
+        0
+      );
+    }
+    // The checksum list parser also rejects conflicting duplicates for the same entry.
+    const conflict = makeDownloader({
+      userData: dir,
+      payload,
+      fetchImpl: async () => response(Buffer.from(`${digest}  geometry.zip\n${'e'.repeat(64)}  geometry.zip\n`))
+    });
+    await assert.rejects(conflict.downloader.downloadAndInstall(effectiveWith({ file: 'geometry.zip' })), error => {
+      assert.equal(error.code, 'DOWNLOAD_UPSTREAM_CHECKSUM_INVALID');
+      assert.match(error.message, /Conflicting checksum entries/);
+      return true;
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('detached signature metadata is reported as inspection-only and never pretends to be verified', async () => {
+  const payload = makeZip([{ name: 'de_dust2.mesh', data: 'mesh' }]);
+  const signatureUrl = 'https://github.com/pnxenopoulos/awpy-data/releases/download/2000955/geometry.zip.asc';
+  const assetUrl = 'https://github.com/pnxenopoulos/awpy-data/releases/download/2000955/geometry.zip';
+  const h = makeDownloader({
+    payload,
+    fetchImpl: async url => {
+      if (url === assetUrl) return response(payload);
+      throw new Error(`signature metadata must not trigger a signature fetch: ${url}`);
+    }
+  });
+  try {
+    const logs = [];
+    const effective = fixtureEffective(payload, {
+      download: { signature: { type: 'pgp-detached', url: signatureUrl } }
+    });
+    const result = await h.downloader.downloadAndInstall(effective, { onLog: message => logs.push(message) });
+    assert.equal(result.ok, true);
+    assert.deepEqual(
+      h.calls.map(call => call.url),
+      [assetUrl]
+    );
+    const marker = JSON.parse(fs.readFileSync(path.join(h.dir, 'geometry', INSTALL_MARKER), 'utf8'));
+    assert.equal(marker.verification.signature.type, 'pgp-detached');
+    assert.equal(marker.verification.signature.url, signatureUrl);
+    assert.equal(marker.verification.signature.verified, false);
+    assert.equal(marker.verification.signature.status, 'metadata-only');
+    assert.match(marker.verification.signature.reason, /not cryptographically verified/i);
+    assert.equal(result.record.verification.signature.verified, false);
+    assert.ok(logs.some(line => /not cryptographically verified/.test(line)));
+  } finally {
+    h.cleanup();
+  }
 });
 
 test('redirects are followed only to trusted origin hosts, without losing pinned verification', async () => {

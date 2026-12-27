@@ -47,6 +47,11 @@ Current root workflows:
     (not every push).
   - `ci-js.yml` also runs `pnpm audit --audit-level high`; pnpm 7-day release-age policy and build-script
     allowlist remain in `pnpm-workspace.yaml`.
+  - Runtime artifact verification: downloaded targets may include upstream `checksums`
+    (`sha256-list`) metadata; FFmpeg and Node checksum lists are fetched from the pinned official
+    origin and must match the manifest SHA-256 (fail-closed). HLAE `.asc` detached-signature metadata
+    is recorded for inspection but explicitly reported as not cryptographically verified until an
+    optional verifier/trusted key path exists. See `04-runtime-dependencies.md`.
   - `crates/engine/scripts/ocr` validation-only Python/Cargo probe pins were bumped/cleaned
     (Pillow 13.0.0, removed stale nested `ocr-probe` Cargo.lock whose missing prior-art path broke
     Dependabot/alerts); these are maintainer validation tooling, not app runtime deps.

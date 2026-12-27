@@ -182,6 +182,10 @@ test('manager update delegates download dependencies to the verified builtin dow
   const h = makeManager({
     manifest: testManifest,
     fetchImpl: async url => {
+      if (url.endsWith('/checksums.sha256')) {
+        const ffmpegTarget = testManifest.dependencies.find(entry => entry.id === 'ffmpeg').targets['win32-x64'];
+        return response(Buffer.from(`${ffmpegTarget.sha256}  ${ffmpegTarget.checksums.file}\n`));
+      }
       if (url.includes('advancedfx')) return response(hlaeZip);
       if (url.includes('FFmpeg-Builds')) return response(ffmpegZip);
       if (url.includes('awpy-data')) return response(geometryZip);
@@ -501,6 +505,7 @@ test('manager compares the previous seen manifest for the post-update prompt and
   prevHlae.source = 'https://github.com/advancedfx/advancedfx/releases/tag/v2.192.0';
   prevHlae.targets['win32-x64'].url = 'https://github.com/advancedfx/advancedfx/releases/download/v2.192.0/hlae_2_192_0.zip';
   prevHlae.targets['win32-x64'].sha256 = '1'.repeat(64);
+  prevHlae.targets['win32-x64'].signature.url = 'https://github.com/advancedfx/advancedfx/releases/download/v2.192.0/hlae_2_192_0.zip.asc';
   const h = makeManager({
     fetchImpl: async () => {
       throw new Error('must not download during release diff');

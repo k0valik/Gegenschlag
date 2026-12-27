@@ -74,6 +74,25 @@ Rules:
 - `external` entries (e.g. CS2 install prerequisite) are probed locally, never downloaded.
 - `bundled` entries (app sidecars/replay parser addon) are verified from packaged resources.
 
+### Upstream checksum / signature metadata
+
+Downloaded targets may include optional verification metadata in the manifest (validated by
+`runtimeDependencyManifest.js` / `runtimeDependencyVerification.js`):
+
+- `checksums: { type: "sha256-list", url, file? }`: before/with downloading, the manager fetches the
+  upstream checksum list from the pinned official origin (allowlisted origin prefix, no
+  `releases/latest`), parses it fail-closed, and requires the entry for the asset filename to equal
+  the manifest-pinned SHA-256. Missing/malformed/conflicting/mismatched entries abort the install.
+  Populated for FFmpeg (FFmpeg-Builds `checksums.sha256` per platform) and Node (Node.js
+  `SHASUMS256.txt` for the recording-helper `node.exe`, also checked by `scripts/node-vendor.js` on
+  build cache misses).
+- `signature: { type: "pgp-detached" | "minisign", url, keyFingerprint?, keyUrl? }`: records detached
+  signature metadata for inspection. HLAE currently records its `.asc` URL as **metadata-only**;
+  the dependency-free downloader does **not** claim cryptographic verification (`verified: false`,
+  `status: "metadata-only"` in logs/install records) because no cross-platform OpenPGP/minisign verifier
+  or trusted key ring is bundled. The manifest-pinned SHA-256 remains the trust anchor; adding an
+  optional external verifier/trusted key is a future hardening step.
+
 ## Current component inventory and intended mode
 
 | Component | Intended disposition |

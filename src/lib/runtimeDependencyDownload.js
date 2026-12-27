@@ -20,6 +20,14 @@ const zlib = require('zlib');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 const { ORIGINS, safeRelative, safeFileName, isObject } = require('./runtimeDependencyManifest');
+const {
+  validateChecksumsMetadata,
+  validateSignatureMetadata,
+  parseSha256List,
+  checksumForEntry,
+  defaultChecksumFileName,
+  inspectSignatureMetadata
+} = require('./runtimeDependencyVerification');
 
 const INSTALL_MARKER = '.demolab-install.json';
 const DEFAULT_LIMITS = Object.freeze({
@@ -28,7 +36,8 @@ const DEFAULT_LIMITS = Object.freeze({
   maxTotalBytes: 2 * 1024 * 1024 * 1024,
   maxCompressionRatio: 400,
   maxRedirects: 5,
-  maxPathLength: 240
+  maxPathLength: 240,
+  maxChecksumFileBytes: 1024 * 1024
 });
 // GitHub release assets redirect to GitHub's CDN hosts; nodejs.org never redirects off-host.
 const GITHUB_REDIRECT_HOSTS = Object.freeze([
@@ -130,6 +139,27 @@ function validateDownloadTarget(effective) {
   }
   if (!['zip', 'tar.gz', 'tar.xz', 'deb', 'file'].includes(download.archive)) {
     throw codedError('DOWNLOAD_TARGET_INVALID', 'Unsupported archive type in download target.');
+  }
+  const originPrefix = `${allowed.downloadPrefix}${effective.tag}/`;
+  if (download.checksums !== undefined) {
+    const errors = validateChecksumsMetadata(download.checksums, {
+      label: 'Upstream checksums metadata',
+      allowedPrefix: originPrefix
+    });
+    if (errors.length) throw codedError('DOWNLOAD_TARGET_INVALID', errors.join('; '));
+    if (!isAllowedInitialUrl(download.checksums.url, origin, effective.tag)) {
+      throw codedError('DOWNLOAD_TARGET_INVALID', 'Upstream checksums URL is not allowed for this pinned origin.');
+    }
+  }
+  if (download.signature !== undefined) {
+    const errors = validateSignatureMetadata(download.signature, {
+      label: 'Upstream signature metadata',
+      allowedPrefix: originPrefix
+    });
+    if (errors.length) throw codedError('DOWNLOAD_TARGET_INVALID', errors.join('; '));
+    if (!isAllowedInitialUrl(download.signature.url, origin, effective.tag)) {
+      throw codedError('DOWNLOAD_TARGET_INVALID', 'Upstream signature URL is not allowed for this pinned origin.');
+    }
   }
   if (!safeRelative(effective.managedDir)) {
     throw codedError('DOWNLOAD_TARGET_INVALID', 'Downloaded dependencies require a safe managed directory.');
@@ -621,6 +651,62 @@ function titleFor(effective) {
   return effective.title || effective.id || 'dependency';
 }
 
+async function readChecksumListResponse(res, maxBytes, label) {
+  const chunks = [];
+  let total = 0;
+  await readResponseBody(res, async chunk => {
+    total += chunk.length;
+    if (total > maxBytes) {
+      throw codedError('DOWNLOAD_UPSTREAM_CHECKSUM_INVALID', `${label} exceeds the ${maxBytes} byte limit.`);
+    }
+    chunks.push(chunk);
+  });
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+// Fetches the pinned upstream checksum list through the same origin/redirect allowlist as the asset
+// and requires the entry for the downloaded asset basename/declared file to equal the manifest-pinned
+// SHA-256. Any transport, parse, missing-entry or mismatch failure aborts before downloading or
+// extracting anything.
+async function verifyUpstreamChecksums(effective, { fetchImpl, limits, userAgent, onLog }) {
+  const checksums = effective.download.checksums;
+  if (checksums === undefined) return null;
+  const title = titleFor(effective);
+  const res = await fetchVerifiedResponse(checksums.url, effective.origin, effective.tag, {
+    fetchImpl,
+    limits,
+    userAgent,
+    onLog
+  });
+  const text = await readChecksumListResponse(res, limits.maxChecksumFileBytes, `Upstream checksum list for ${title}`);
+  let entries;
+  try {
+    entries = parseSha256List(text);
+  } catch (error) {
+    throw codedError(
+      'DOWNLOAD_UPSTREAM_CHECKSUM_INVALID',
+      `Upstream checksum list for ${title} could not be parsed: ${error?.message || error}`
+    );
+  }
+  const file = checksums.file || defaultChecksumFileName(effective.download);
+  if (!file) {
+    throw codedError('DOWNLOAD_UPSTREAM_CHECKSUM_INVALID', `Upstream checksum list for ${title} has no target file name to match.`);
+  }
+  const upstream = checksumForEntry(entries, file);
+  if (!upstream) {
+    throw codedError('DOWNLOAD_UPSTREAM_CHECKSUM_MISSING', `Upstream checksum list for ${title} has no entry for ${file}.`);
+  }
+  const pinned = effective.download.sha256.toLowerCase();
+  if (upstream !== pinned) {
+    throw codedError(
+      'DOWNLOAD_UPSTREAM_CHECKSUM_MISMATCH',
+      `Upstream checksum for ${title} (${file}) does not match the manifest-pinned SHA-256.`
+    );
+  }
+  onLog?.(`verified upstream checksum entry for ${title} (${file})`);
+  return { type: checksums.type, url: checksums.url, file, sha256: upstream, verified: true };
+}
+
 // Creates the verified downloader. Injectable: store (tempDir/managedPath), fetchImpl, fs, clock, limits.
 function createRuntimeDependencyDownloader({
   store,
@@ -663,6 +749,23 @@ function createRuntimeDependencyDownloader({
     const stagedDir = path.join(temp, 'install');
     const backupDir = path.join(temp, 'previous');
     try {
+      const signatureInspection = download.signature ? inspectSignatureMetadata(download.signature) : null;
+      let checksumVerification = null;
+      if (download.checksums !== undefined) {
+        report('verifying', 0.02, 'verify_upstream_checksums');
+        log(`verifying upstream checksum list for ${title}`);
+        checksumVerification = await verifyUpstreamChecksums(effective, {
+          fetchImpl,
+          limits: lim,
+          userAgent,
+          onLog: log
+        });
+      }
+      if (signatureInspection) {
+        log(
+          `signature metadata for ${title} (${signatureInspection.type}) is recorded for inspection only; not cryptographically verified`
+        );
+      }
       report('downloading', 0, 'download');
       log(`downloading ${title} from pinned release ${effective.tag || effective.version}`);
       const res = await fetchVerifiedResponse(download.url, effective.origin, effective.tag, {
@@ -777,6 +880,10 @@ function createRuntimeDependencyDownloader({
           throw codedError('DOWNLOAD_LAYOUT_INVALID', `The archive for ${title} is missing a required file: ${rel}`);
         }
       }
+      const verification = {
+        ...(checksumVerification ? { checksums: checksumVerification } : {}),
+        ...(signatureInspection ? { signature: signatureInspection } : {})
+      };
       const marker = {
         schema: 1,
         id: effective.id,
@@ -789,7 +896,8 @@ function createRuntimeDependencyDownloader({
         license: effective.license || '',
         executor: 'builtin-download',
         manifestRelease: manifestRelease || '',
-        installedAt: clock()
+        installedAt: clock(),
+        ...(Object.keys(verification).length ? { verification } : {})
       };
       fsImpl.writeFileSync(path.join(stagedDir, INSTALL_MARKER), `${JSON.stringify(marker, null, 2)}\n`, { mode: 0o600 });
 
@@ -844,7 +952,8 @@ function createRuntimeDependencyDownloader({
           managedDir: effective.managedDir,
           path: finalDir,
           manifestRelease: manifestRelease || '',
-          installedAt: marker.installedAt
+          installedAt: marker.installedAt,
+          ...(Object.keys(verification).length ? { verification } : {})
         }
       };
     } finally {

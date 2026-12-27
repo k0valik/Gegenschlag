@@ -5,7 +5,7 @@
 // prompts.
 const fs = require('fs');
 const path = require('path');
-
+const { validateChecksumsMetadata, validateSignatureMetadata } = require('./runtimeDependencyVerification');
 const SUPPORTED_SCHEMA = 1;
 const EMBEDDED_MANIFEST_REL = path.join('resources', 'runtime-dependencies', 'manifest.json');
 const PLATFORM_RE = /^(win32|linux|darwin)-(x64|arm64|ia32)$/;
@@ -162,6 +162,13 @@ function validateDownloadTarget(target, { label, origin, pin }, errors) {
   if (!isPositiveInt(target.size)) errors.push(`${label}.size must be a positive integer`);
   if (!validSha256(target.sha256)) errors.push(`${label}.sha256 must be a non-zero lowercase 64-character hex digest`);
   if (!ARCHIVE_KINDS.includes(target.archive)) errors.push(`${label}.archive must be one of ${ARCHIVE_KINDS.join(', ')}`);
+  const originPrefix = `${allowed.downloadPrefix}${pin.tag}/`;
+  if (target.checksums !== undefined) {
+    errors.push(...validateChecksumsMetadata(target.checksums, { label: `${label}.checksums`, allowedPrefix: originPrefix }));
+  }
+  if (target.signature !== undefined) {
+    errors.push(...validateSignatureMetadata(target.signature, { label: `${label}.signature`, allowedPrefix: originPrefix }));
+  }
   if (target.archive === 'file') {
     if (!safeFileName(target.fileName)) errors.push(`${label}.fileName must be a safe plain file name for archive "file"`);
     if (target.root !== undefined) errors.push(`${label}.root is not valid for archive "file"`);
@@ -251,6 +258,19 @@ function validateDependency(dep, ids, errors) {
   } else if (dep.pin.commit !== undefined && !COMMIT_RE.test(dep.pin.commit)) {
     errors.push(`${label}.pin.commit must be a full 40-character lowercase commit SHA`);
   }
+  if (isObject(dep.pin) && dep.pin.nodeChecksums !== undefined) {
+    const nodeVersion = dep.pin.nodeVersion;
+    if (typeof nodeVersion !== 'string' || !/^\d+\.\d+\.\d+$/.test(nodeVersion)) {
+      errors.push(`${label}.pin.nodeVersion must be an exact x.y.z version when nodeChecksums is present`);
+    } else {
+      errors.push(
+        ...validateChecksumsMetadata(dep.pin.nodeChecksums, {
+          label: `${label}.pin.nodeChecksums`,
+          allowedPrefix: `https://nodejs.org/dist/v${nodeVersion}/`
+        })
+      );
+    }
+  }
   if (dep.source !== undefined && !isHttpsUrl(dep.source)) errors.push(`${label}.source must be an https URL`);
   if (dep.source !== undefined && typeof dep.source === 'string' && dep.source.includes('releases/latest')) {
     errors.push(`${label}.source must not use releases/latest`);
@@ -300,6 +320,14 @@ function validateDependency(dep, ids, errors) {
       }
       if (target.url !== undefined || target.size !== undefined || target.sha256 !== undefined) {
         errors.push(`${targetLabel}: ${delivery} entries must not declare download url/size/sha256`);
+      }
+    }
+    if (delivery !== 'download') {
+      if (target.checksums !== undefined) {
+        errors.push(`${targetLabel}.checksums is only valid for download targets`);
+      }
+      if (target.signature !== undefined) {
+        errors.push(`${targetLabel}.signature is only valid for download targets`);
       }
     }
   }
@@ -442,7 +470,9 @@ function resolvePlatform(manifest, id, key = platformKey(process.platform, proce
       ...(target.fileName !== undefined ? { fileName: target.fileName } : {}),
       ...(target.root !== undefined ? { root: target.root } : {}),
       ...(target.executable !== undefined ? { executable: target.executable } : {}),
-      ...(target.files !== undefined ? { files: [...target.files] } : {})
+      ...(target.files !== undefined ? { files: [...target.files] } : {}),
+      ...(target.checksums !== undefined ? { checksums: { ...target.checksums } } : {}),
+      ...(target.signature !== undefined ? { signature: { ...target.signature } } : {})
     };
     effective.download = effective.target;
   } else if (delivery === 'bundled') {

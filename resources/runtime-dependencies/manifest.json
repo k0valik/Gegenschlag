@@ -80,7 +80,11 @@
           "sha256": "44eec643c4abbe2965b17a0b5e0a9afce5cb77f437b1907a5dd359c021e0dd86",
           "archive": "zip",
           "executable": "HLAE.exe",
-          "files": ["HLAE.exe", "x64/AfxHookSource2.dll"]
+          "files": ["HLAE.exe", "x64/AfxHookSource2.dll"],
+          "signature": {
+            "type": "pgp-detached",
+            "url": "https://github.com/advancedfx/advancedfx/releases/download/v2.193.2/hlae_2_193_2.zip.asc"
+          }
         }
       },
       "probe": {
@@ -125,6 +129,11 @@
             "bin/swscale-10.dll",
             "LICENSE.txt"
           ],
+          "checksums": {
+            "type": "sha256-list",
+            "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-21-12-44/checksums.sha256",
+            "file": "ffmpeg-N-130505-g065ec55e1d-win64-gpl-shared.zip"
+          },
           "probe": {
             "type": "executable",
             "executable": "bin/ffmpeg.exe",
@@ -139,6 +148,11 @@
           "root": "ffmpeg-N-130505-g065ec55e1d-linux64-gpl",
           "executable": "bin/ffmpeg",
           "files": ["bin/ffmpeg", "LICENSE.txt"],
+          "checksums": {
+            "type": "sha256-list",
+            "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-21-12-44/checksums.sha256",
+            "file": "ffmpeg-N-130505-g065ec55e1d-linux64-gpl.tar.xz"
+          },
           "probe": {
             "type": "executable",
             "executable": "bin/ffmpeg",
@@ -162,6 +176,11 @@
         "nodeSource": "https://nodejs.org/dist/v26.15.1/",
         "nodeSize": 100523336,
         "nodeSha256": "b1ace379282a421fdd144e7b4b6870bec23daba268f8919e3405b307d7c5500e",
+        "nodeChecksums": {
+          "type": "sha256-list",
+          "url": "https://nodejs.org/dist/v26.15.1/SHASUMS256.txt",
+          "file": "win-x64/node.exe"
+        },
         "hudSource": "crates/recording/scripts/hud.cjs",
         "hudSha256": "4ac23b2d86bcdf913e84d1f585b143f642e3fb27ba588ed6f87231289571d67e",
         "parserPackage": "@laihoe/demoparser2"

@@ -116,6 +116,11 @@ test('recording helper manifest pin targets local hud.cjs, upstream parser packa
   assert.equal(NODE_PIN.targets.win32.fileName, 'node.exe');
   assert.equal(NODE_PIN.targets.win32.size, 100523336);
   assert.equal(NODE_PIN.targets.win32.sha256, 'b1ace379282a421fdd144e7b4b6870bec23daba268f8919e3405b307d7c5500e');
+  assert.deepEqual(NODE_PIN.targets.win32.checksums, {
+    type: 'sha256-list',
+    url: 'https://nodejs.org/dist/v26.15.1/SHASUMS256.txt',
+    file: 'win-x64/node.exe'
+  });
   assert.throws(() => nodeVendor.verifyPin({ ...NODE_PIN, version: '22.12' }), /exact x\.y\.z/);
   assert.throws(() => nodeVendor.verifyPin({ ...NODE_PIN, source: 'https://example.com/' }), /official nodejs\.org/);
   assert.throws(
@@ -123,6 +128,23 @@ test('recording helper manifest pin targets local hud.cjs, upstream parser packa
     /under https/
   );
   assert.throws(() => nodeVendor.verifyPin({ ...NODE_PIN, targets: { win32: { ...NODE_PIN.targets.win32, sha256: 'abc' } } }), /SHA-256/);
+  assert.throws(
+    () =>
+      nodeVendor.verifyPin({
+        ...NODE_PIN,
+        targets: {
+          win32: {
+            ...NODE_PIN.targets.win32,
+            checksums: { ...NODE_PIN.targets.win32.checksums, url: 'https://example.invalid/SHASUMS256.txt' }
+          }
+        }
+      }),
+    /checksums\.url must start with/
+  );
+  assert.throws(
+    () => verifyHelperPin({ ...HELPER_PIN, nodeChecksums: { ...HELPER_PIN.nodeChecksums, type: 'md5-list' } }),
+    /nodeChecksums\.type must be one of/
+  );
   assert.throws(() => verifyHelperPin({ ...HELPER_PIN, hudSha256: 'abc' }), /hudSha256/);
   assert.throws(() => verifyHelperPin({ ...HELPER_PIN, hudSource: 'scripts/other.cjs' }), /hudSource/);
   assert.throws(() => verifyHelperPin({ ...HELPER_PIN, nodeSha256: 'abc' }), /nodeSha256/);
@@ -143,6 +165,13 @@ test('node-vendor caches, verifies exact size/SHA-256 and rejects mismatches wit
   try {
     const pins = fakePins({ node: 'pinned node bytes' });
     const cacheDir = path.join(temp, 'cache');
+    const checksumList = `${pins.nodePin.targets.win32.sha256}  win-x64/node.exe\n`;
+    let checksumFetches = 0;
+    const fetchChecksumsImpl = async url => {
+      checksumFetches++;
+      assert.equal(url, pins.nodePin.targets.win32.checksums.url);
+      return checksumList;
+    };
     let downloads = 0;
     const downloadImpl = async (url, file) => {
       downloads++;
@@ -155,12 +184,14 @@ test('node-vendor caches, verifies exact size/SHA-256 and rejects mismatches wit
       cacheDir,
       env: {},
       pin: pins.nodePin,
-      downloadImpl
+      downloadImpl,
+      fetchChecksumsImpl
     });
     assert.equal(first.file, path.join(cacheDir, 'node.exe'));
     assert.equal(first.source, 'cache');
     assert.equal(first.version, '26.15.1');
     assert.equal(downloads, 1);
+    assert.equal(checksumFetches, 1);
     const second = await nodeVendor.ensureNodeExe({
       platform: 'win32',
       cacheDir,
@@ -168,6 +199,9 @@ test('node-vendor caches, verifies exact size/SHA-256 and rejects mismatches wit
       pin: pins.nodePin,
       downloadImpl: async () => {
         throw new Error('cache reuse should not download');
+      },
+      fetchChecksumsImpl: async () => {
+        throw new Error('cache reuse should not fetch the checksum list');
       }
     });
     assert.equal(second.file, first.file);
@@ -182,7 +216,8 @@ test('node-vendor caches, verifies exact size/SHA-256 and rejects mismatches wit
         downloadImpl: async (url, file) => {
           fs.mkdirSync(path.dirname(file), { recursive: true });
           fs.writeFileSync(file, 'wrong node bytes!');
-        }
+        },
+        fetchChecksumsImpl
       }),
       error => {
         assert.match(error.message, /size\/checksum verification/);
@@ -191,6 +226,42 @@ test('node-vendor caches, verifies exact size/SHA-256 and rejects mismatches wit
       }
     );
     assert.equal(fs.existsSync(path.join(temp, 'bad-cache', 'node.exe')), false);
+
+    let blockedDownloads = 0;
+    const neverDownload = async () => {
+      blockedDownloads++;
+      throw new Error('download must not start after checksum verification failure');
+    };
+    const checksumFailures = [
+      {
+        fetch: async () => `${'f'.repeat(64)}  win-x64/node.exe\n`,
+        pattern: /does not match the manifest-pinned SHA-256/
+      },
+      { fetch: async () => `${pins.nodePin.targets.win32.sha256}  win-arm64/node.exe\n`, pattern: /no entry for win-x64\/node\.exe/ },
+      { fetch: async () => 'not a checksum line\n', pattern: /could not be parsed/ },
+      {
+        fetch: async () => {
+          throw new Error('network down');
+        },
+        pattern: /Could not fetch Node\.js upstream checksum list/
+      }
+    ];
+    for (const failure of checksumFailures) {
+      const badChecksumCache = path.join(temp, `bad-checksum-${blockedDownloads}`);
+      await assert.rejects(
+        nodeVendor.ensureNodeExe({
+          platform: 'win32',
+          cacheDir: badChecksumCache,
+          env: {},
+          pin: pins.nodePin,
+          downloadImpl: neverDownload,
+          fetchChecksumsImpl: failure.fetch
+        }),
+        failure.pattern
+      );
+      assert.equal(blockedDownloads, 0);
+      assert.equal(fs.existsSync(path.join(badChecksumCache, 'node.exe')), false);
+    }
 
     const nodeExe = writeFakeNode(temp, pins.node);
     const overridden = await nodeVendor.ensureNodeExe({
