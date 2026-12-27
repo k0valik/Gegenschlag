@@ -1,0 +1,180 @@
+{
+  "name": "gegenschlag",
+  "version": "1.0.1",
+  "private": true,
+  "description": "Gegenschlag: CS2 demo analysis, stats, replays, highlight clips and live economy companion",
+  "author": "k0valik",
+  "repository": "github:k0valik/Gegenschlag",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "node scripts/dist.js",
+    "release": "node scripts/release.js",
+    "test": "node scripts/test.js",
+    "screenshots": "node scripts/screenshots.js",
+    "screenshots:recording": "node scripts/screenshots-recording.js",
+    "replay:shots": "node scripts/replay-shots.js",
+    "lint": "oxlint .",
+    "format": "oxfmt .",
+    "format:check": "oxfmt --check .",
+    "prepare": "simple-git-hooks",
+    "check": "pnpm run lint && pnpm run format:check && pnpm run test"
+  },
+  "dependencies": {
+    "@laihoe/demoparser2": "0.42.0",
+    "globaloffensive": "3.3.0",
+    "i18next": "27.2.12",
+    "koffi": "3.3.3",
+    "steam-session": "1.9.4",
+    "steam-user": "5.3.0",
+    "unbzip2-stream": "1.4.3"
+  },
+  "devDependencies": {
+    "electron": "44.9.1",
+    "electron-builder": "26.18.0",
+    "lint-staged": "17.7.0",
+    "oxfmt": "0.83.0",
+    "oxlint": "1.98.0",
+    "simple-git-hooks": "2.14.0"
+  },
+  "simple-git-hooks": {
+    "pre-commit": "pnpm exec lint-staged"
+  },
+  "lint-staged": {
+    "*.{js,cjs,mjs}": [
+      "oxlint",
+      "oxfmt --write"
+    ],
+    "*.{json,jsonc,css,html,md,yml,yaml,toml}": "oxfmt --write"
+  },
+  "packageManager": "pnpm@12.30.1",
+  "build": {
+    "appId": "com.k0valik.gegenschlag",
+    "productName": "Gegenschlag",
+    "asar": false,
+    "electronLanguages": [
+      "en-US",
+      "hu"
+    ],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "resources/runtime-dependencies/**",
+      "licenses/**",
+      "LICENSE",
+      "THIRD-PARTY-NOTICES.md",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "extraResources": [
+        {
+          "from": "target/release",
+          "to": "replay",
+          "filter": [
+            "dust-replay.exe"
+          ]
+        },
+        {
+          "from": "build/recording-engine",
+          "to": "recording-engine",
+          "filter": [
+            "fraglight-engine.exe",
+            "manifest.json",
+            "LICENSE"
+          ]
+        },
+        {
+          "from": "build/recording-helper",
+          "to": "recording-helper",
+          "filter": [
+            "node.exe",
+            "scripts/**",
+            "node_modules/**",
+            "LICENSE*",
+            "manifest.json"
+          ]
+        },
+        {
+          "from": "build/gegenschlag-engine",
+          "to": "gegenschlag-engine",
+          "filter": [
+            "gegenschlag-engine.exe",
+            "LICENSE",
+            "NOTICE"
+          ]
+        }
+      ]
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "category": "Game",
+      "artifactName": "Gegenschlag-${version}.${ext}",
+      "extraResources": [
+        {
+          "from": "build/recording-engine",
+          "to": "recording-engine",
+          "filter": [
+            "fraglight-engine",
+            "manifest.json",
+            "LICENSE"
+          ]
+        },
+        {
+          "from": "build/recording-helper",
+          "to": "recording-helper",
+          "filter": [
+            "node",
+            "scripts/**",
+            "node_modules/**",
+            "LICENSE*",
+            "manifest.json"
+          ]
+        },
+        {
+          "from": "target/release",
+          "to": "replay",
+          "filter": [
+            "dust-replay"
+          ]
+        },
+        {
+          "from": "build/gegenschlag-engine",
+          "to": "gegenschlag-engine",
+          "filter": [
+            "gegenschlag-engine",
+            "LICENSE",
+            "NOTICE"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "Gegenschlag",
+      "artifactName": "Gegenschlag-Setup-${version}.${ext}"
+    }
+  }
+}

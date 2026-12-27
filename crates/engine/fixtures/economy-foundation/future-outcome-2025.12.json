@@ -1,0 +1,106 @@
+{
+  "version": "future-outcome-2025.12.2",
+  "notes": [
+    "Aggregate logistic future-round outcome model fitted offline from 12 local CS2 demos (249 rounds / 498 team-rounds); no player identifiers, demo names or raw rows.",
+    "winModel predicts target-team round win probability from causal public context (side, half/OT, score differential, loss streak) plus both-team pre-buy/equipment (absolute, bucket-relative and differential) features.",
+    "objectiveModels predict P(bomb objective | winner side) using round-end semantics (late post-elimination bomb events do not count as objective rounds).",
+    "plantedModels predict P(bomb planted | winner side and non-objective ending); forecast scenarios split planted/unplanted elimination branches.",
+    "Fitted with L2-regularized Newton logistic regression (win lambda=25, objective lambda=5, planted lambda=5); runtime economy features are causal estimator values, not ground truth."
+  ],
+  "winModel": {
+    "features": [
+      "side_t",
+      "half_start",
+      "overtime",
+      "score_diff",
+      "loss_streak",
+      "pre_buy_norm",
+      "equip_norm",
+      "pre_buy_rel_bucket",
+      "equip_rel_bucket",
+      "opp_pre_buy_norm",
+      "opp_equip_norm",
+      "opp_pre_buy_rel_bucket",
+      "opp_equip_rel_bucket",
+      "economy_diff_norm",
+      "equip_diff_norm",
+      "round_norm"
+    ],
+    "means": [0.5, 0.10441767, 0.01606426, 0, 0.22991968, 0.28733685, 0.52328313, 0, 0, 0.28733685, 0.52328313, 0, 0, 0, 0, 0.46301874],
+    "scales": [
+      0.5, 0.3058016, 0.1257227, 0.54058434, 0.31383493, 0.15509879, 0.23167513, 0.45967111, 0.67866983, 0.15509879, 0.23167513, 0.45967111,
+      0.67866983, 0.36511503, 0.56619578, 0.2662979
+    ],
+    "weights": [
+      0.1646119, 0.00122001, 0.00078865, -0.21813859, 0.01090361, -0.00105727, 0.20119722, -0.00074901, 0.27584647, -0.00059517,
+      -0.20210216, -0.00012533, -0.27484507, -0.0003926, 0.33004285, 0.00025106
+    ],
+    "intercept": 0.00010674
+  },
+  "objectiveModels": {
+    "CT": {
+      "features": ["round_norm", "overtime", "half_start"],
+      "means": [0.44034091, 0.02272727, 0.08333333],
+      "scales": [0.28153363, 0.14903269, 0.2763854],
+      "weights": [0.63717653, -0.14201395, 0.31266495],
+      "intercept": -1.36917015
+    },
+    "T": {
+      "features": ["round_norm", "overtime", "half_start"],
+      "means": [0.48860399, 0.00854701, 0.12820513],
+      "scales": [0.24548535, 0.0920541, 0.33431807],
+      "weights": [0.22323768, -0.15866474, -0.33420806],
+      "intercept": -0.57730231
+    }
+  },
+  "plantedModels": {
+    "CT": {
+      "features": [],
+      "means": [],
+      "scales": [],
+      "weights": [],
+      "intercept": -9.21024037
+    },
+    "T": {
+      "features": [],
+      "means": [],
+      "scales": [],
+      "weights": [],
+      "intercept": 1.64222774
+    }
+  },
+  "bucketEconomy": {
+    "pistol": {
+      "preMean": 4000,
+      "equipMean": 4396.875,
+      "samples": 48
+    },
+    "early": {
+      "preMean": 16783.8542,
+      "equipMean": 16423.4375,
+      "samples": 96
+    },
+    "mid": {
+      "preMean": 25842.2945,
+      "equipMean": 23882.8767,
+      "samples": 292
+    },
+    "late": {
+      "preMean": 30793.5185,
+      "equipMean": 26406.4815,
+      "samples": 54
+    },
+    "ot": {
+      "preMean": 54431.25,
+      "equipMean": 29543.75,
+      "samples": 8
+    }
+  },
+  "fallbackBucketEconomy": {
+    "preMean": 22986.9478,
+    "equipMean": 20931.3253,
+    "samples": 498
+  },
+  "minProbability": 0.05,
+  "maxProbability": 0.95
+}

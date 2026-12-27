@@ -1,0 +1,36 @@
+# Dependencies / build outputs
+node_modules/
+dist/
+target/
+replay/target/
+tools/map-export/target/
+build/ffmpeg/
+build/ffmpeg-cache/
+build/hlae/
+build/hlae-cache/
+build/recording-engine/
+build/recording-helper/
+build/gegenschlag-engine/
+build/node/
+/screenshots/
+__pycache__/
+*.py[cod]
+.venv/
+
+# Local CS2 demo corpus (never commit real demos)
+/demos/
+*.dem
+*.dem.info
+
+# Local upstream/prior-art clones / evaluation artifacts
+/upstream/
+/prior-art/
+/eval/
+
+# Old reference checkouts / archived retired files (kept locally, never part of the new repo)
+/legacy/
+/archive/
+
+# Local agent/runtime state
+.pi/
+.ai-jail

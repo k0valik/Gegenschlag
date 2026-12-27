@@ -1,0 +1,64 @@
+[package]
+name = "gegenschlag-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Local-only live CS2 economy companion sidecar, capture/vision runtime and evaluation binaries for Gegenschlag"
+
+[lib]
+name = "gegenschlag_engine"
+path = "src/lib.rs"
+
+[[bin]]
+name = "gegenschlag-engine"
+path = "src/main.rs"
+
+[[bin]]
+name = "gegenschlag-vision"
+path = "src/bin/gegenschlag-vision.rs"
+
+[[bin]]
+name = "gegenschlag-vision-runtime"
+path = "src/bin/gegenschlag-vision-runtime.rs"
+
+[[bin]]
+name = "enemy-economy-eval"
+path = "src/bin/enemy_economy_eval.rs"
+
+[[bin]]
+name = "economy-foundation-eval"
+path = "src/bin/economy_foundation_eval.rs"
+
+[[bin]]
+name = "economy-smoothing-eval"
+path = "src/bin/economy_smoothing_eval.rs"
+
+[dependencies]
+base64.workspace = true
+bytes.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tempfile.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.58.0", features = [
+  "Win32_Foundation",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_Registry",
+  "Win32_System_SystemInformation"
+] }

@@ -1,0 +1,244 @@
+{
+  "version": "interval-conformal-2025.12.2",
+  "nominalCoverage": 0.8,
+  "targetCoverage": 0.8,
+  "regimes": {
+    "public": {
+      "pre": {
+        "lower": 1.0198,
+        "upper": 1.0381,
+        "samples": 942
+      },
+      "post": {
+        "lower": 1.0144,
+        "upper": 1.0268,
+        "samples": 1244
+      },
+      "spent": {
+        "lower": 1.028,
+        "upper": 1.0501,
+        "samples": 1244
+      },
+      "equip": {
+        "lower": 0.8287,
+        "upper": 0.9566,
+        "samples": 1244
+      },
+      "next": {
+        "lower": 0.9816,
+        "upper": 1.0628,
+        "samples": 1140
+      }
+    },
+    "killfeed": {
+      "pre": {
+        "lower": 1.0108,
+        "upper": 0.9844,
+        "samples": 1784
+      },
+      "post": {
+        "lower": 1.0446,
+        "upper": 1.0015,
+        "samples": 1896
+      },
+      "spent": {
+        "lower": 1.0371,
+        "upper": 1.108,
+        "samples": 1896
+      },
+      "equip": {
+        "lower": 0.9167,
+        "upper": 0.9528,
+        "samples": 1896
+      },
+      "next": {
+        "lower": 1.0173,
+        "upper": 1.005,
+        "samples": 1688
+      }
+    },
+    "killfeed_noisy": {
+      "pre": {
+        "lower": 1.0836,
+        "upper": 1.2009,
+        "samples": 1784
+      },
+      "post": {
+        "lower": 1.157,
+        "upper": 1.0006,
+        "samples": 1896
+      },
+      "spent": {
+        "lower": 1.0443,
+        "upper": 1.265,
+        "samples": 1896
+      },
+      "equip": {
+        "lower": 1.0767,
+        "upper": 0.981,
+        "samples": 1896
+      },
+      "next": {
+        "lower": 1.083,
+        "upper": 1.1274,
+        "samples": 1688
+      }
+    },
+    "kda_only": {
+      "pre": {
+        "lower": 0.9806,
+        "upper": 0.9992,
+        "samples": 892
+      },
+      "post": {
+        "lower": 1.0134,
+        "upper": 0.9672,
+        "samples": 1044
+      },
+      "spent": {
+        "lower": 0.9974,
+        "upper": 1.081,
+        "samples": 1044
+      },
+      "equip": {
+        "lower": 0.873,
+        "upper": 0.9598,
+        "samples": 1044
+      },
+      "next": {
+        "lower": 0.9888,
+        "upper": 0.9653,
+        "samples": 940
+      }
+    },
+    "kda_noisy": {
+      "pre": {
+        "lower": 1.0499,
+        "upper": 1.1029,
+        "samples": 892
+      },
+      "post": {
+        "lower": 1.046,
+        "upper": 1.1124,
+        "samples": 996
+      },
+      "spent": {
+        "lower": 1.131,
+        "upper": 1.1889,
+        "samples": 996
+      },
+      "equip": {
+        "lower": 0.934,
+        "upper": 0.9951,
+        "samples": 996
+      },
+      "next": {
+        "lower": 1.021,
+        "upper": 1.0974,
+        "samples": 892
+      }
+    },
+    "scoreboard_money": {
+      "pre": {
+        "lower": 0.9562,
+        "upper": 0.8456,
+        "samples": 7084
+      },
+      "post": {
+        "lower": 0.9822,
+        "upper": 0.8365,
+        "samples": 7854
+      },
+      "spent": {
+        "lower": 0.9806,
+        "upper": 1.0154,
+        "samples": 7854
+      },
+      "equip": {
+        "lower": 0.8615,
+        "upper": 0.9518,
+        "samples": 7854
+      },
+      "next": {
+        "lower": 0.947,
+        "upper": 0.8679,
+        "samples": 7022
+      }
+    },
+    "scoreboard_money_precise": {
+      "pre": {
+        "lower": 0.8,
+        "upper": 0.8034,
+        "samples": 1768
+      },
+      "spent": {
+        "lower": 0.8,
+        "upper": 0.8034,
+        "samples": 1768
+      },
+      "next": {
+        "lower": 0.7993,
+        "upper": 0.8031,
+        "samples": 1783
+      }
+    },
+    "scoreboard_equip_only": {
+      "pre": {
+        "lower": 1.0536,
+        "upper": 1.0334,
+        "samples": 894
+      },
+      "post": {
+        "lower": 1.0576,
+        "upper": 1.0078,
+        "samples": 1006
+      },
+      "spent": {
+        "lower": 1.0706,
+        "upper": 1.1201,
+        "samples": 1006
+      },
+      "equip": {
+        "lower": 0.8931,
+        "upper": 0.9785,
+        "samples": 1006
+      },
+      "next": {
+        "lower": 1.0282,
+        "upper": 1.0264,
+        "samples": 902
+      }
+    }
+  },
+  "fallback": {
+    "pre": {
+      "lower": 0.9823,
+      "upper": 0.9329,
+      "samples": 16040
+    },
+    "post": {
+      "lower": 1.0245,
+      "upper": 0.933,
+      "samples": 15936
+    },
+    "spent": {
+      "lower": 1.0043,
+      "upper": 1.0492,
+      "samples": 17704
+    },
+    "equip": {
+      "lower": 0.9062,
+      "upper": 0.9647,
+      "samples": 15936
+    },
+    "next": {
+      "lower": 0.977,
+      "upper": 0.9426,
+      "samples": 16055
+    }
+  },
+  "notes": [
+    "Fitted offline from demo ground truth + raw particle-estimator predictions across evidence/noise modes; aggregate conformal directional tail quantiles only (no identifiers/raw rows).",
+    "Procedure: per observable evidence regime and target, lower/upper interval tail scales are empirical quantiles at level 1-(1-targetCoverage)/2 over normalized residuals; exact zero-width rules/direct intervals are left unchanged."
+  ]
+}

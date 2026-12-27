@@ -1,0 +1,487 @@
+{
+  "schema": 1,
+  "release": {
+    "name": "Gegenschlag",
+    "version": "1.0.1"
+  },
+  "dependencies": [
+    {
+      "id": "demoparser2",
+      "title": "Demo parser (@laihoe/demoparser2)",
+      "kind": "parser",
+      "delivery": "bundled",
+      "executor": "bundled-verify",
+      "pin": {
+        "version": "0.42.0"
+      },
+      "source": "https://github.com/LaihoE/demoparser",
+      "license": "MIT",
+      "licenseFiles": ["licenses/demoparser2-LICENSE"],
+      "featureGates": ["analysis", "replay2d", "recording.helper"],
+      "targets": {
+        "win32-x64": {
+          "path": "node_modules/@laihoe/demoparser2-win32-x64-msvc/demoparser2.win32-x64-msvc.node"
+        },
+        "linux-x64": {
+          "path": "node_modules/@laihoe/demoparser2-linux-x64-gnu/demoparser2.linux-x64-gnu.node"
+        }
+      },
+      "probe": {
+        "type": "bundled",
+        "requiredFiles": ["node_modules/@laihoe/demoparser2/package.json"]
+      }
+    },
+    {
+      "id": "fraglight-engine",
+      "title": "Gegenschlag recording engine (fraglight-engine)",
+      "kind": "sidecar",
+      "delivery": "bundled",
+      "executor": "bundled-verify",
+      "pin": {
+        "version": "0.28.0"
+      },
+      "source": "https://github.com/k0valik/Gegenschlag",
+      "license": "MIT",
+      "licenseFiles": ["licenses/FragLight-LICENSE"],
+      "featureGates": ["recording", "recording.camera.v2", "recording.hud.none", "recording.effects.v2"],
+      "targets": {
+        "win32-x64": {
+          "path": "resources/recording-engine/fraglight-engine.exe"
+        }
+      },
+      "probe": {
+        "type": "hello",
+        "requiredFiles": ["LICENSE"],
+        "expectProtocol": 1,
+        "expectFeatures": ["record", "autoStart", "pov-target", "effects.v2", "camera.v2", "hud.none"]
+      }
+    },
+    {
+      "id": "hlae",
+      "title": "HLAE (Windows recording injector)",
+      "kind": "tool",
+      "delivery": "download",
+      "executor": "builtin-download",
+      "origin": "hlae",
+      "pin": {
+        "version": "v2.193.2",
+        "tag": "v2.193.2",
+        "repository": "advancedfx/advancedfx"
+      },
+      "source": "https://github.com/advancedfx/advancedfx/releases/tag/v2.193.2",
+      "license": "MIT",
+      "licenseFiles": ["licenses/HLAE-LICENSE.txt"],
+      "featureGates": ["recording.hlae", "watch", "practice", "training.live", "scenario.record"],
+      "managedDir": "dependencies/hlae",
+      "targets": {
+        "win32-x64": {
+          "url": "https://github.com/advancedfx/advancedfx/releases/download/v2.193.2/hlae_2_193_2.zip",
+          "size": 9137061,
+          "sha256": "44eec643c4abbe2965b17a0b5e0a9afce5cb77f437b1907a5dd359c021e0dd86",
+          "archive": "zip",
+          "executable": "HLAE.exe",
+          "files": ["HLAE.exe", "x64/AfxHookSource2.dll"]
+        }
+      },
+      "probe": {
+        "type": "executable",
+        "executable": "HLAE.exe",
+        "requiredFiles": ["HLAE.exe", "x64/AfxHookSource2.dll"]
+      }
+    },
+    {
+      "id": "ffmpeg",
+      "title": "FFmpeg (FFmpeg-Builds)",
+      "kind": "tool",
+      "delivery": "download",
+      "executor": "builtin-download",
+      "origin": "ffmpeg",
+      "pin": {
+        "version": "N-130505-g065ec55e1d",
+        "tag": "autobuild-2026-12-21-12-44",
+        "repository": "FFmpeg-Builds/FFmpeg-Builds"
+      },
+      "source": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-12-21-12-44",
+      "license": "GPLv3",
+      "licenseFiles": ["licenses/FFmpeg-LICENSE.txt"],
+      "featureGates": ["recording.ffmpeg", "clips.export", "clips.thumbnail"],
+      "managedDir": "dependencies/ffmpeg",
+      "targets": {
+        "win32-x64": {
+          "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-21-12-44/ffmpeg-N-130505-g065ec55e1d-win64-gpl-shared.zip",
+          "size": 92959975,
+          "sha256": "81085b0f9ab1bebfa9cb4431d81a3843213ceac813d132cb05ac94510ae26117",
+          "archive": "zip",
+          "root": "ffmpeg-N-130505-g065ec55e1d-win64-gpl-shared",
+          "executable": "bin/ffmpeg.exe",
+          "files": [
+            "bin/ffmpeg.exe",
+            "bin/avcodec-63.dll",
+            "bin/avdevice-63.dll",
+            "bin/avfilter-12.dll",
+            "bin/avformat-63.dll",
+            "bin/avutil-61.dll",
+            "bin/swresample-7.dll",
+            "bin/swscale-10.dll",
+            "LICENSE.txt"
+          ],
+          "probe": {
+            "type": "executable",
+            "executable": "bin/ffmpeg.exe",
+            "requiredFiles": ["bin/ffmpeg.exe", "LICENSE.txt"]
+          }
+        },
+        "linux-x64": {
+          "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-21-12-44/ffmpeg-N-130505-g065ec55e1d-linux64-gpl.tar.xz",
+          "size": 65144148,
+          "sha256": "097ae9eb4215e26109643a845649faa13fa54777fb9fae33431737f248ae1898",
+          "archive": "tar.xz",
+          "root": "ffmpeg-N-130505-g065ec55e1d-linux64-gpl",
+          "executable": "bin/ffmpeg",
+          "files": ["bin/ffmpeg", "LICENSE.txt"],
+          "probe": {
+            "type": "executable",
+            "executable": "bin/ffmpeg",
+            "requiredFiles": ["bin/ffmpeg", "LICENSE.txt"]
+          }
+        }
+      }
+    },
+    {
+      "id": "recording-helper",
+      "title": "Recording helper (Node.js + hud.cjs + @laihoe/demoparser2)",
+      "kind": "helper",
+      "delivery": "bundled",
+      "executor": "bundled-verify",
+      "optional": true,
+      "pin": {
+        "version": "26.15.1",
+        "nodeVersion": "26.15.1",
+        "nodeFileName": "node.exe",
+        "nodeUrl": "https://nodejs.org/dist/v26.15.1/win-x64/node.exe",
+        "nodeSource": "https://nodejs.org/dist/v26.15.1/",
+        "nodeSize": 100523336,
+        "nodeSha256": "b1ace379282a421fdd144e7b4b6870bec23daba268f8919e3405b307d7c5500e",
+        "hudSource": "crates/recording/scripts/hud.cjs",
+        "hudSha256": "4ac23b2d86bcdf913e84d1f585b143f642e3fb27ba588ed6f87231289571d67e",
+        "parserPackage": "@laihoe/demoparser2"
+      },
+      "source": "https://nodejs.org/dist/v26.15.1/",
+      "license": "MIT",
+      "licenseFiles": ["licenses/Node-LICENSE", "licenses/demoparser2-LICENSE", "licenses/FragLight-LICENSE"],
+      "featureGates": ["recording.hud.match", "recording.keys"],
+      "targets": {
+        "win32-x64": {
+          "path": "resources/recording-helper",
+          "probe": {
+            "type": "files",
+            "requiredFiles": [
+              "node.exe",
+              "scripts/hud.cjs",
+              "node_modules/@laihoe/demoparser2/index.js",
+              "node_modules/@laihoe/demoparser2-win32-x64-msvc/demoparser2.win32-x64-msvc.node"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "replay3d",
+      "title": "Gegenschlag 3D replay viewer (dust-replay)",
+      "kind": "tool",
+      "delivery": "bundled",
+      "executor": "bundled-verify",
+      "optional": true,
+      "pin": {
+        "version": "0.1.0"
+      },
+      "source": "https://github.com/k0valik/Gegenschlag",
+      "license": "MIT + third-party notices",
+      "licenseFiles": ["THIRD-PARTY-NOTICES.md"],
+      "featureGates": ["replay3d"],
+      "targets": {
+        "win32-x64": {
+          "path": "resources/replay/dust-replay.exe",
+          "probe": {
+            "type": "files",
+            "requiredFiles": ["dust-replay.exe"]
+          }
+        },
+        "linux-x64": {
+          "path": "resources/replay/dust-replay",
+          "probe": {
+            "type": "files",
+            "requiredFiles": ["dust-replay"]
+          }
+        }
+      }
+    },
+    {
+      "id": "geometry",
+      "title": "Map collision geometry (awpy-data)",
+      "kind": "asset",
+      "delivery": "download",
+      "executor": "builtin-download",
+      "origin": "awpy-data",
+      "optional": true,
+      "pin": {
+        "version": "2000955",
+        "tag": "2000955",
+        "repository": "pnxenopoulos/awpy-data"
+      },
+      "source": "https://github.com/pnxenopoulos/awpy-data/releases/tag/2000955",
+      "license": "MIT",
+      "featureGates": ["analysis.lineOfSight", "integrity.geometry", "aim.geometry"],
+      "managedDir": "dependencies/geometry",
+      "targets": {
+        "win32-x64": {
+          "url": "https://github.com/pnxenopoulos/awpy-data/releases/download/2000955/geometry.zip",
+          "size": 47446596,
+          "sha256": "d24bb0ec592bf188eaedbe8d6d370f034a0bf489b4648e3d4f597c5263659db1",
+          "archive": "zip",
+          "files": ["de_dust2.mesh", "de_mirage.mesh", "de_inferno.mesh"]
+        },
+        "linux-x64": {
+          "url": "https://github.com/pnxenopoulos/awpy-data/releases/download/2000955/geometry.zip",
+          "size": 47446596,
+          "sha256": "d24bb0ec592bf188eaedbe8d6d370f034a0bf489b4648e3d4f597c5263659db1",
+          "archive": "zip",
+          "files": ["de_dust2.mesh", "de_mirage.mesh", "de_inferno.mesh"]
+        }
+      }
+    },
+    {
+      "id": "gegenschlag-engine",
+      "title": "Gegenschlag live economy engine (gegenschlag-engine)",
+      "kind": "sidecar",
+      "delivery": "bundled",
+      "executor": "bundled-verify",
+      "optional": true,
+      "pin": {
+        "version": "0.1.0"
+      },
+      "source": "https://github.com/k0valik/Gegenschlag",
+      "license": "MIT",
+      "licenseFiles": ["LICENSE", "licenses/Gegenschlag-engine-NOTICE", "licenses/Gegenschlag-engine-THIRD-PARTY-NOTICES.md"],
+      "featureGates": ["economy.live"],
+      "targets": {
+        "win32-x64": {
+          "path": "resources/gegenschlag-engine/gegenschlag-engine.exe"
+        },
+        "linux-x64": {
+          "path": "resources/gegenschlag-engine/gegenschlag-engine"
+        }
+      },
+      "probe": {
+        "type": "hello",
+        "executable": "gegenschlag-engine",
+        "expectVersion": "0.1.0",
+        "expectProtocol": 0,
+        "expectFeatures": ["gsi", "sessions", "economy-ledger"]
+      }
+    },
+    {
+      "id": "obs",
+      "title": "OBS Studio (external display capture)",
+      "kind": "runtime",
+      "delivery": "download",
+      "executor": "builtin-download",
+      "origin": "obs",
+      "optional": true,
+      "pin": {
+        "version": "33.0.3",
+        "tag": "33.0.3",
+        "repository": "obsproject/obs-studio"
+      },
+      "source": "https://github.com/obsproject/obs-studio/releases/tag/33.0.3",
+      "license": "GPL-2.0-or-later",
+      "licenseFiles": ["licenses/OBS-LICENSE.txt", "THIRD-PARTY-NOTICES.md"],
+      "featureGates": ["economy.capture"],
+      "managedDir": "dependencies/obs",
+      "targets": {
+        "win32-x64": {
+          "url": "https://github.com/obsproject/obs-studio/releases/download/33.0.3/OBS-Studio-33.0.3-Windows-x64.zip",
+          "size": 235774237,
+          "sha256": "18a68c325adbda6f6082d5281021a8d1e35a6432842800618e8690b71925c107",
+          "archive": "zip",
+          "root": "obs-studio",
+          "executable": "bin/64bit/obs64.exe",
+          "files": ["bin/64bit/obs64.exe"]
+        },
+        "linux-x64": {
+          "url": "https://github.com/obsproject/obs-studio/releases/download/33.0.3/OBS-Studio-33.0.3-Ubuntu-26.04-x86_64.deb",
+          "size": 159285850,
+          "sha256": "5056f517efafcf720047fb3848e5c04398ddbd9caea548f5e2024ed32c97689a",
+          "archive": "deb",
+          "executable": "usr/bin/obs",
+          "files": ["usr/bin/obs"]
+        }
+      },
+      "probe": {
+        "type": "external",
+        "expectVersion": "33.0.3"
+      }
+    },
+    {
+      "id": "ocr-small",
+      "title": "PP-OCRv6 small OCR models",
+      "kind": "model",
+      "delivery": "external",
+      "executor": "external-probe",
+      "optional": true,
+      "pin": {
+        "version": "664a945953e46186b37203fa4902a20d60a32809",
+        "commit": "664a945953e46186b37203fa4902a20d60a32809",
+        "repository": "k0vaclanker/ocr-rs",
+        "models": {
+          "det": {
+            "path": "models/PP-OCRv6_small_det.mnn",
+            "size": 4965224,
+            "sha256": "2c6277abbbddb4c77a790f4650cdd7f8ab33512db38fac372ed5471538070619"
+          },
+          "rec": {
+            "path": "models/PP-OCRv6_small_rec.mnn",
+            "size": 10646760,
+            "sha256": "ed59cc294fe2d564bd64f929b5356b70abd0977f99e7e60e3b08cfeef4ef72be"
+          },
+          "charset": {
+            "path": "models/ppocr_keys_v6_small.txt",
+            "size": 74947,
+            "sha256": "b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d"
+          }
+        }
+      },
+      "source": "https://github.com/k0vaclanker/ocr-rs/commit/664a945953e46186b37203fa4902a20d60a32809",
+      "license": "Apache-2.0",
+      "licenseFiles": ["THIRD-PARTY-NOTICES.md"],
+      "featureGates": ["economy.vision"],
+      "targets": {
+        "win32-x64": {
+          "probe": {
+            "type": "files",
+            "requiredFiles": ["models/PP-OCRv6_small_det.mnn", "models/PP-OCRv6_small_rec.mnn", "models/ppocr_keys_v6_small.txt"]
+          }
+        },
+        "linux-x64": {
+          "probe": {
+            "type": "files",
+            "requiredFiles": ["models/PP-OCRv6_small_det.mnn", "models/PP-OCRv6_small_rec.mnn", "models/ppocr_keys_v6_small.txt"]
+          }
+        }
+      }
+    },
+    {
+      "id": "ocr-medium",
+      "title": "PP-OCRv6 medium OCR models",
+      "kind": "model",
+      "delivery": "external",
+      "executor": "external-probe",
+      "optional": true,
+      "pin": {
+        "version": "664a945953e46186b37203fa4902a20d60a32809",
+        "commit": "664a945953e46186b37203fa4902a20d60a32809",
+        "repository": "k0vaclanker/ocr-rs",
+        "models": {
+          "det": {
+            "path": "models/PP-OCRv6_medium_det.mnn",
+            "size": 31078716,
+            "sha256": "a174009ef81dd84f29034047cd56e50b73ef624a3a409226418be63ffc46ca60"
+          },
+          "rec": {
+            "path": "models/PP-OCRv6_medium_rec.mnn",
+            "size": 38382108,
+            "sha256": "11bbedb5af3a33cb7fee505de19223243d85b82c7b507af51e345ea1b4e68e72"
+          },
+          "charset": {
+            "path": "models/ppocr_keys_v6_medium.txt",
+            "size": 74947,
+            "sha256": "b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d"
+          }
+        }
+      },
+      "source": "https://github.com/k0vaclanker/ocr-rs/commit/664a945953e46186b37203fa4902a20d60a32809",
+      "license": "Apache-2.0",
+      "licenseFiles": ["THIRD-PARTY-NOTICES.md"],
+      "featureGates": ["economy.vision"],
+      "targets": {
+        "win32-x64": {
+          "probe": {
+            "type": "files",
+            "requiredFiles": ["models/PP-OCRv6_medium_det.mnn", "models/PP-OCRv6_medium_rec.mnn", "models/ppocr_keys_v6_medium.txt"]
+          }
+        },
+        "linux-x64": {
+          "probe": {
+            "type": "files",
+            "requiredFiles": ["models/PP-OCRv6_medium_det.mnn", "models/PP-OCRv6_medium_rec.mnn", "models/ppocr_keys_v6_medium.txt"]
+          }
+        }
+      }
+    },
+    {
+      "id": "ocr-mnn",
+      "title": "MNN runtime (static OCR inference)",
+      "kind": "runtime",
+      "delivery": "external",
+      "executor": "external-probe",
+      "optional": true,
+      "pin": {
+        "version": "3.6.1",
+        "repository": "alibaba/MNN",
+        "prebuiltReleaseTag": "mnn-3.6.1-d407447e-r1",
+        "prebuiltArchive": "mnn-3.6.1-d407447e-r1-linux-x86_64.tar.gz",
+        "prebuiltSize": 4552825,
+        "prebuiltSha256": "f1cf3e509deb82769db038f55af7eb63aeab1c5ffd8d4ba80efbf9af38b17474"
+      },
+      "source": "https://github.com/alibaba/MNN/releases/tag/3.6.1",
+      "license": "Apache-2.0",
+      "licenseFiles": ["THIRD-PARTY-NOTICES.md"],
+      "featureGates": ["economy.vision"],
+      "targets": {
+        "win32-x64": {
+          "probe": {
+            "type": "external",
+            "expectVersion": "3.6.1"
+          }
+        },
+        "linux-x64": {
+          "probe": {
+            "type": "external",
+            "expectVersion": "3.6.1"
+          }
+        }
+      },
+      "probe": {
+        "type": "external",
+        "expectVersion": "3.6.1"
+      }
+    },
+    {
+      "id": "cs2",
+      "title": "Counter-Strike 2 game files",
+      "kind": "prerequisite",
+      "delivery": "prerequisite",
+      "executor": "external-probe",
+      "pin": {
+        "version": "installed"
+      },
+      "source": "https://store.steampowered.com/app/730/",
+      "license": "Valve",
+      "featureGates": ["analysis.demos", "recording", "replay3d", "training"],
+      "targets": {
+        "win32-x64": {
+          "probe": {
+            "type": "prerequisite",
+            "requiredFiles": ["game/csgo/steam.inf"]
+          }
+        },
+        "linux-x64": {
+          "probe": {
+            "type": "prerequisite",
+            "requiredFiles": ["game/csgo/steam.inf"]
+          }
+        }
+      }
+    }
+  ]
+}

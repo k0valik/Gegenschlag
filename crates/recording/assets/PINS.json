@@ -1,0 +1,10 @@
+{
+  "schema": 2,
+  "pov": {
+    "version": "hlae-v2.193.2-mirv_pov+clipforge-parts",
+    "file": "resources/experimental/pov-game-hud/AfxHookSource2.dll",
+    "sha256": "3f4bbbefcfb429608bf4fcaebd1e890a0ceb3833c202faf425078567db0f9a10",
+    "license": "MIT / HLAE (see resources/experimental/pov-game-hud/LICENSE-HLAE.txt)",
+    "note": "Experimental patched AfxHookSource2.dll from advancedfx/advancedfx v2.193.2 + #1174 + clipforge-parts.patch; archived under resources/experimental/pov-game-hud/, never downloaded, not on the production path."
+  }
+}

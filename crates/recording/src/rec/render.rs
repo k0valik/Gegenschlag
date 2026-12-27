@@ -1,0 +1,4459 @@
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+/// Optional per-clip overrides for the render settings. A missing field inherits the job-wide
+/// value, so the desktop GUI's single ClipSettings behaviour is unchanged; the headless sidecar
+/// sends these per clip when DemoLab presets differ inside one job.
+#[derive(Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ClipFx {
+    pub slowmo: Option<bool>,
+    pub damage: Option<bool>,
+    pub xray: Option<bool>,
+    pub hud: Option<String>,
+    pub keys: Option<bool>,
+    pub replay_mark: Option<bool>,
+    pub kill_flash: Option<bool>,
+    pub flash_color: Option<String>,
+    pub hs_zoom: Option<bool>,
+    pub edit_fx: Option<bool>,
+    pub fov: Option<u32>,
+    pub potato: Option<bool>,
+    pub blur: Option<bool>,
+    pub blur_samples: Option<u32>,
+    pub blur_short: Option<bool>,
+    pub viewmodel_fov: Option<f32>,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Clip {
+    pub account_id: u64,
+    pub name: String,
+    pub round: u32,
+    pub start: u32,
+    pub end: u32,
+    // Player slot in the demo (1–10). CS2 switches the spectator with "spec_player <n>" by this
+    // number; doing it by nick is unreliable (non-ASCII, special characters, duplicates).
+    pub slot: u8,
+    // kill ticks inside the clip, slow-motion happens around them
+    #[serde(default)]
+    pub kill_ticks: Vec<u32>,
+    // the player's hits inside the clip, for the damage number overlay
+    #[serde(default)]
+    pub hits: Vec<Hit>,
+    // cinematic camera on the clip's last frag ("Victim view" and "Fly-around after frag")
+    #[serde(default)]
+    pub cine: Option<Cine>,
+    // headshot kill ticks, for "zoom on headshot"
+    #[serde(default)]
+    pub hs_ticks: Vec<u32>,
+    // the player's gun shots, for the edit pack's shake
+    #[serde(default)]
+    pub shot_ticks: Vec<u32>,
+    // clean frame without HUD (edit intro, like TikTok edits); sidecar maps preset hud:"none" here too
+    #[serde(default)]
+    pub clean: bool,
+    // the clip's demo when the job has several (an edit): the game moves to the next one itself, no restart
+    #[serde(default)]
+    pub demo: Option<String>,
+    // Slice 4C pass planner: request-flat output index for parts/part_NN.mp4 (defaults to take order)
+    #[serde(default)]
+    pub part_index: Option<usize>,
+    // Slice 4C pass planner: recording pass id; a change reloads the demo even when it stays the same
+    #[serde(default)]
+    pub pass: Option<u32>,
+    // a piece of a moment with the long gap between kills cut out:
+    // pieces of one group get merged back into one clip after recording
+    #[serde(default)]
+    pub group: Option<u32>,
+    // edit pack: the kill once more from a third-person camera, recorded after everything else and
+    // spliced right after the kill in slow motion
+    #[serde(default)]
+    pub inserts: Vec<Insert>,
+    // the tick the match was over, when it's inside the clip
+    #[serde(default)]
+    pub over: Option<u32>,
+    // per-clip effect overrides (headless sidecar presets); missing fields inherit the job values
+    #[serde(default)]
+    pub fx: ClipFx,
+}
+
+#[derive(Deserialize, Clone)]
+pub struct Insert {
+    pub kill: u32,
+    pub from: u32,
+    pub to: u32,
+    // HLAE camera path XML
+    pub xml: String,
+    // playback speed of the inserted camera segment (0.25..=1.0; default 0.4x slow-mo)
+    #[serde(default = "default_insert_speed")]
+    pub speed: f64,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Cine {
+    pub kill: u32,
+    // victim slot: before the kill the camera looks through their eyes
+    pub victim_slot: Option<u8>,
+    // HLAE camera path (XML mirv_campath) for the post-kill fly-around and the tick it ends
+    pub orbit_xml: Option<String>,
+    pub orbit_end: Option<u32>,
+    // replay through each victim's eyes in turn (kill tick and victim slot)
+    #[serde(default)]
+    pub victims: Vec<Victim>,
+}
+
+#[derive(Deserialize, Clone)]
+pub struct Victim {
+    pub kill: u32,
+    pub slot: u8,
+    // fallback when no numeric victim slot is available (sanitized display name)
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Deserialize, Clone)]
+pub struct Hit {
+    pub tick: u32,
+    pub dmg: u32,
+    pub head: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Job {
+    demo: String,
+    hlae: String, // HLAE.exe path
+    cs2: String,  // cs2.exe path (game/bin/win64/cs2.exe)
+    out: String,
+    clips: Vec<Clip>,
+    fps: u32,
+    blur: bool,
+    // subframes per output frame for blur: 3 is fast, more is smoother but records longer
+    #[serde(default = "three")]
+    blur_samples: u32,
+    // 180° "cinema shutter": half the subframes get blended, the trail is half as long and cleaner
+    #[serde(default)]
+    blur_short: bool,
+    // frame rate of the raw footage we build from: our own recording or the last render's
+    #[serde(skip)]
+    src_fps: u32,
+    fov: u32,
+    width: u32,
+    height: u32,
+    crf: u32,
+    vm_fov: f32,
+    vm_x: f32,
+    vm_y: f32,
+    vm_z: f32,
+    // victim POV replay overlay: viewfinder frame, "● REC", "VICTIM POV"
+    #[serde(default = "yes")]
+    replay_mark: bool,
+    // h264_nvenc / h264_amf / h264_qsv when GPU encoding is on (see detect_gpu_encoder)
+    #[serde(default)]
+    gpu_encoder: Option<String>,
+    #[serde(default)]
+    slowmo: bool,
+    #[serde(default)]
+    damage: bool,
+    #[serde(default)]
+    xray: bool,
+    #[serde(default)]
+    hide_demo_ui: bool,
+    // "Potato": graphics without lighting and with simplified models (POTATO_CMDS), like meme edits
+    #[serde(default)]
+    potato: bool,
+    // "full": HUD as in the demo, "killfeed": killfeed only, "match": our own player HUD (hud_N frames),
+    // "game": the real CS2 player HUD (mirv_pov from our experimental HLAE hook, pov.rs), "none": clean plate
+    #[serde(default)]
+    hud: String,
+    // Pressed keys and speed over the video, same hud_N frames, works with any HUD mode
+    #[serde(default)]
+    keys: bool,
+    #[serde(default)]
+    stamp: String,
+    // "Rebuild without the game": take the last render's raw recording and apply effects again
+    #[serde(default)]
+    reuse_last: bool,
+    // soft glow flash on every kill and its tint: "pink" | "white" | "gold"
+    #[serde(default)]
+    kill_flash: bool,
+    #[serde(default)]
+    flash_color: String,
+    #[serde(default)]
+    hs_zoom: bool,
+    // edit pack (edit_filter): grade with glow, shake on shots, punch-in and RGB split on kills, cinema bars
+    #[serde(default)]
+    edit_fx: bool,
+    // in-game key that starts recording (bind name in CS2: f10, ins, home…)
+    #[serde(default = "default_start_key")]
+    start_key: String,
+    // headless/sidecar mode: start automatically at ARM_TICK instead of waiting for the start key
+    #[serde(default)]
+    auto_start: bool,
+    // extra console commands applied to the startup cfg (from user settings), one line each
+    #[serde(default)]
+    setup_commands: Vec<String>,
+    // stretch 4:3 to 16:9 (stretched, like pro players)
+    #[serde(default)]
+    stretch: bool,
+    // several clips get merged into one reel; keep_parts keeps the separate clips next to it
+    #[serde(default = "yes")]
+    merge: bool,
+    #[serde(default)]
+    keep_parts: bool,
+    // sidecar `keepRaw`: preserve raw take folders under <out>/raw/take_NN (no heuristic delete)
+    #[serde(default)]
+    keep_raw: bool,
+    // multi-demo montage: clips go as separate part_NN.mp4 files into this folder, no reel and no notification
+    #[serde(default)]
+    parts_dir: Option<String>,
+}
+
+fn yes() -> bool {
+    true
+}
+fn three() -> u32 {
+    3
+}
+// Recording frame rate cap: above it recording and assembly take too long and the difference is invisible
+const MAX_REC_FPS: u32 = 960;
+
+// Per-clip effective settings: a Clip.fx override wins over the job-wide value (GUI jobs leave the
+// overrides empty, so they keep the exact old behaviour).
+fn clip_slowmo(j: &Job, c: &Clip) -> bool {
+    c.fx.slowmo.unwrap_or(j.slowmo)
+}
+fn clip_damage(j: &Job, c: &Clip) -> bool {
+    c.fx.damage.unwrap_or(j.damage)
+}
+fn clip_xray(j: &Job, c: &Clip) -> bool {
+    c.fx.xray.unwrap_or(j.xray)
+}
+fn clip_hud<'a>(j: &'a Job, c: &'a Clip) -> &'a str {
+    c.fx.hud.as_deref().unwrap_or(j.hud.as_str())
+}
+fn clip_keys(j: &Job, c: &Clip) -> bool {
+    c.fx.keys.unwrap_or(j.keys)
+}
+fn clip_replay_mark(j: &Job, c: &Clip) -> bool {
+    c.fx.replay_mark.unwrap_or(j.replay_mark)
+}
+fn clip_kill_flash(j: &Job, c: &Clip) -> bool {
+    c.fx.kill_flash.unwrap_or(j.kill_flash)
+}
+fn clip_flash_color<'a>(j: &'a Job, c: &'a Clip) -> &'a str {
+    c.fx.flash_color
+        .as_deref()
+        .unwrap_or(j.flash_color.as_str())
+}
+fn clip_hs_zoom(j: &Job, c: &Clip) -> bool {
+    c.fx.hs_zoom.unwrap_or(j.hs_zoom)
+}
+fn clip_edit_fx(j: &Job, c: &Clip) -> bool {
+    c.fx.edit_fx.unwrap_or(j.edit_fx)
+}
+fn clip_fov(j: &Job, c: &Clip) -> u32 {
+    c.fx.fov.unwrap_or(j.fov)
+}
+fn clip_clean(j: &Job, c: &Clip) -> bool {
+    c.clean || clip_hud(j, c) == "none"
+}
+fn clip_potato(j: &Job, c: &Clip) -> bool {
+    c.fx.potato.unwrap_or(j.potato)
+}
+fn clip_blur(j: &Job, c: &Clip) -> bool {
+    c.fx.blur.unwrap_or(j.blur)
+}
+fn clip_blur_samples(j: &Job, c: &Clip) -> u32 {
+    c.fx.blur_samples.unwrap_or(j.blur_samples)
+}
+fn clip_blur_short(j: &Job, c: &Clip) -> bool {
+    c.fx.blur_short.unwrap_or(j.blur_short)
+}
+fn clip_viewmodel_fov(j: &Job, c: &Clip) -> f32 {
+    c.fx.viewmodel_fov.unwrap_or(j.vm_fov)
+}
+fn job_uses_game_hud(j: &Job) -> bool {
+    if j.clips.is_empty() {
+        j.hud == "game"
+    } else {
+        j.clips.iter().any(|c| clip_hud(j, c) == "game")
+    }
+}
+fn any_clip_xray_override(j: &Job) -> bool {
+    j.clips.iter().any(|c| c.fx.xray.is_some())
+}
+fn any_clip_fov_override(j: &Job) -> bool {
+    j.clips.iter().any(|c| c.fx.fov.is_some())
+}
+fn any_clip_viewmodel_fov_override(j: &Job) -> bool {
+    j.clips.iter().any(|c| c.fx.viewmodel_fov.is_some())
+}
+// Whether any clip actually renders with potato (job-wide fallback included), and whether a job
+// mixes potato clips with normal ones (so the cvars need restoring after/before each clip).
+fn job_uses_potato(j: &Job) -> bool {
+    if j.clips.is_empty() {
+        j.potato
+    } else {
+        j.clips.iter().any(|c| clip_potato(j, c))
+    }
+}
+fn job_has_non_potato_clip(j: &Job) -> bool {
+    if j.clips.is_empty() {
+        !j.potato
+    } else {
+        j.clips.iter().any(|c| !clip_potato(j, c))
+    }
+}
+
+// How many times more often we record than the final video: blur gets the chosen subframe count
+// (within MAX_REC_FPS), slow-mo and choruses get at least 3 so the slowdown uses real frames, the small
+// speed changes for a track get 2; per-insert speed gets ceil(1/speed) frames per output frame
+fn rec_mult(j: &Job) -> u32 {
+    let insert_need = j
+        .clips
+        .iter()
+        .flat_map(|c| c.inserts.iter())
+        .map(|i| insert_frames_mult(insert_speed(i)))
+        .max()
+        .unwrap_or(1);
+    let clip_need = j
+        .clips
+        .iter()
+        .any(|c| clip_slowmo(j, c) || clip_edit_fx(j, c));
+    let need = if j.slowmo || j.edit_fx || clip_need {
+        3
+    } else {
+        1
+    };
+    // blur is per clip: the job records enough subframes for the largest blurSamples any clip asks
+    // for (capped at MAX_REC_FPS); mixed off/smooth/cinematic jobs use that single capture rate.
+    let cap = (MAX_REC_FPS / j.fps.max(1)).max(3);
+    let blur = if j.clips.is_empty() {
+        if j.blur {
+            j.blur_samples.clamp(3, cap)
+        } else {
+            1
+        }
+    } else {
+        j.clips
+            .iter()
+            .filter(|c| clip_blur(j, c))
+            .map(|c| clip_blur_samples(j, c).clamp(3, cap))
+            .max()
+            .unwrap_or(1)
+    };
+    need.max(insert_need).max(blur)
+}
+
+// Blur: a sliding blend of recorded subframes, before fps= sampling. The window is all mult subframes
+// of a frame (360° shutter) or half (180°). With 4+ subframes the weights taper toward the window edges
+// so the trail has no hard edge. 3 equal subframes is the old blur look.
+fn blur_filter(mult: u32, short: bool) -> Option<String> {
+    let n = if short { mult.div_ceil(2) } else { mult };
+    if n < 2 {
+        return None;
+    }
+    if n <= 3 {
+        return Some(format!("tmix=frames={n}"));
+    }
+    let w: Vec<String> = (0..n)
+        .map(|i| {
+            format!(
+                "{:.2}",
+                0.5 + 0.5 * (std::f64::consts::PI * (i as f64 + 0.5) / n as f64).sin()
+            )
+        })
+        .collect();
+    Some(format!("tmix=frames={n}:weights='{}'", w.join(" ")))
+}
+
+// Transition between clips in a reel, seconds (the track is shifted by it)
+const REEL_XFADE: f64 = 0.35;
+// "Potato": CS2 cheat cvars (they work in demos with sv_cheats 1). Lighting and shadows off, so walls
+// glow in flat texture color, surfaces are flat without normal maps, textures blurry, models at the
+// lowest LOD. The game closes after the render, so nothing needs restoring.
+const POTATO_CMDS: &str = "sv_cheats 1\nmat_fullbright 1\nmat_disable_normal_mapping 1\nr_texture_stream_mip_bias 3\nsc_force_lod_level 3\n";
+// Restores the cvars POTATO_CMDS changes when one job mixes potato and normal clips. Exact engine
+// defaults still need Windows/HLAE runtime verification; sv_cheats is left on because inserts and
+// user setup commands may rely on it.
+const POTATO_RESET_CMDS: &str = "mat_fullbright 0\nmat_disable_normal_mapping 0\nr_texture_stream_mip_bias 0\nsc_force_lod_level 0\n";
+const POTATO_GRADE: &str = "eq=contrast=1.3:saturation=1.5:gamma=0.8";
+
+fn media_duration(ff: &Path, path: &Path) -> Option<f64> {
+    let mut cmd = Command::new(ff);
+    cmd.arg("-hide_banner").arg("-i").arg(path);
+    no_window(&mut cmd);
+    let out = cmd.output().ok()?;
+    let log = String::from_utf8_lossy(&out.stderr);
+    let t = log.split("Duration: ").nth(1)?.split(',').next()?;
+    Some(
+        t.trim()
+            .split(':')
+            .filter_map(|x| x.parse::<f64>().ok())
+            .fold(0.0, |acc, x| acc * 60.0 + x),
+    )
+}
+
+// Video frame size from ffmpeg output ("Video: h264 ..., 3840x2160 [SAR ...]")
+fn media_size(ff: &Path, path: &Path) -> Option<(u32, u32)> {
+    let mut cmd = Command::new(ff);
+    cmd.arg("-hide_banner").arg("-i").arg(path);
+    no_window(&mut cmd);
+    let out = cmd.output().ok()?;
+    let log = String::from_utf8_lossy(&out.stderr);
+    let line = log.lines().find(|l| l.contains("Video:"))?;
+    line.split([',', ' ']).find_map(|w| {
+        let (a, b) = w.split_once('x')?;
+        Some((a.parse().ok()?, b.parse().ok()?))
+    })
+}
+
+// Reel from clips with a short "slide sideways" transition (xfade smoothleft, hblur with the edit pack) and crossfaded audio.
+// The video is re-encoded (the transition makes new frames), so the encoder is the same as for clips.
+fn reel_with_transitions(
+    ff: &Path,
+    parts: &[PathBuf],
+    dst: &Path,
+    enc: Option<&str>,
+    crf: u32,
+    whip: bool,
+    on_progress: &dyn Fn(f64),
+) -> bool {
+    // edit pack: a blurred swipe instead of the plain slide
+    let kind = if whip { "hblur" } else { "smoothleft" };
+    let Some(durs) = parts
+        .iter()
+        .map(|p| media_duration(ff, p))
+        .collect::<Option<Vec<f64>>>()
+    else {
+        return false;
+    };
+    if durs.iter().any(|d| *d <= REEL_XFADE * 2.0) {
+        return false;
+    }
+    let mut g = String::new();
+    let (mut v, mut a) = ("[0:v]".to_string(), "[0:a]".to_string());
+    let mut offset = 0.0;
+    for i in 1..parts.len() {
+        offset += durs[i - 1] - REEL_XFADE;
+        g += &format!(
+            "{v}[{i}:v]xfade=transition={kind}:duration={REEL_XFADE}:offset={offset:.3}[xv{i}];"
+        );
+        g += &format!("{a}[{i}:a]acrossfade=d={REEL_XFADE}[xa{i}];");
+        v = format!("[xv{i}]");
+        a = format!("[xa{i}]");
+    }
+    g.pop();
+    let total = (durs.iter().sum::<f64>() - REEL_XFADE * (parts.len() - 1) as f64).max(1.0);
+    let mut cmd = Command::new(ff);
+    // -progress: "out_time_us=..." lines on stdout, so the bar moves during the (long) re-encode
+    cmd.args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostats",
+        "-progress",
+        "pipe:1",
+        "-y",
+    ]);
+    for p in parts {
+        cmd.arg("-i").arg(p);
+    }
+    cmd.arg("-filter_complex")
+        .arg(&g)
+        .args(["-map", &v, "-map", &a])
+        .args(codec_args(enc, crf))
+        .args(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"])
+        .arg(dst)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    no_window(&mut cmd);
+    let Ok(mut child) = cmd.spawn() else {
+        return false;
+    };
+    if let Some(out) = child.stdout.take() {
+        use std::io::BufRead;
+        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            if let Some(us) = line
+                .strip_prefix("out_time_us=")
+                .and_then(|v| v.trim().parse::<f64>().ok())
+            {
+                on_progress((us / 1e6 / total).clamp(0.0, 1.0));
+            }
+        }
+    }
+    child.wait().map(|s| s.success()).unwrap_or(false) && dst.exists()
+}
+
+// Merges finished clips into one reel: they share codecs, resolution and fps
+fn concat_clips(ff: &Path, parts: &[PathBuf], dst: &Path, list: &Path) -> bool {
+    let body: String = parts
+        .iter()
+        .map(|p| {
+            format!(
+                "file '{}'\n",
+                p.to_string_lossy()
+                    .replace('\\', "/")
+                    .replace('\'', "'\\''")
+            )
+        })
+        .collect();
+    if fs::write(list, body).is_err() {
+        return false;
+    }
+    let mut cmd = Command::new(ff);
+    // video is copied as is; audio is rebuilt because copying AAC repeated timestamps at the clip
+    // joins and ffmpeg broke the merge. -xerror: any error is a failure
+    cmd.args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-xerror",
+        "-f",
+        "concat",
+        "-safe",
+        "0",
+        "-i",
+    ])
+    .arg(list)
+    .args([
+        "-c:v",
+        "copy",
+        "-c:a",
+        "aac",
+        "-ar",
+        "48000",
+        "-b:a",
+        "192k",
+        "-movflags",
+        "+faststart",
+    ])
+    .arg(dst);
+    no_window(&mut cmd);
+    let ok = crate::rec::quiet_status(&mut cmd)
+        .map(|s| s.success())
+        .unwrap_or(false)
+        && dst.exists();
+    let _ = fs::remove_file(list);
+    ok
+}
+fn default_start_key() -> String {
+    "f10".into()
+}
+
+// Deterministic per-clip output name in parts_dir (also used by the headless sidecar)
+pub fn part_file_name(index: usize) -> String {
+    format!("part_{index:02}.mp4")
+}
+
+// Output index for a take: the pass planner's explicit request-flat `partIndex` when present,
+// otherwise the take/recording order (desktop GUI and legacy jobs keep the old numbering).
+fn clip_output_index(clip: &Clip, take_index: usize) -> usize {
+    clip.part_index.unwrap_or(take_index)
+}
+
+// Deterministic raw-take layout when `keepRaw` is enabled: <out>/raw/take_<partIndex:02>.
+fn raw_take_dir(out: &Path, out_index: usize) -> PathBuf {
+    out.join("raw").join(format!("take_{out_index:02}"))
+}
+
+// Player display names are only used as a fallback when no numeric slot is available. Strip command
+// delimiters/quotes/control characters so a name can never break out of the quoted `spec_player` token,
+// while keeping Unicode/emoji names intact.
+pub fn sanitize_spec_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for ch in name.chars() {
+        match ch {
+            '"' | '\\' | ';' => {}
+            '\r' | '\n' | '\t' => out.push(' '),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+// Valid slots are 1..=64 (player-controller entity index). Slot 0 means "no numeric slot": fall back
+// to a non-empty sanitized display name; anything else is rejected.
+pub fn validate_spec_target(slot: u8, name: &str) -> Result<(), String> {
+    if (1..=64).contains(&slot) {
+        return Ok(());
+    }
+    if slot == 0 && !sanitize_spec_name(name).is_empty() {
+        return Ok(());
+    }
+    if slot > 64 {
+        return Err(t!("player slot must be between 1 and 64").into());
+    }
+    Err(t!("the highlighted player has no recording slot or usable name").into())
+}
+
+// `spec_player` argument (numeric slot or quoted sanitized name) and the lock value for the POV lock script.
+pub fn clip_spec_target(slot: u8, name: &str) -> (String, Option<u8>) {
+    if (1..=64).contains(&slot) {
+        (slot.to_string(), Some(slot))
+    } else {
+        (format!("\"{}\"", sanitize_spec_name(name)), None)
+    }
+}
+
+// A file name not given out yet in this render and not on disk: "R07 3K (2).mp4" for the second one
+fn unique_name(dst: PathBuf, names: &mut HashSet<PathBuf>) -> PathBuf {
+    let stem = dst
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let ext = dst
+        .extension()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let mut out = dst.clone();
+    let mut k = 2;
+    while names.contains(&out) || out.exists() {
+        out = dst.with_file_name(format!("{stem} ({k}).{ext}"));
+        k += 1;
+    }
+    names.insert(out.clone());
+    out
+}
+
+// Consecutive finished clips of one piece group (Clip::group) as index ranges.
+// A clip without a group is a range of one.
+fn group_runs(info: &[(Option<u32>, u32, usize)]) -> Vec<std::ops::Range<usize>> {
+    let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
+    for (i, (g, _, _)) in info.iter().enumerate() {
+        match runs.last_mut() {
+            Some(r) if g.is_some() && info[r.start].0 == *g => r.end = i + 1,
+            _ => runs.push(i..i + 1),
+        }
+    }
+    runs
+}
+
+// The last render's raw recording (take folders) is kept in <out>/.clipforge_last together with this
+// description: rebuilding is only possible if the clips, resolution and recording frame rate match.
+pub(crate) const LAST_DIR: &str = ".clipforge_last";
+// A merged clip's raw footage goes to the "Rebuild without the game" cache only while there's more than
+// this free on the disk, otherwise it's deleted right away: 360 fps raw weighs tens of GB and piling it
+// up shouldn't fill the disk mid-render (preflight.rs estimates space exactly this way)
+const KEEP_RAW_FREE: u64 = 20 * 1024 * 1024 * 1024;
+#[derive(Serialize, Deserialize, PartialEq, Clone)]
+pub struct LastRender {
+    pub clips: Vec<(u32, u32)>,
+    pub width: u32,
+    pub height: u32,
+    pub rec_fps: u32,
+    #[serde(default)]
+    pub takes: usize,
+    // each piece's demo: the recording is only reusable for the same demos
+    #[serde(default)]
+    pub demos: Vec<String>,
+    // moment count (finished clips): a moment with cut gaps was recorded as several pieces
+    #[serde(default)]
+    pub moments: usize,
+}
+
+fn read_last(out: &Path) -> Option<LastRender> {
+    let dir = out.join(LAST_DIR);
+    let mut m: LastRender =
+        serde_json::from_str(&fs::read_to_string(dir.join("meta.json")).ok()?).ok()?;
+    m.takes = takes(&dir).len();
+    Some(m)
+}
+
+// "Before / after": which raw take became which finished clip, plus the slow-mo segments, so a second
+// of the finished clip can be mapped back to the raw recording. Lives in the cache next to the take folders.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct CompareItem {
+    pub name: String,
+    pub out: String,
+    pub take: String,
+    pub dur: f64,
+    pub segs: Vec<(f64, Option<f64>, f64)>,
+}
+
+pub fn compare_list(out: String) -> Vec<CompareItem> {
+    let list: Vec<CompareItem> =
+        fs::read_to_string(Path::new(&out).join(LAST_DIR).join("compare.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+    list.into_iter()
+        .filter(|c| Path::new(&c.out).exists() && Path::new(&c.take).exists())
+        .collect()
+}
+
+// What's in the last render's cache (for the "Rebuild without the game" button)
+pub fn last_render(out: String) -> Option<LastRender> {
+    read_last(Path::new(&out)).filter(|m| m.takes > 0 && m.takes == m.clips.len())
+}
+
+// Kill flash: 0.06 s before the kill the frame softly blows out with a blurred copy of itself
+// (screen blending gives the glow) with a light tint, then fades over ~0.25 s.
+// kills are kill seconds on the final timeline. Filters only run inside the flash windows.
+// Flash strength changes via sendcmd (dir/flash.cmd) once per frame. It used to be a blend
+// expression over all kills at once, and an edit with 20 kills took ~12 minutes to build.
+// ffmpeg has to run with dir as the working directory (the graph uses a relative command file name).
+pub(crate) fn flash_filter(kills: &[f64], color: &str, h: u32, dir: &Path) -> Option<String> {
+    if kills.is_empty() {
+        return None;
+    }
+    let env = |t: f64| {
+        kills
+            .iter()
+            .map(|&k| {
+                if t >= k - 0.06 && t < k {
+                    ((t - k + 0.06) / 0.06).powi(2)
+                } else if t >= k && t <= k + 0.9 {
+                    (-(t - k) / 0.25).exp()
+                } else {
+                    0.0
+                }
+            })
+            .sum::<f64>()
+            .min(1.0)
+    };
+    let end = kills.iter().cloned().fold(0.0, f64::max) + 1.0;
+    let (mut cmds, mut prev, mut f) = (String::new(), -1.0, 0u32);
+    loop {
+        let t = f as f64 / 240.0;
+        if t > end {
+            break;
+        }
+        let v = (env(t) * 0.85 * 1000.0).round() / 1000.0;
+        if v != prev {
+            cmds += &format!("{t:.4} blend@kf all_opacity {v};\n");
+            prev = v;
+        }
+        f += 1;
+    }
+    fs::write(dir.join("flash.cmd"), cmds).ok()?;
+    let enable = kills
+        .iter()
+        .map(|k| format!("between(t,{:.3},{:.3})", k - 0.06, k + 0.9))
+        .collect::<Vec<_>>()
+        .join("+");
+    // glow tint (RGB): pink, gold or pure white
+    let tint = match color {
+        "white" => "",
+        "gold" => ",colorchannelmixer=rr=1.08:gg=0.98:bb=0.8",
+        _ => ",colorchannelmixer=rr=1.08:rb=0.06:gg=0.86:bb=1.06:br=0.05",
+    };
+    let sigma = (h as f64 / 27.0).round();
+    Some(format!(
+        "sendcmd=f=flash.cmd,format=gbrp,split[kfa][kfb];[kfb]gblur=sigma={sigma}:enable='{enable}'{tint}[kfg];\
+         [kfa][kfg]blend@kf=all_mode=screen:all_opacity=0:enable='{enable}',format=yuv420p"
+    ))
+}
+
+// Headshot zoom: over 0.12 s the frame pushes toward the center (the crosshair, so the target's head),
+// holds until +0.25 s and eases back by +0.6 s. kills are headshot seconds on the final timeline.
+fn hs_zoom_filter(kills: &[f64], w: u32, h: u32) -> Option<String> {
+    if kills.is_empty() {
+        return None;
+    }
+    let env = kills.iter().map(|k| {
+        let (a, b, c, d) = (k - 0.06, k + 0.06, k + 0.25, k + 0.6);
+        format!(
+            "if(between(t,{a:.3},{b:.3}),(1-cos(PI*(t-{a:.3})/0.12))/2,if(between(t,{b:.3},{c:.3}),1,\
+             if(between(t,{c:.3},{d:.3}),(1+cos(PI*(t-{c:.3})/0.35))/2,0)))"
+        )
+    }).collect::<Vec<_>>().join("+");
+    let z = format!("(1+0.28*min(1,{env}))");
+    Some(format!(
+        "scale=w='trunc(iw*{z}/2)*2':h='trunc(ih*{z}/2)*2':eval=frame,crop=w={w}:h={h}:x='(iw-ow)/2':y='(ih-oh)/2'"
+    ))
+}
+
+// Edit pack, on the final timeline (seconds after slow-mo):
+// - grade: cold shadows, neutral highlights, lifted blacks, slightly muted color, strong sharpening and a
+//   soft glow from the bright parts (the warm look of the Cinematic preset gets pulled back to neutral);
+// - short sharp shake on every own shot (sprays shake all the way through) with a small upward kick;
+// - punch-in and RGB split on the given kills (the moment's last one): the camera jumps 14% closer
+//   in 0.06 s and eases back over ~0.7 s;
+// - cinema bars over the given windows (the third-person insert), sliding in and out.
+// Camera and bars move via sendcmd (dir/edit.cmd), one value set per output frame: sprays give hundreds
+// of shots and expressions over all of them would get too long. ffmpeg runs with dir as working directory.
+pub(crate) fn edit_filter(
+    kills: &[f64],
+    shots: &[f64],
+    bars: &[(f64, f64)],
+    fps: u32,
+    dur: f64,
+    w: u32,
+    h: u32,
+    dir: &Path,
+) -> Option<String> {
+    let (wf, hf) = (w as f64, h as f64);
+    let shake = |t: f64| {
+        shots
+            .iter()
+            .filter(|&&s| t >= s && t < s + 0.3)
+            .map(|&s| (-(t - s) / 0.06).exp())
+            .fold(0.0, f64::max)
+    };
+    let kick = |t: f64| {
+        shots
+            .iter()
+            .filter(|&&s| t >= s && t < s + 0.15)
+            .map(|&s| (-(t - s) / 0.035).exp())
+            .fold(0.0, f64::max)
+    };
+    let punch = |t: f64| {
+        kills
+            .iter()
+            .map(|&k| {
+                if t >= k - 0.06 && t < k {
+                    let x = (t - k + 0.06) / 0.06;
+                    x * x * (3.0 - 2.0 * x)
+                } else if t >= k && t < k + 1.0 {
+                    (-(t - k) / 0.22).exp()
+                } else {
+                    0.0
+                }
+            })
+            .fold(0.0, f64::max)
+    };
+    // close windows merged so the bars don't jump in and out
+    let mut wins: Vec<(f64, f64)> = Vec::new();
+    let mut sorted = bars.to_vec();
+    sorted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    for (a, b) in sorted {
+        match wins.last_mut() {
+            Some(l) if a <= l.1 + 0.6 => l.1 = l.1.max(b),
+            _ => wins.push((a, b)),
+        }
+    }
+    let ease = |x: f64| {
+        let x = x.clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    };
+    let bar = |t: f64| {
+        wins.iter()
+            .map(|&(a, b)| ease((t - a) / 0.2).min(ease((b - t) / 0.25)))
+            .fold(0.0, f64::max)
+    };
+    let bar_h = hf * 0.1;
+    let full = bar_h.ceil() as i64;
+
+    let step = 1.0 / fps.max(1) as f64;
+    let (mut cmds, mut prev) = (String::new(), (0u32, 0u32, 0i64, 0i64, -1i64));
+    let mut f = 0u32;
+    loop {
+        let t = f as f64 * step;
+        if t > dur + step {
+            break;
+        }
+        let (sh, p) = (shake(t), punch(t));
+        let z = 1.0 + 0.025 * sh + 0.14 * p;
+        let sw = ((wf * z / 2.0).round() * 2.0) as u32;
+        let shh = ((hf * z / 2.0).round() * 2.0) as u32;
+        let (mx, my) = ((sw - w) as f64 / 2.0, (shh - h) as f64 / 2.0);
+        // two sines with different periods: shake without a visible rhythm
+        let n = |a: f64, b: f64| ((t * a).sin() + 0.6 * (t * b + 1.3).sin()) / 1.6;
+        let x = (mx + wf * 0.01 * sh * n(97.0, 173.0))
+            .clamp(0.0, 2.0 * mx)
+            .round() as i64;
+        let y = (my + hf * 0.01 * sh * n(83.0, 149.0) - hf * 0.012 * kick(t))
+            .clamp(0.0, 2.0 * my)
+            .round() as i64;
+        let bh = (bar_h * bar(t)).round() as i64;
+        let cur = (sw, shh, x, y, bh);
+        if cur != prev {
+            let mut c = Vec::new();
+            if (cur.0, cur.1) != (prev.0, prev.1) {
+                c.push(format!("scale@ed w {sw}, scale@ed h {shh}"));
+            }
+            if (cur.2, cur.3) != (prev.2, prev.3) {
+                c.push(format!("crop@ed x {x}, crop@ed y {y}"));
+            }
+            // bars keep full height and slide in from outside the frame (h=0 in drawbox means "whole frame")
+            if cur.4 != prev.4 {
+                c.push(format!(
+                    "drawbox@bt y {}, drawbox@bb y {}",
+                    bh - full,
+                    h as i64 - bh
+                ));
+            }
+            cmds += &format!("{t:.4} {};\n", c.join(", "));
+            prev = cur;
+        }
+        f += 1;
+    }
+    fs::write(dir.join("edit.cmd"), cmds).ok()?;
+    let glow_sigma = (hf / 160.0).max(2.0).round();
+    let shift = (hf / 150.0).round().max(2.0) as i64;
+    let sharp = (hf / 1080.0 * 5.0).round().clamp(3.0, 9.0) as i64 | 1;
+    let glitch = kills
+        .iter()
+        .map(|k| format!("between(t,{:.3},{:.3})", k - 0.02, k + 0.14))
+        .collect::<Vec<_>>()
+        .join("+");
+    let mut g = format!(
+        "colorbalance=rs=-0.07:gs=-0.01:bs=0.07:rm=-0.04:gm=0.0:bm=0.03:rh=-0.02:gh=0.0:bh=0.01,\
+         curves=all='0/0.035 0.25/0.245 0.75/0.77 1/1',eq=saturation=0.88:contrast=1.06,\
+         format=gbrp,split[edb][edg];[edg]scale=iw/4:ih/4,curves=all='0/0 0.66/0 1/1',gblur=sigma={glow_sigma},scale={w}:{h}[edgl];\
+         [edb][edgl]blend=all_mode=screen:all_opacity=0.22,format=yuv420p,unsharp={sharp}:{sharp}:0.8:{sharp}:{sharp}:0,vignette=angle=PI/6,\
+         sendcmd=f=edit.cmd,scale@ed=w={w}:h={h}:flags=bicubic,crop@ed=w={w}:h={h}:x=0:y=0"
+    );
+    if !glitch.is_empty() {
+        g += &format!(",rgbashift=rh=-{shift}:bh={shift}:enable='{glitch}'");
+    }
+    g += &format!(
+        ",drawbox@bt=x=0:y=-{full}:w={w}:h={full}:color=black:t=fill,drawbox@bb=x=0:y={h}:w={w}:h={full}:color=black:t=fill"
+    );
+    Some(g)
+}
+
+// Victim POV replay overlay styled as a camera viewfinder: frame corners, blinking red "REC" dot,
+// a "VICTIM POV" label (with the replay number if there are several), slightly muted color and a
+// vignette. Only on the replay segment; w/h is the final frame (after 4:3 stretching).
+fn replay_mark_filter(
+    cl: &Clip,
+    segs: &[(f64, Option<f64>, f64)],
+    w: u32,
+    h: u32,
+) -> Option<String> {
+    let reps = replays(cl);
+    if reps.is_empty() {
+        return None;
+    }
+    // replays are appended to the recording right after the clip, one after another
+    let mut rec = cl.end.saturating_sub(cl.start) as f64 / TICKRATE;
+    let wins: Vec<(f64, f64)> = reps
+        .iter()
+        .map(|&(a, b, _)| {
+            let t0 = rec;
+            rec += b.saturating_sub(a) as f64 / TICKRATE;
+            (out_time(segs, t0), out_time(segs, rec))
+        })
+        .collect();
+    let (w0, w1) = (wins[0].0, wins.last()?.1);
+    let on = format!("between(t,{w0:.3},{w1:.3})");
+    let (wf, hf) = (w as f64, h as f64);
+    let m = (hf * 0.045).round();
+    let len = (hf * 0.075).round();
+    let th = (hf / 300.0).round().max(2.0);
+    let mut f: Vec<String> = vec![
+        format!("eq=saturation=0.8:contrast=1.05:enable='{on}'"),
+        format!("vignette=angle=PI/4.2:enable='{on}'"),
+    ];
+    let (r, b) = (wf - m, hf - m);
+    for (x, y, bw, bh) in [
+        (m, m, len, th),
+        (m, m, th, len),
+        (r - len, m, len, th),
+        (r - th, m, th, len),
+        (m, b - th, len, th),
+        (m, b - len, th, len),
+        (r - len, b - th, len, th),
+        (r - th, b - len, th, len),
+    ] {
+        f.push(format!(
+            "drawbox=x={x}:y={y}:w={bw}:h={bh}:color=white@0.9:t=fill:enable='{on}'"
+        ));
+    }
+    if Path::new(DAMAGE_FONT).exists() {
+        let font = DAMAGE_FONT.replacen(':', "\\:", 1);
+        let fs = (hf / 24.0).round();
+        // tx is the left padding, cy the vertical center of the line (all labels are centered on it)
+        let (tx, cy) = (m + len * 0.45, m + len * 0.4 + fs * 0.5);
+        let txt = |text: &str, size: f64, x: String, color: &str, en: &str| {
+            format!(
+                "drawtext=fontfile='{font}':text='{text}':fontsize={size}:fontcolor={color}:borderw=2:bordercolor=black@0.6\
+             :x={x}:y={cy}-th/2:enable='{en}'"
+            )
+        };
+        // the dot blinks once a second, like a camera
+        f.push(txt(
+            "●",
+            (fs * 1.5).round(),
+            format!("{tx}"),
+            "0xFF2D2D",
+            &format!("{on}*lt(mod(t-{w0:.3},1),0.6)"),
+        ));
+        f.push(txt("REC", fs, format!("{}", tx + fs * 1.35), "white", &on));
+        let n = wins.len();
+        for (i, &(a, z)) in wins.iter().enumerate() {
+            let label = if n > 1 {
+                format!("VICTIM POV  {}/{n}", i + 1)
+            } else {
+                "VICTIM POV".into()
+            };
+            f.push(txt(
+                &label,
+                fs,
+                format!("w-tw-{tx}"),
+                "white",
+                &format!("gte(t,{a:.3})*lt(t,{z:.3})"),
+            ));
+        }
+    }
+    Some(f.join(","))
+}
+
+// Recording second -> finished clip second. Segments go in output order and may jump around the
+// recording (an insert comes from its end); a second cut out of the clip maps to where the cut is.
+fn out_time(segs: &[(f64, Option<f64>, f64)], t: f64) -> f64 {
+    // output start of every segment
+    let mut starts = Vec::with_capacity(segs.len());
+    let mut acc = 0.0;
+    for &(a, b, s) in segs {
+        starts.push(acc);
+        acc += (b.unwrap_or(f64::INFINITY) - a) / s;
+    }
+    if let Some(i) = segs
+        .iter()
+        .position(|&(a, b, _)| t >= a && t < b.unwrap_or(f64::INFINITY))
+    {
+        return starts[i] + (t - segs[i].0) / segs[i].2;
+    }
+    // cut out of the clip: where the next recorded piece starts
+    segs.iter()
+        .enumerate()
+        .filter(|(_, s)| s.0 > t)
+        .min_by(|x, y| x.1.0.partial_cmp(&y.1.0).unwrap())
+        .map_or(acc, |(i, _)| starts[i])
+}
+
+// an insert seeks this many ticks before its window: right after a seek players still stand where they
+// were (a body could fill the frame), the lead is recorded and cut off
+const INSERT_LEAD: u32 = 64;
+
+// default slow-mo speed of an insert: the recording has at least 3 frames per output frame, so 0.4
+// still uses real frames. Presets may override it per insert within INSERT_SPEED_MIN..=INSERT_SPEED_MAX.
+const INSERT_SPEED: f64 = 0.4;
+const INSERT_SPEED_MIN: f64 = 0.25;
+const INSERT_SPEED_MAX: f64 = 1.0;
+fn default_insert_speed() -> f64 {
+    INSERT_SPEED
+}
+// Bounded/validated insert playback speed (matches the sidecar camera speed contract).
+fn insert_speed(ins: &Insert) -> f64 {
+    if !ins.speed.is_finite() {
+        return INSERT_SPEED;
+    }
+    ins.speed.clamp(INSERT_SPEED_MIN, INSERT_SPEED_MAX)
+}
+// Recorded frames per output frame needed for an insert speed (0.4x => 3, 0.25x => 4, 1.0x => 1).
+fn insert_frames_mult(speed: f64) -> u32 {
+    ((1.0 / speed.max(INSERT_SPEED_MIN)) - 1e-9).ceil().max(1.0) as u32
+}
+
+// Output timeline of a clip: (recording start, end, speed) in output order. Slow-mo segments of the clip;
+// with inserts the clip is cut a moment after the kill, the insert (from the end of the recording) plays
+// slowed down, and the clip goes on from where the insert ends.
+fn clip_segs(j: &Job, cl: &Clip) -> Vec<(f64, Option<f64>, f64)> {
+    own_segs(j, cl)
+}
+
+fn own_segs(j: &Job, cl: &Clip) -> Vec<(f64, Option<f64>, f64)> {
+    let slow = clip_slowmo(j, cl);
+    let mut segs = if !slow {
+        vec![(0.0, None, 1.0)]
+    } else {
+        let kills: Vec<f64> = cl
+            .kill_ticks
+            .iter()
+            .map(|&k| (k as f64 - cl.start as f64) / TICKRATE)
+            .collect();
+        slowmo_segments(&kills)
+    };
+    if cl.inserts.is_empty() {
+        return segs;
+    }
+    let clip_len = cl.end.saturating_sub(cl.start) as f64 / TICKRATE;
+    let base = insert_base(cl);
+    if let Some(l) = segs.last_mut() {
+        if l.1.is_none() {
+            l.1 = Some(base);
+        }
+    }
+    // Inserts are recorded sequentially after the clip (kill order, matching build_cfg/post_filter);
+    // each gets a recording source window plus the clip-time cut/resume splice window.
+    let mut list: Vec<&Insert> = cl.inserts.iter().collect();
+    list.sort_by_key(|x| x.kill);
+    let mut inserts: Vec<(f64, f64, (f64, Option<f64>, f64))> = Vec::with_capacity(list.len());
+    let mut src = base;
+    for ins in list {
+        let lead = ins.from.min(INSERT_LEAD) as f64 / TICKRATE;
+        let n = ins.to.saturating_sub(ins.from) as f64 / TICKRATE + lead;
+        let seg = (src + lead, Some(src + n), insert_speed(ins));
+        src += n;
+        let cut = ((ins.kill as f64 - cl.start as f64) / TICKRATE + 0.06).clamp(0.0, clip_len);
+        let resume = ((ins.to as f64 - cl.start as f64) / TICKRATE).clamp(cut, clip_len);
+        inserts.push((cut, resume, seg));
+    }
+    // Cut every main segment at all splice boundaries and drop the clip ranges replaced by inserts
+    // (pieces keep their original clip-time coordinates, so out_time and slow-mo mapping still work).
+    let mut boundaries: Vec<f64> = Vec::with_capacity(inserts.len() * 2);
+    for &(cut, resume, _) in &inserts {
+        boundaries.push(cut);
+        boundaries.push(resume);
+    }
+    let mut pieces: Vec<(f64, Option<f64>, f64)> = Vec::new();
+    for &(a, b, s) in &segs {
+        let e = b.unwrap_or(f64::INFINITY);
+        let mut pts = vec![a];
+        for &x in &boundaries {
+            if x > a && x < e {
+                pts.push(x);
+            }
+        }
+        pts.push(e);
+        pts.sort_by(f64::total_cmp);
+        pts.dedup_by(|x, y| (*x - *y).abs() < 1e-12);
+        for w in pts.windows(2) {
+            let (pa, pb) = (w[0], w[1]);
+            let inside = inserts
+                .iter()
+                .any(|&(cut, resume, _)| pa + 1e-9 >= cut && pb <= resume + 1e-9);
+            if !inside {
+                pieces.push((pa, Some(pb), s));
+            }
+        }
+    }
+    // Weave main pieces and insert segments in clip-time order; inserts sort before a main piece at
+    // the same boundary (cut == resume), and insert markers for distinct kills stay in kill order.
+    let mut tokens: Vec<(f64, u8, usize, (f64, Option<f64>, f64))> = Vec::new();
+    for (idx, piece) in pieces.into_iter().enumerate() {
+        tokens.push((piece.0, 1, idx, piece));
+    }
+    for (idx, &(cut, _, seg)) in inserts.iter().enumerate() {
+        tokens.push((cut, 0, idx, seg));
+    }
+    tokens.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
+    tokens.into_iter().map(|t| t.3).collect()
+}
+
+// where the inserts start in the recording: after the clip and its replays
+fn insert_base(cl: &Clip) -> f64 {
+    cl.end.saturating_sub(cl.start) as f64 / TICKRATE + replay_secs(cl)
+}
+
+// output windows of the inserts (for the cinema bars)
+fn insert_windows(segs: &[(f64, Option<f64>, f64)], cl: &Clip) -> Vec<(f64, f64)> {
+    if cl.inserts.is_empty() {
+        return vec![];
+    }
+    let base = insert_base(cl) - 1e-6;
+    let mut acc = 0.0;
+    let mut out = Vec::new();
+    for &(a, b, s) in segs {
+        let d = b.map_or(0.0, |b| (b - a) / s);
+        if a >= base {
+            out.push((acc, acc + d));
+        }
+        acc += d;
+    }
+    out
+}
+
+const TICKRATE: f64 = 64.0;
+const GPU_ENCODERS: [&str; 3] = ["h264_nvenc", "h264_amf", "h264_qsv"];
+const DAMAGE_FONT: &str = "C:/Windows/Fonts/arialbd.ttf";
+
+pub(crate) fn no_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW, no console flashing
+    }
+    let _ = cmd;
+}
+
+fn ffmpeg_path(hlae: &str) -> Option<PathBuf> {
+    crate::rec::ffmpeg::find(hlae)
+}
+
+// Video codec args; q is the target quality on the crf scale (lower is better).
+pub(crate) fn codec_args(enc: Option<&str>, q: u32) -> Vec<String> {
+    let q = q.to_string();
+    let a: Vec<&str> = match enc {
+        Some("h264_nvenc") => vec![
+            "-c:v",
+            "h264_nvenc",
+            "-preset",
+            "p5",
+            "-tune",
+            "hq",
+            "-rc",
+            "vbr",
+            "-cq",
+            &q,
+            "-b:v",
+            "0",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+        Some("h264_amf") => vec![
+            "-c:v", "h264_amf", "-quality", "quality", "-rc", "cqp", "-qp_i", &q, "-qp_p", &q,
+            "-pix_fmt", "yuv420p",
+        ],
+        Some("h264_qsv") => vec![
+            "-c:v",
+            "h264_qsv",
+            "-preset",
+            "slow",
+            "-global_quality",
+            &q,
+            "-pix_fmt",
+            "nv12",
+        ],
+        _ => vec!["-c:v", "libx264", "-crf", &q, "-pix_fmt", "yuv420p"],
+    };
+    a.into_iter().map(String::from).collect()
+}
+
+// Tries to encode a couple of frames with each hardware encoder of HLAE's ffmpeg and returns the first
+// that works: being listed in `ffmpeg -encoders` doesn't mean the GPU can actually do it.
+pub fn detect_gpu_encoder(hlae: String) -> Option<String> {
+    let ff = ffmpeg_path(&hlae).filter(|p| p.exists())?;
+    GPU_ENCODERS
+        .iter()
+        .find(|enc| {
+            let mut cmd = Command::new(&ff);
+            cmd.args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=black:s=256x256:d=0.2",
+            ])
+            .args(codec_args(Some(enc), 23))
+            .args(["-f", "null", "-"]);
+            no_window(&mut cmd);
+            cmd.output().map(|o| o.status.success()).unwrap_or(false)
+        })
+        .map(|e| e.to_string())
+}
+
+// Slowdown profile around a kill: ramp → slow → ramp.
+// (offset from the kill in seconds, speed); speed is 1 outside the window.
+const SLOWMO_RAMP: [(f64, f64, f64); 5] = [
+    (-0.60, -0.45, 0.75),
+    (-0.45, -0.25, 0.50),
+    (-0.25, 0.25, 0.35),
+    (0.25, 0.45, 0.50),
+    (0.45, 0.60, 0.75),
+];
+
+// Splits the clip timeline into constant-speed segments: (start, end or None till the end, speed).
+// kills are kill seconds (SLOWMO_RAMP).
+fn slowmo_segments(kills: &[f64]) -> Vec<(f64, Option<f64>, f64)> {
+    let speed_at = |t: f64| {
+        kills
+            .iter()
+            .flat_map(|k| {
+                SLOWMO_RAMP
+                    .iter()
+                    .filter(move |(a, b, _)| t >= k + a && t < k + b)
+            })
+            .map(|r| r.2)
+            .fold(1.0, f64::min)
+    };
+    let mut pts: Vec<f64> = vec![0.0];
+    for k in kills {
+        for (a, b, _) in SLOWMO_RAMP {
+            pts.push((k + a).max(0.0));
+            pts.push((k + b).max(0.0));
+        }
+    }
+    pts.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    pts.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
+
+    let mut segs: Vec<(f64, Option<f64>, f64)> = Vec::new();
+    for (i, &a) in pts.iter().enumerate() {
+        let b = pts.get(i + 1).copied();
+        let s = match b {
+            Some(b) => speed_at((a + b) / 2.0),
+            None => 1.0,
+        };
+        match segs.last_mut() {
+            Some(last) if (last.2 - s).abs() < 1e-6 => last.1 = b,
+            _ => segs.push((a, b, s)),
+        }
+    }
+    segs
+}
+
+// Audio slowdown for a segment. rubberband in percussive mode keeps gunshot attacks and the exact
+// length; atempo on short segments doubles shots and loses samples (audio drifted up to 0.7 s), so it's
+// only a fallback for ffmpeg without rubberband. atempo takes 0.5..100, hence the chain.
+pub(crate) fn stretch(s: f64, rubberband: bool) -> String {
+    if rubberband {
+        return format!(
+            "rubberband=tempo={s}:transients=crisp:detector=percussive:phase=independent:window=short"
+        );
+    }
+    let (mut s, mut parts) = (s, Vec::new());
+    while s < 0.5 {
+        parts.push("atempo=0.5".to_string());
+        s /= 0.5;
+    }
+    parts.push(format!("atempo={:.4}", s));
+    parts.join(",")
+}
+
+// Every clip's audio is 48 kHz stereo. The game records 44.1 kHz, the insert sound is built at 48 kHz, and
+// pieces of one moment or reel clips with different rates broke the merge: the audio got gaps and ran
+// longer than the video, and the reel froze (its transitions are placed by file length).
+const AUDIO_FMT: &str = "aresample=48000,aformat=channel_layouts=stereo";
+
+// Insert audio (48 kHz input). Time stretching made gunfire metallic, so the insert has a bed slowed together
+// with the pitch and cut to the lows (the sample count stays, so the length matches the slowed video; the
+// rate follows the speed), and over it the real shot at normal speed on the hit: only lows and mids
+// (the headshot ding is cut off), more bass and a short echo.
+const INSERT_BED: &str = "aresample=48000,lowpass=f=600,volume=1.1";
+const INSERT_SHOT: &str = "lowpass=f=1000:p=2,lowpass=f=1400,bass=g=6:f=110,afade=t=out:st=0.18:d=0.12,volume=1.3,aecho=0.8:0.7:110|230:0.3|0.16";
+
+fn has_rubberband(ff: &Path) -> bool {
+    static CACHE: OnceLock<bool> = OnceLock::new();
+    *CACHE.get_or_init(|| {
+        let mut cmd = Command::new(ff);
+        cmd.args(["-hide_banner", "-filters"]);
+        no_window(&mut cmd);
+        cmd.output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains(" rubberband "))
+            .unwrap_or(false)
+    })
+}
+
+// Post-processing filter graph: blur → damage numbers → slow-mo → target fps. Outputs [v] and [a].
+// hud is the ffmpeg input index with HUD frames (ffconcat of transparent PNGs), if any.
+// big means the recording is larger than the final frame ("Mega quality", also when rebuilding)
+fn post_filter(
+    j: &Job,
+    cl: &Clip,
+    has_audio: bool,
+    rubberband: bool,
+    hud: Option<usize>,
+    big: bool,
+) -> String {
+    let at = |tick: u32| (tick as f64 - cl.start as f64) / TICKRATE;
+    // Blur before the HUD so its digits don't smear; HUD before slow-mo so it slows down with the video
+    let (mut head, mut cur) = (String::new(), "0:v");
+    // A recording bigger than the final frame (for example a raw capture) is downscaled first.
+    if big {
+        head += &format!("[0:v]scale={}:{}:flags=lanczos[vu];", j.width, j.height);
+        cur = "vu";
+    }
+    // raw footage can be faster than this render needs (rebuild without the game), so use the real window
+    let src_mult = if j.src_fps > 0 {
+        (j.src_fps / j.fps.max(1)).max(1)
+    } else {
+        rec_mult(j)
+    };
+    if clip_blur(j, cl) {
+        // Per-clip profiles use the clip's own subframe window (clamped like rec_mult) and never more
+        // than the frames actually recorded. Legacy job-wide rebuilds keep using the whole raw window.
+        let legacy_job = j.src_fps > 0
+            && cl.fx.blur.is_none()
+            && cl.fx.blur_samples.is_none()
+            && cl.fx.blur_short.is_none();
+        let mult = if legacy_job {
+            src_mult
+        } else {
+            let cap = (MAX_REC_FPS / j.fps.max(1)).max(3);
+            clip_blur_samples(j, cl).clamp(3, cap).min(src_mult).max(1)
+        };
+        if let Some(f) = blur_filter(mult, clip_blur_short(j, cl)) {
+            head += &format!("[{cur}]{f}[vb];");
+            cur = "vb";
+        }
+    }
+    // "Potato": mat_fullbright gives a pale blown-out image (game exposure can't be fixed by commands),
+    // so bring back contrast and saturation. Before our own HUD so its colors stay intact
+    if clip_potato(j, cl) {
+        head += &format!("[{cur}]{POTATO_GRADE}[vp];");
+        cur = "vp";
+    }
+    if let Some(idx) = hud {
+        head += &format!("[{cur}][{idx}:v]overlay=0:0:format=auto[vh];");
+        cur = "vh";
+    }
+    let mut chain: Vec<String> = Vec::new();
+
+    if clip_damage(j, cl) && Path::new(DAMAGE_FONT).exists() {
+        let font = DAMAGE_FONT.replacen(':', "\\:", 1);
+        for (i, h) in cl.hits.iter().enumerate() {
+            let t0 = at(h.tick);
+            if t0 < 0.0 {
+                continue;
+            }
+            let (t1, tf) = (t0 + 0.75, t0 + 0.5);
+            let xo = [0.035, 0.055, 0.045][i % 3];
+            let color = if h.head { "0xF5C518" } else { "white" };
+            chain.push(format!(
+                "drawtext=fontfile='{font}':text='{dmg}':fontsize=h/16:fontcolor={color}:borderw=3:bordercolor=black@0.85\
+                 :x=w/2+w*{xo}:y=h/2-h*0.05-(t-{t0:.3})*h*0.12\
+                 :enable='between(t,{t0:.3},{t1:.3})':alpha='if(lt(t,{tf:.3}),1,({t1:.3}-t)/0.25)'",
+                dmg = h.dmg
+            ));
+        }
+    }
+
+    let segs = clip_segs(j, cl);
+    let fps = format!("fps={}", j.fps);
+
+    if segs.len() == 1 {
+        chain.push(fps);
+        let mut g = format!("{head}[{cur}]{}[v]", chain.join(","));
+        if has_audio {
+            g += &format!(";[1:a]{AUDIO_FMT}[a]");
+        }
+        return g;
+    }
+
+    let n = segs.len();
+    let range = |a: f64, b: Option<f64>| match b {
+        Some(b) => format!("start={a:.3}:end={b:.3}"),
+        None => format!("start={a:.3}"),
+    };
+    chain.push(format!(
+        "split={n}{}",
+        (0..n).map(|i| format!("[s{i}]")).collect::<String>()
+    ));
+    let mut g = format!("{head}[{cur}]{};", chain.join(","));
+    // inserts come from the end of the recording; in output order they follow the kill order
+    let ins_from = if cl.inserts.is_empty() {
+        f64::INFINITY
+    } else {
+        insert_base(cl) - 1e-6
+    };
+    let mut ins_sorted: Vec<&Insert> = cl.inserts.iter().collect();
+    ins_sorted.sort_by_key(|x| x.kill);
+    let n_ins = segs.iter().filter(|x| x.0 >= ins_from).count();
+    if has_audio {
+        g += &format!(
+            "[1:a]{AUDIO_FMT},asplit={}{}{};",
+            n + n_ins,
+            (0..n).map(|i| format!("[r{i}]")).collect::<String>(),
+            (0..n_ins).map(|i| format!("[q{i}]")).collect::<String>()
+        );
+    }
+    let mut concat_in = String::new();
+    let mut m = 0;
+    for (i, &(a, b, s)) in segs.iter().enumerate() {
+        g += &format!(
+            "[s{i}]trim={},setpts=(PTS-STARTPTS)/{s}[v{i}];",
+            range(a, b)
+        );
+        concat_in += &format!("[v{i}]");
+        if !has_audio {
+            continue;
+        }
+        if a >= ins_from {
+            // insert: a muffled slowed-down bed and the real shot at normal speed right on the hit
+            let k = ins_sorted
+                .get(m)
+                .map_or(0.344, |x| x.kill.saturating_sub(x.from) as f64 / TICKRATE);
+            let (sa, delay) = (
+                a + k - 0.07,
+                ((k - 0.07) / s * 1000.0).max(0.0).round() as u32,
+            );
+            let rate = 48000.0 * s;
+            g += &format!(
+                "[r{i}]atrim={},asetpts=PTS-STARTPTS,asetrate={rate:.0},{INSERT_BED}[bd{i}];[q{m}]atrim=start={sa:.3}:end={:.3},asetpts=PTS-STARTPTS,{INSERT_SHOT},adelay=delays={delay}:all=1[sh{i}];\
+                 [bd{i}][sh{i}]amix=inputs=2:duration=first:normalize=0[a{i}];",
+                range(a, b),
+                sa + 0.3
+            );
+            m += 1;
+        } else {
+            let fx = if (s - 1.0).abs() > 1e-4 {
+                format!(",{}", stretch(s, rubberband))
+            } else {
+                String::new()
+            };
+            g += &format!(
+                "[r{i}]atrim={},asetpts=PTS-STARTPTS{fx}[a{i}];",
+                range(a, b)
+            );
+        }
+        concat_in += &format!("[a{i}]");
+    }
+    if has_audio && n_ins > 0 {
+        // whooshes: a rising one into every insert and a short falling one back out of it
+        let wins = insert_windows(&segs, cl);
+        g += &format!("{concat_in}concat=n={n}:v=1:a=1[vc][ac];[vc]{fps}[v];");
+        let mut mix = String::from("[ac]");
+        for (w, &(w0, w1)) in wins.iter().enumerate() {
+            let d_in = ((w0 - 0.42).max(0.0) * 1000.0).round() as u32;
+            let d_out = ((w1 - 0.03).max(0.0) * 1000.0).round() as u32;
+            g += &format!(
+                "anoisesrc=d=0.42:c=pink:r=48000:a=0.6,highpass=f=250,lowpass=f=3500,afade=t=in:d=0.38:curve=exp,afade=t=out:st=0.38:d=0.04,\
+                 aformat=channel_layouts=stereo,volume=0.9,adelay=delays={d_in}:all=1[wi{w}];\
+                 anoisesrc=d=0.32:c=pink:r=48000:a=0.6,highpass=f=250,lowpass=f=3000,afade=t=in:d=0.03,afade=t=out:st=0.03:d=0.29:curve=exp,\
+                 aformat=channel_layouts=stereo,volume=0.7,adelay=delays={d_out}:all=1[wo{w}];"
+            );
+            mix += &format!("[wi{w}][wo{w}]");
+        }
+        g += &format!(
+            "{mix}amix=inputs={}:duration=first:normalize=0,alimiter=limit=0.95:level=disabled[a]",
+            1 + 2 * wins.len()
+        );
+    } else if has_audio {
+        g += &format!("{concat_in}concat=n={n}:v=1:a=1[vc][a];[vc]{fps}[v]");
+    } else {
+        g += &format!("{concat_in}concat=n={n}:v=1:a=0[vc];[vc]{fps}[v]");
+    }
+    g
+}
+
+// The parser folder in the installed app's resources: own node.exe, parsing scripts and demoparser2.
+// Set on startup (lib.rs). Without it we're running from source: system node and the project's scripts/.
+// A headless sidecar can provide its own parser dir / node executable per run; helpers are optional and
+// missing node/scripts only make the optional HUD helper return errors (callers treat them as non-fatal warnings).
+static PARSER_DIR: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+static NODE_EXE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+pub fn set_parser_dir(dir: PathBuf) {
+    if let Ok(mut g) = PARSER_DIR.lock() {
+        *g = Some(dir);
+    }
+}
+
+pub fn clear_parser_dir() {
+    if let Ok(mut g) = PARSER_DIR.lock() {
+        *g = None;
+    }
+}
+
+pub fn set_node_exe(path: Option<PathBuf>) {
+    if let Ok(mut g) = NODE_EXE.lock() {
+        *g = path;
+    }
+}
+
+fn parser_dir() -> Option<PathBuf> {
+    PARSER_DIR
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .filter(|d| d.join("scripts").is_dir())
+}
+
+fn configured_node() -> Option<PathBuf> {
+    NODE_EXE
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .filter(|p| p.exists())
+}
+
+fn node_program(parser: Option<&Path>) -> PathBuf {
+    if let Some(node) = configured_node() {
+        return node;
+    }
+    if let Some(node) = parser.map(|d| d.join("node.exe")).filter(|p| p.exists()) {
+        return node;
+    }
+    PathBuf::from("node")
+}
+
+fn node_command(script: &str) -> (Command, PathBuf) {
+    let parser = parser_dir();
+    // In a dev build the resources are a stale copy from an old installer build (target/debug/parser)
+    // that doesn't get scripts/ edits, so use the project's scripts and the system node
+    if let (false, Some(dir)) = (cfg!(debug_assertions), parser.as_deref()) {
+        let s = dir.join("scripts").join(script);
+        if s.exists() {
+            return (Command::new(node_program(Some(dir))), s);
+        }
+    }
+    (
+        Command::new(node_program(parser.as_deref())),
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("scripts")
+            .join(script),
+    )
+}
+
+pub(crate) fn run_node(script: &str, args: &[&str]) -> Result<String, String> {
+    let (mut cmd, script) = node_command(script);
+    cmd.arg(script).args(args);
+    no_window(&mut cmd);
+    let out = cmd
+        .output()
+        .map_err(|e| t!("Couldn't start node: {e}", e))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    String::from_utf8(out.stdout).map_err(|e| e.to_string())
+}
+
+// Player state per clip tick for the "match" HUD and keys (scripts/hud.cjs).
+// ranges is JSON [[start,end],...]; mode is "hud", "keys" or "hud,keys"
+pub fn parse_hud(
+    path: String,
+    steamid: String,
+    ranges: String,
+    mode: Option<String>,
+) -> Result<String, String> {
+    let mode = mode.unwrap_or_else(|| "hud".into());
+    run_node("hud.cjs", &[&path, &steamid, &ranges, &mode])
+}
+
+// Returns (startup cfg with settings, cfg that does the recording). The second runs on F10 inside the loaded demo.
+// cfg_dir is the game's cfg folder; camera path XMLs go there too (mirv_campath load wants a full path)
+fn build_cfg(
+    j: &Job,
+    rec_fps: u32,
+    work: &Path,
+    cfg_dir: &Path,
+) -> (String, String, Vec<(String, String)>) {
+    let mut c = String::new();
+    // Our own HLAE ffmpeg settings. If HLAE has no ffmpeg\bin\ffmpeg.exe, the ffmpeg path (from HLAE's
+    // ffmpeg.ini or our copy) is passed explicitly, see ffmpeg.rs. Final quality (crf) is set
+    // during post-processing.
+    let exe = crate::rec::ffmpeg::for_hlae(&j.hlae);
+    c += "mirv_streams record screen enabled 1\n";
+    // Intermediate recording on the GPU if there is one. q=18 is visually lossless; q=14 at 360 fps gave
+    // ~1 Gbit/s (6.7 GB for a 50-second clip). Without a GPU, like the built-in afxFfmpegYuv420p.
+    let screen_out = match j.gpu_encoder.as_deref() {
+        Some(enc) => format!("{} {{QUOTE}}{{AFX_STREAM_PATH}}\\video.mp4{{QUOTE}}", codec_args(Some(enc), 18).join(" ")),
+        None => "-c:v libx264 -pix_fmt yuv420p -preset slow -crf 22 {QUOTE}{AFX_STREAM_PATH}\\video.mp4{QUOTE}".to_string(),
+    };
+    c += &crate::rec::ffmpeg::hlae_setting("cfrec", &screen_out, exe.as_deref());
+    c += "mirv_streams record screen settings cfrec\n";
+    c += &format!("mirv_streams record fps {}\n", rec_fps);
+    // HLAE writes raw take folders (video.mp4 + audio.wav) to a temp folder; only finished clips land in out
+    c += &format!(
+        "mirv_streams record name \"{}\"\n",
+        work.to_string_lossy().replace('\\', "/")
+    );
+    c += &format!("mirv_fov {}\n", j.fov);
+    c += &format!(
+        "viewmodel_fov {}\nviewmodel_offset_x {}\nviewmodel_offset_y {}\nviewmodel_offset_z {}\n",
+        j.vm_fov, j.vm_x, j.vm_y, j.vm_z
+    );
+    // keep recording when the game isn't focused (you can go to the browser): unfocused CS2 by default
+    // sleeps between frames and mutes audio, so recording would crawl and audio.wav would be silent
+    c += "engine_no_focus_sleep 0\nsnd_mute_losefocus 0\n";
+    // Extra setup commands from the user settings: trimmed, single-line, no control characters.
+    for cmd in &j.setup_commands {
+        let cmd = cmd.trim();
+        if cmd.is_empty() || cmd.chars().any(char::is_control) {
+            continue;
+        }
+        c.push_str(cmd);
+        c.push('\n');
+    }
+    // The start key is armed only once the demo really plays: pressed during loading, clipforge_run would
+    // put the schedule in before the demo and its seek would go nowhere. mirv_cmd fires at demo ticks,
+    // so tick ARM_TICK means the demo is loaded and running. Until then the key only prints a hint.
+    // In auto-start mode (headless sidecar) no key is bound; clipforge_arm runs clipforge_run itself.
+    if !j.auto_start {
+        c += &format!("bind {} \"exec {ARM_WAIT}\"\n", j.start_key);
+    }
+    c += &format!("mirv_cmd clear\nmirv_cmd addAtTick {ARM_TICK} \"exec {ARM}\"\n");
+
+    let head = std::mem::take(&mut c);
+    // Then clipforge_run.cfg, which runs on F10 inside the loaded demo.
+    // First it takes the key away: a second press would add every clip's schedule again and seek back,
+    // and the clips would record twice over each other. mirv_cmd clear removes the arm event, so seeking
+    // back past ARM_TICK doesn't give the key back either.
+    if !j.auto_start {
+        c += &format!("bind {} \"exec {ARM_BUSY}\"\n", j.start_key);
+    }
+    c += "mirv_cmd clear\n";
+    // Settings needed after every demo load (the game opens the job's next demos by itself,
+    // see cf_<i>_load below). The POV lock snippet is loaded once the demo is playing (best-effort;
+    // if the snippet is missing, direct spec_player commands still run).
+    let any_xray_override = any_clip_xray_override(j);
+    let any_fov_override = any_clip_fov_override(j);
+    let any_viewmodel_fov_override = any_clip_viewmodel_fov_override(j);
+    let any_potato = job_uses_potato(j);
+    let mixed_potato = job_has_non_potato_clip(j);
+    let any_game_hud = job_uses_game_hud(j);
+    let mut per_demo = "mirv_script_load \"mirv_script_spec_lock.js\"\n".to_string();
+    per_demo += &format!("spec_show_xray {}\n", j.xray as u8);
+    // with our own HUD the game HUD is hidden too: the killfeed stays, the rest is drawn over the video
+    per_demo += &format!(
+        "cl_draw_only_deathnotices {}\n",
+        (j.hud == "killfeed" || j.hud == "match") as u8
+    );
+    // "As in game": the HUD of whoever we spectate, as they saw it. Off and on again after every
+    // playdemo: "true" does nothing while already on, and the new map brings the spectator panel back.
+    // Parts without 16384 keeps the hook from overriding the game's default audio handling.
+    if any_game_hud {
+        per_demo += "mirv_pov_parts 16383\nmirv_pov false\nmirv_pov true\n";
+    }
+    // demoui is a toggle: the panel is open when the demo starts, one command closes it.
+    if j.hide_demo_ui {
+        per_demo += "demoui\n";
+    }
+    c += &per_demo;
+    // Several demos in one job (an edit): clips run demo after demo. The end of a demo's last clip
+    // clears the schedule, sets up the next demo's clip schedule and opens it (playdemo), so CS2
+    // doesn't restart and F10 is only needed in the first demo. mirv_cmd survives the demo switch.
+    let n = j.clips.len();
+    let demo_of = |i: usize| j.clips[i].demo.as_deref().unwrap_or(&j.demo);
+    // a recording group is contiguous clips of the same demo in the same planned pass; a pass
+    // split on the same demo still reloads the demo (playdemo), exactly like a demo change
+    let pass_of = |i: usize| j.clips[i].pass;
+    let same_group = |a: usize, b: usize| demo_of(a) == demo_of(b) && pass_of(a) == pass_of(b);
+    // index right after the last clip of the same demo/pass group
+    let group_end = |i: usize| {
+        (i..n)
+            .find(|&k| k + 1 >= n || !same_group(k + 1, i))
+            .map_or(n, |k| k + 1)
+    };
+    let mut files: Vec<(String, String)> = if j.auto_start {
+        vec![(ARM.into(), "exec clipforge_run\n".into())]
+    } else {
+        vec![
+            (
+                ARM_WAIT.into(),
+                "echo \"FragLight: the demo is still loading, press the key once it plays\"\n"
+                    .into(),
+            ),
+            (
+                ARM.into(),
+                format!("bind {} \"exec clipforge_run\"\n", j.start_key),
+            ),
+            (
+                ARM_BUSY.into(),
+                "echo \"FragLight: recording has already started\"\n".into(),
+            ),
+        ]
+    };
+    // each clip's schedule separately: a victim POV replay clears the schedule (mirv_cmd clear) so
+    // seeking back doesn't rerun the clip's commands, and then restores the remaining clips
+    let mut sched: Vec<String> = Vec::new();
+    let mut marks: HashSet<u32> = HashSet::new();
+    for (i, cl) in j.clips.iter().enumerate() {
+        let mut c = String::new();
+        let (target, lock_slot) = clip_spec_target(cl.slot, &cl.name);
+        let pre_tick = cl.start.saturating_sub(32).max(1);
+        let mut pre = format!("mirv_script_spec_lock 0\nspec_mode 2\nspec_player {target}\n");
+        if let Some(slot) = lock_slot {
+            pre += &format!("mirv_script_spec_lock {slot}\n");
+        }
+        files.push((format!("cf_{i}_pre"), pre));
+        let mut start_setup = String::new();
+        let clip_hud_mode = clip_hud(j, cl);
+        let clip_xray_on = clip_xray(j, cl);
+        if any_fov_override {
+            start_setup += &format!("mirv_fov {}\n", clip_fov(j, cl));
+        }
+        if any_viewmodel_fov_override {
+            start_setup += &format!("viewmodel_fov {}\n", clip_viewmodel_fov(j, cl));
+        }
+        if any_xray_override {
+            start_setup += &format!("spec_show_xray {}\n", clip_xray_on as u8);
+        }
+        // HUD set explicitly at every clip start: CS2 remembers these settings between launches, and after
+        // a clean intro (or a previous render in another mode) some demos lost their HUD
+        let clean_clip = clip_clean(j, cl);
+        start_setup += &format!(
+            "cl_drawhud {}\ncl_draw_only_deathnotices {}\n",
+            (!clean_clip) as u8,
+            (clip_hud_mode == "killfeed" || clip_hud_mode == "match") as u8
+        );
+        // per-clip "as in game" HUD toggle when presets mix HUD modes inside one job
+        if any_game_hud {
+            if clip_hud_mode == "game" {
+                start_setup += "mirv_pov_parts 16383\nmirv_pov false\nmirv_pov true\n";
+            } else {
+                start_setup += "mirv_pov false\n";
+            }
+        }
+        // at every clip start: cheat cvars get reset after playdemo of the next demo; per-clip
+        // potato jobs also restore the normal look for clips that don't use it
+        if clip_potato(j, cl) {
+            start_setup += POTATO_CMDS;
+        } else if any_potato {
+            start_setup += POTATO_RESET_CMDS;
+        }
+        // Fallback POV targeting at clip start too: a very early clip or a pass reload can miss
+        // cf_<i>_pre, so always issue unlock -> spec_mode 2 -> spec_player -> lock here.
+        let mut start_cfg =
+            format!("{start_setup}mirv_script_spec_lock 0\nspec_mode 2\nspec_player {target}\n");
+        if let Some(slot) = lock_slot {
+            // harmless re-issue if cf_<i>_pre was missed on a very early clip
+            start_cfg += &format!("mirv_script_spec_lock {slot}\n");
+        }
+        start_cfg += "mirv_streams record start\n";
+        files.push((format!("cf_{}_s", i), start_cfg));
+        // third-person inserts go last in the recording (after replays and the spawn reaction)
+        let fin = if cl.inserts.is_empty() {
+            format!("cf_{i}_e")
+        } else {
+            format!("cf_{i}_ins0")
+        };
+        let mut end = String::from("mirv_streams record end\n");
+        if clip_potato(j, cl) && mixed_potato {
+            end += POTATO_RESET_CMDS;
+        }
+        end += "cl_drawhud 1\n";
+        let reps = replays(cl);
+        let replay_spec_targets = replay_targets(cl);
+        if cl.over.is_some() {
+            end += "cl_demo_predict 1\n";
+        }
+        let last_in_pass = group_end(i) == i + 1;
+        if leaves_clip(cl) && !last_in_pass {
+            // after a replay, restore the schedule of the remaining clips
+            end += &format!("exec cf_{i}_rest\n");
+        }
+        if let Some(nx) = j.clips.get(i + 1) {
+            if last_in_pass {
+                // next demo or next pass of the same demo: clear the schedule, load the next
+                // group's schedule and reload the demo via playdemo
+                end += &format!(
+                    "mirv_cmd clear\nexec cf_{}_load\nplaydemo \"{}\"\n",
+                    i + 1,
+                    demo_of(i + 1).replace('\\', "/")
+                );
+            } else {
+                end += &format!("demo_gototick {}\n", nx.start.saturating_sub(64));
+            }
+        }
+        // the last clip is recorded: bring the demo panel back while the game stays open for the assembly
+        if i + 1 == n && j.hide_demo_ui {
+            end += "demoui\n";
+        }
+        files.push((format!("cf_{}_e", i), end));
+        // select POV and lock it a few ticks before the clip starts (spec_mode before spec_player)
+        c += &format!("mirv_cmd addAtTick {pre_tick} \"exec cf_{i}_pre\"\n");
+        c += &format!("mirv_cmd addAtTick {} \"exec cf_{}_s\"\n", cl.start, i);
+        // end of clip: move on right away, or do the victim POV replay first
+        let end_cmd = if reps.is_empty() {
+            fin.clone()
+        } else {
+            format!("cf_{i}_rep0")
+        };
+        c += &format!("mirv_cmd addAtTick {} \"exec {end_cmd}\"\n", cl.end);
+        // progress marks: every half second of demo the game runs an empty cfg "cfp_<tick>".
+        // console.log (-condebug) gets "execing cfp_<tick>" (echo output doesn't go there), and we
+        // read the last one, so the recording percentage moves exactly at demo speed
+        for t in (cl.start..cl.end).step_by(32) {
+            c += &format!("mirv_cmd addAtTick {t} \"exec {PROGRESS_MARK}{t}\"\n");
+            if marks.insert(t) {
+                files.push((format!("{PROGRESS_MARK}{t}"), String::new()));
+            }
+        }
+        // replays: recording continues and the demo seeks to each kill ~1.2 s before it in turn,
+        // showing it through the victim's eyes until they die; after the last one the clip ends normally
+        for (r, &(from, to, _)) in reps.iter().enumerate() {
+            let next = if r + 1 < reps.len() {
+                format!("cf_{i}_rep{}", r + 1)
+            } else {
+                fin.clone()
+            };
+            let v = replay_spec_targets
+                .get(r)
+                .map(String::as_str)
+                .unwrap_or_default();
+            // seeking resets who the camera follows: spec_player before demo_gototick got lost and the
+            // replay went back to our eyes. So switch on the replay ticks, right away and once more to be sure.
+            files.push((format!("cf_{i}_vic{r}"), format!("spec_player {v}\n")));
+            // TrueView (the game replaying the player's own input) loses its clock once the match is over:
+            // the view jumps between two places every frame. Off for a replay that runs past that moment
+            let calm = if cl.over.is_some_and(|o| to > o) {
+                "cl_demo_predict 0\n"
+            } else {
+                ""
+            };
+            files.push((format!("cf_{i}_rep{r}"), format!(
+                "{calm}mirv_script_spec_lock 0\nmirv_cmd clear\nmirv_cmd addAtTick {} \"exec cf_{i}_vic{r}\"\nmirv_cmd addAtTick {} \"exec cf_{i}_vic{r}\"\nmirv_cmd addAtTick {to} \"exec {next}\"\nspec_player {v}\ndemo_gototick {from}\n",
+                from + 1, from + 8
+            )));
+        }
+        // inserts: seek to just before the kill with the camera path on (HUD and hand weapon off),
+        // record until the end of the window, then the next insert or the clip end. Inserts are recorded
+        // and spliced in kill order (matching own_segs/post_filter), so sort them deterministically here.
+        let mut inserts: Vec<&Insert> = cl.inserts.iter().collect();
+        inserts.sort_by_key(|x| x.kill);
+        for (r, ins) in inserts.iter().enumerate() {
+            let path = cfg_dir.join(format!("cf_{i}_ins{r}.xml"));
+            files.push((format!("cf_{i}_ins{r}.xml"), ins.xml.clone()));
+            files.push((format!("cf_{i}_ins{r}"), format!(
+                "mirv_cmd clear\nmirv_script_spec_lock 0\nsv_cheats 1\ncl_drawhud 0\nr_drawviewmodel 0\nspec_show_xray 0\n\
+                 mirv_campath clear\nmirv_campath load \"{}\"\nmirv_campath enabled 1\nmirv_cmd addAtTick {} \"exec cf_{i}_ins{r}_x\"\ndemo_gototick {}\n",
+                path.to_string_lossy().replace('\\', "/"), ins.to, ins.from.saturating_sub(INSERT_LEAD)
+            )));
+            let next = if r + 1 < inserts.len() {
+                format!("exec cf_{i}_ins{}\n", r + 1)
+            } else {
+                format!("spec_show_xray {}\nexec cf_{i}_e\n", clip_xray(j, cl) as u8)
+            };
+            // mirv_fov differs per campath point during the insert; restore the clip/job baseline
+            // (same value the clip start uses) before the next clip or clip end. HUD comes back only
+            // for clips that were not recorded as clean plates (hud:"none"/Clip.clean).
+            files.push((format!("cf_{i}_ins{r}_x"), format!("mirv_campath enabled 0\nmirv_campath clear\nr_drawviewmodel 1\ncl_drawhud {}\nmirv_fov {}\n{next}", (!clip_clean(j, cl)) as u8, clip_fov(j, cl))));
+        }
+        if let Some(cn) = &cl.cine {
+            // fly-around: HLAE camera path; HUD and the weapon in hand are hidden meanwhile
+            if let (Some(xml), Some(end)) = (&cn.orbit_xml, cn.orbit_end) {
+                let path = cfg_dir.join(format!("cf_{i}_orbit.xml"));
+                files.push((format!("cf_{i}_orbit.xml"), xml.clone()));
+                files.push((format!("cf_{i}_orbit_on"), format!(
+                    "sv_cheats 1\ncl_drawhud 0\nr_drawviewmodel 0\nmirv_campath clear\nmirv_campath load \"{}\"\nmirv_campath enabled 1\n",
+                    path.to_string_lossy().replace('\\', "/")
+                )));
+                files.push((
+                    format!("cf_{i}_orbit_off"),
+                    "mirv_campath enabled 0\nmirv_campath clear\ncl_drawhud 1\nr_drawviewmodel 1\n"
+                        .into(),
+                ));
+                c += &format!(
+                    "mirv_cmd addAtTick {} \"exec cf_{i}_orbit_on\"\n",
+                    cn.kill + 6
+                );
+                c += &format!(
+                    "mirv_cmd addAtTick {} \"exec cf_{i}_orbit_off\"\n",
+                    end.min(cl.end.saturating_sub(2))
+                );
+            }
+        }
+        sched.push(c);
+    }
+    // for every clip, the schedule of all following ones (restored after a replay)
+    for i in 0..sched.len() {
+        if leaves_clip(&j.clips[i]) && group_end(i) > i + 1 {
+            files.push((format!("cf_{i}_rest"), sched[i + 1..group_end(i)].concat()));
+        }
+        // the first clip of the next demo: its schedule and, once the demo starts playing, settings and
+        // a seek to the clip (right after playdemo there's nothing to seek yet)
+        if i > 0 && !same_group(i, i - 1) {
+            let mut go = per_demo.clone();
+            if j.clips[i].start > 200 {
+                go += &format!("demo_gototick {}\n", j.clips[i].start - 64);
+            }
+            files.push((format!("cf_{i}_go"), go));
+            files.push((
+                format!("cf_{i}_load"),
+                format!(
+                    "{}mirv_cmd addAtTick 96 \"exec cf_{i}_go\"\n",
+                    sched[i..group_end(i)].concat()
+                ),
+            ));
+        }
+    }
+    // first the first demo's schedule, then the seek to the first clip
+    if n > 0 {
+        c += &sched[..group_end(0)].concat();
+    }
+    if let Some(f) = j.clips.first() {
+        c += &format!("demo_gototick {}\n", f.start.saturating_sub(64));
+    }
+    (head, c, files)
+}
+
+// How many ticks the replay runs after the victim dies (~0.75 s): you see them fall instead of a cut on the shot.
+// Clip length is computed with this REPLAY_TAIL too.
+const REPLAY_TAIL: u32 = 48;
+// and how many before the kill it starts
+pub(crate) const REPLAY_LEAD: u32 = 77;
+
+// Kill replays through victims' eyes, in order: (tick we seek from, tick it ends, victim slot, name).
+// Each starts ~1.2 s before the kill and runs REPLAY_TAIL past it. The old format (last kill only) works too.
+fn replay_list(cl: &Clip) -> Vec<(u32, u32, u8, Option<String>)> {
+    let Some(cn) = cl.cine.as_ref() else {
+        return vec![];
+    };
+    let list: Vec<(u32, u8, Option<String>)> = if !cn.victims.is_empty() {
+        cn.victims
+            .iter()
+            .map(|v| (v.kill, v.slot, v.name.clone()))
+            .collect()
+    } else {
+        cn.victim_slot
+            .map(|s| vec![(cn.kill, s, None)])
+            .unwrap_or_default()
+    };
+    list.into_iter()
+        .filter(|(_, slot, name)| {
+            validate_spec_target(*slot, name.as_deref().unwrap_or("")).is_ok()
+        })
+        .map(|(k, s, n)| {
+            (
+                k.saturating_sub(REPLAY_LEAD).max(cl.start),
+                k + REPLAY_TAIL,
+                s,
+                n,
+            )
+        })
+        .collect()
+}
+
+fn replays(cl: &Clip) -> Vec<(u32, u32, u8)> {
+    replay_list(cl)
+        .into_iter()
+        .map(|(a, b, s, _)| (a, b, s))
+        .collect()
+}
+
+fn replay_targets(cl: &Clip) -> Vec<String> {
+    replay_list(cl)
+        .into_iter()
+        .map(|(_, _, slot, name)| clip_spec_target(slot, name.as_deref().unwrap_or("")).0)
+        .collect()
+}
+
+fn replay_secs(cl: &Clip) -> f64 {
+    replays(cl)
+        .iter()
+        .map(|(a, b, _)| b.saturating_sub(*a) as f64 / TICKRATE)
+        .sum()
+}
+
+// the clip leaves its own timeline (a replay seeks the demo and clears the schedule),
+// so after it the schedule of the demo's remaining clips is restored (cf_<i>_rest)
+fn leaves_clip(cl: &Clip) -> bool {
+    !replays(cl).is_empty() || !cl.inserts.is_empty()
+}
+
+// Only HLAE take folders: the hud_N folders with HUD frames next to them aren't clips
+fn takes(dir: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = fs::read_dir(dir)
+        .map(|r| {
+            r.filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| {
+                    p.is_dir()
+                        && p.file_name()
+                            .is_some_and(|n| n.to_string_lossy().starts_with("take"))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+pub fn process_running(image: &str) -> bool {
+    let mut cmd = Command::new("tasklist");
+    cmd.args(["/FI", &format!("IMAGENAME eq {image}"), "/NH", "/FO", "CSV"]);
+    no_window(&mut cmd);
+    cmd.output()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .to_lowercase()
+                .contains(&image.to_lowercase())
+        })
+        .unwrap_or(false)
+}
+
+const PROGRESS_MARK: &str = "cfp_";
+
+// Start key states (see build_cfg): before the demo plays the key only prints a hint (ARM_WAIT), at demo
+// tick ARM_TICK it gets bound to clipforge_run (ARM), and the first press rebinds it to ARM_BUSY.
+// "execing clipforge_arm" in console.log tells the hint that the key works now.
+const ARM_TICK: u32 = 96;
+const ARM_WAIT: &str = "clipforge_loading";
+const ARM: &str = "clipforge_arm";
+const ARM_BUSY: &str = "clipforge_busy";
+
+// The demo has loaded and the start key is armed
+fn start_key_armed(tail: &str) -> bool {
+    tail.contains(&format!("execing {ARM}"))
+}
+
+// End of the game's console.log (no need to read it all, it grows the whole session)
+fn log_tail(log: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = fs::File::open(log).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(64 * 1024)))
+        .ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+// Last progress mark: "execing cfp_<tick>"
+fn last_progress_tick(tail: &str) -> Option<u32> {
+    let i = tail.rfind(&format!("execing {PROGRESS_MARK}"))?;
+    let rest = &tail[i + "execing ".len() + PROGRESS_MARK.len()..];
+    rest.chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .parse()
+        .ok()
+}
+
+// The last clip is recorded: its end cfg has already run (only video assembly is left)
+fn recording_finished(tail: &str, total: usize) -> bool {
+    total > 0 && tail.contains(&format!("execing cf_{}_e", total - 1))
+}
+
+// Recorded fraction: clips are recorded in order and the mark's tick shows where recording is
+fn recorded_fraction(clips: &[Clip], tick: Option<u32>, takes_done: usize) -> f64 {
+    let total: u64 = clips
+        .iter()
+        .map(|c| c.end.saturating_sub(c.start) as u64)
+        .sum();
+    if total == 0 {
+        return 0.0;
+    }
+    let done: u64 = clips
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let len = c.end.saturating_sub(c.start) as u64;
+            if i < takes_done.saturating_sub(1) {
+                return len;
+            } // the next recording exists, so this one is complete
+            // don't count past the current one: clips of another demo have the same ticks
+            if i > takes_done.saturating_sub(1) {
+                return 0;
+            }
+            match tick {
+                Some(t) if t >= c.end => len,
+                Some(t) if t >= c.start => (t - c.start) as u64,
+                _ => 0,
+            }
+        })
+        .sum();
+    done as f64 / total as f64
+}
+
+// Closes CS2 and waits until the process is really gone (up to ~15 s)
+fn kill_cs2() -> bool {
+    if !process_running("cs2.exe") {
+        return true;
+    }
+    let mut cmd = Command::new("taskkill");
+    cmd.args(["/IM", "cs2.exe", "/F"]);
+    no_window(&mut cmd);
+    // taskkill prints its result on stdout; keep the headless sidecar's protocol stdout clean
+    let _ = crate::rec::quiet_status(&mut cmd);
+    for _ in 0..30 {
+        if !process_running("cs2.exe") {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+    false
+}
+
+// Stop request from the "Stop" button; the render loop checks it every second
+static CANCEL: AtomicBool = AtomicBool::new(false);
+
+pub fn cs2_running() -> bool {
+    process_running("cs2.exe")
+}
+
+// HLAE won't start a second CS2 ("already running"), so close the old one before rendering
+pub fn close_cs2() -> Result<(), String> {
+    if kill_cs2() {
+        Ok(())
+    } else {
+        Err(t!("couldn't close CS2").into())
+    }
+}
+
+pub fn cancel_render() {
+    CANCEL.store(true, Ordering::SeqCst);
+}
+
+// Take folder files unchanged for 5 checks in a row (~5 s) means HLAE finished writing
+// No video in the take folder (or an empty file): the recording encoder didn't start, only audio is written
+fn video_missing(d: &Path) -> bool {
+    fs::metadata(d.join("video.mp4")).map_or(true, |m| m.len() < 16 * 1024)
+}
+
+// What to say when the video wasn't recorded. enc_err is the cause from the recording ffmpeg log (crash.rs)
+fn no_video_msg(j: &Job, enc_err: Option<String>) -> String {
+    let enc = j.gpu_encoder.as_deref().unwrap_or("libx264");
+    let why = enc_err.unwrap_or_else(|| t!("the {enc} encoder didn't start inside the game", enc));
+    let fix = if j.gpu_encoder.is_some() {
+        t!(
+            "Set the final video to 60 fps or lower the smoothness. If that doesn't help, turn off \"Encode on GPU\": recording goes to the CPU, slower but without using video memory"
+        )
+    } else {
+        t!("Set the final video to 60 fps or lower the smoothness and verify HLAE in Dependencies")
+    };
+    t!("Video wasn't recorded, only audio: {why}. {fix}", why, fix)
+}
+
+fn settled(d: &Path, sizes: &mut HashMap<PathBuf, (u64, u32)>) -> bool {
+    let size: u64 = ["video.mp4", "audio.wav"]
+        .iter()
+        .filter_map(|f| fs::metadata(d.join(f)).ok())
+        .map(|m| m.len())
+        .sum();
+    let e = sizes.entry(d.to_path_buf()).or_insert((u64::MAX, 0));
+    if size > 0 && size == e.0 {
+        e.1 += 1
+    } else {
+        *e = (size, 0)
+    }
+    e.1 >= 5
+}
+
+// Finished clip length: recording from start to end plus the slow-mo stretch
+fn out_duration(j: &Job, cl: &Clip) -> f64 {
+    if !cl.inserts.is_empty() {
+        return clip_segs(j, cl)
+            .iter()
+            .map(|&(a, b, s)| b.map_or(0.0, |b| (b - a) / s))
+            .sum();
+    }
+    // the victim POV replay is appended to the end of the clip recording at normal speed
+    let replay = replay_secs(cl);
+    out_duration_main(j, cl) + replay
+}
+
+fn out_duration_main(j: &Job, cl: &Clip) -> f64 {
+    let slow = clip_slowmo(j, cl);
+    let base = (cl.end.saturating_sub(cl.start)) as f64 / TICKRATE;
+    if !slow {
+        return base;
+    }
+    let kills: Vec<f64> = cl
+        .kill_ticks
+        .iter()
+        .map(|&k| (k as f64 - cl.start as f64) / TICKRATE)
+        .collect();
+    base + slowmo_segments(&kills)
+        .iter()
+        .filter_map(|&(a, b, s)| b.map(|b| (b.min(base) - a.min(base)) * (1.0 / s - 1.0)))
+        .sum::<f64>()
+}
+
+// Post-processing of one clip: blur, damage numbers, slow-mo, effects and audio merge.
+// hud_dir is the folder with pre-rendered HUD/key frames (hud.ffconcat), if enabled.
+fn finish_take(
+    j: &Job,
+    ff: &Path,
+    d: &Path,
+    clip: &Clip,
+    dst: &Path,
+    hud_dir: Option<&Path>,
+    on_progress: &dyn Fn(f64),
+) -> bool {
+    let (v, a) = (d.join("video.mp4"), d.join("audio.wav"));
+    let has_audio = a.exists();
+    let hud = hud_dir
+        .map(|h| h.join("hud.ffconcat"))
+        .filter(|p| p.exists());
+    let hud_idx = hud.as_ref().map(|_| 1 + has_audio as usize);
+
+    // The graph goes as a string: -filter_complex_script was removed in ffmpeg 8, and the graph is far from the command line limit.
+    // A recording bigger than the final frame is downscaled first.
+    let big = media_size(ff, &v).is_some_and(|(w, _)| w > j.width + 16);
+    let mut filter = post_filter(j, clip, has_audio, has_rubberband(ff), hud_idx, big);
+    let (mut vout, aout) = ("[v]", has_audio.then_some("[a]"));
+    if clip_kill_flash(j, clip) {
+        let segs = clip_segs(j, clip);
+        let kills: Vec<f64> = clip
+            .kill_ticks
+            .iter()
+            .map(|&k| (k as f64 - clip.start as f64) / TICKRATE)
+            .filter(|&t| t >= 0.0)
+            .map(|t| out_time(&segs, t))
+            .collect();
+        if let Some(ff) = flash_filter(&kills, clip_flash_color(j, clip), j.height, d) {
+            filter += &format!(";{vout}{ff}[vflash]");
+            vout = "[vflash]";
+        }
+    }
+    if clip_hs_zoom(j, clip) {
+        let segs = clip_segs(j, clip);
+        let hs: Vec<f64> = clip
+            .hs_ticks
+            .iter()
+            .map(|&k| (k as f64 - clip.start as f64) / TICKRATE)
+            .filter(|&t| t >= 0.0)
+            .map(|t| out_time(&segs, t))
+            .collect();
+        if let Some(zf) = hs_zoom_filter(&hs, j.width, j.height) {
+            filter += &format!(";{vout}{zf}[vhs]");
+            vout = "[vhs]";
+        }
+    }
+    if clip_edit_fx(j, clip) {
+        let segs = clip_segs(j, clip);
+        let on_final = |ticks: &[u32]| -> Vec<f64> {
+            ticks
+                .iter()
+                .map(|&k| (k as f64 - clip.start as f64) / TICKRATE)
+                .filter(|&t| t >= 0.0)
+                .map(|t| out_time(&segs, t))
+                .collect()
+        };
+        // punch-in and RGB split only on the moment's last kill; the bars frame the third-person insert
+        // (or the last kill when there's no insert)
+        let last = clip
+            .kill_ticks
+            .iter()
+            .max()
+            .map(|&k| on_final(&[k]))
+            .unwrap_or_default();
+        let shots = on_final(&clip.shot_ticks);
+        let mut bars: Vec<(f64, f64)> = insert_windows(&segs, clip)
+            .iter()
+            .map(|&(a, b)| (a - 0.15, b + 0.1))
+            .collect();
+        if bars.is_empty() {
+            bars = last.iter().map(|&k| (k - 0.45, k + 1.1)).collect();
+        }
+        if let Some(ef) = edit_filter(
+            &last,
+            &shots,
+            &bars,
+            j.fps,
+            out_duration(j, clip),
+            j.width,
+            j.height,
+            d,
+        ) {
+            filter += &format!(";{vout}{ef}[vedit]");
+            vout = "[vedit]";
+        }
+    }
+
+    // "stretched" 4:3: as in game on a stretched resolution, the 4:3 frame is stretched to 16:9 at the same height.
+    // Done last so HUD and zooms stretch together with the picture, like in game.
+    let mut out_w = j.width;
+    if j.stretch && j.width * 3 == j.height * 4 {
+        let sw = ((j.height as f64 * 16.0 / 9.0 / 2.0).round() * 2.0) as u32;
+        filter += &format!(";{vout}scale={sw}:{}:flags=lanczos,setsar=1[vst]", j.height);
+        vout = "[vst]";
+        out_w = sw;
+    }
+    // "REC / VICTIM POV" overlay on replays, after stretching so the frame and letters don't get squashed
+    if clip_replay_mark(j, clip) {
+        if let Some(rf) = replay_mark_filter(clip, &clip_segs(j, clip), out_w, j.height) {
+            filter += &format!(";{vout}{rf}[vrec]");
+            vout = "[vrec]";
+        }
+    }
+
+    let encode = |enc: Option<&str>| {
+        let mut cmd = Command::new(ff);
+        // working directory is the take: the flash command file (flash.cmd) is there
+        cmd.current_dir(d);
+        cmd.arg("-y").arg("-i").arg(&v);
+        if has_audio {
+            cmd.arg("-i").arg(&a);
+        }
+        if let Some(h) = &hud {
+            cmd.args(["-f", "concat", "-safe", "0", "-i"]).arg(h);
+        }
+        cmd.arg("-filter_complex").arg(&filter).args(["-map", vout]);
+        if let Some(a) = aout {
+            cmd.args(["-map", a]);
+        }
+        cmd.args(codec_args(enc, j.crf));
+        if aout.is_some() {
+            cmd.args(["-c:a", "aac", "-b:a", "192k", "-shortest"]);
+        }
+        no_window(&mut cmd);
+        // ffmpeg reports how much video is encoded (out_time_us), pass the fraction on
+        cmd.args(["-progress", "pipe:1", "-nostats"])
+            .arg(dst)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        let Ok(mut child) = cmd.spawn() else {
+            return false;
+        };
+        let total = out_duration(j, clip).max(0.1);
+        if let Some(out) = child.stdout.take() {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                if let Some(us) = line
+                    .strip_prefix("out_time_us=")
+                    .and_then(|v| v.trim().parse::<f64>().ok())
+                {
+                    on_progress((us / 1e6 / total).clamp(0.0, 1.0));
+                }
+            }
+        }
+        child.wait().map(|s| s.success()).unwrap_or(false)
+    };
+    // If the GPU encoder fails, retry on the CPU: the clip matters more than speed
+    encode(j.gpu_encoder.as_deref()) || (j.gpu_encoder.is_some() && encode(None))
+}
+
+// Headless bridge for the sidecar: accepts the engine job JSON, deserializes and starts the render.
+// The caller supplies every path explicitly; this never calls external asset helpers or network code.
+pub fn start_render_json(
+    app: super::host::Sink,
+    job_json: serde_json::Value,
+) -> Result<(), String> {
+    let job: Job = serde_json::from_value(job_json).map_err(|e| t!("render job: {e}", e))?;
+    start_render(app, job)
+}
+
+pub fn start_render(app: super::host::Sink, mut job: Job) -> Result<(), String> {
+    if job.clips.is_empty() {
+        return Err(t!("no clips selected").into());
+    }
+    for clip in &job.clips {
+        validate_spec_target(clip.slot, &clip.name)?;
+    }
+    // The app asks before closing the game (close_cs2); this is a safety net
+    if !job.reuse_last && process_running("cs2.exe") {
+        return Err(t!("CS2 is already running, close it and start the render again").into());
+    }
+    CANCEL.store(false, Ordering::SeqCst);
+
+    let cs2 = PathBuf::from(&job.cs2);
+    let cfg_dir = cs2
+        .ancestors()
+        .nth(3)
+        .ok_or(t!("invalid cs2.exe path"))?
+        .join("csgo")
+        .join("cfg");
+    // Recording several times faster than the final video is needed by both blur (subframe blending) and slow-mo
+    let rec_fps = job.fps * rec_mult(&job);
+    job.src_fps = rec_fps;
+    let stamp = if job.stamp.is_empty() {
+        "render".to_string()
+    } else {
+        job.stamp.clone()
+    };
+    // A fresh folder for every render so old take folders don't mix with new clips
+    let work = PathBuf::from(&job.out).join(".clipforge_tmp").join(&stamp);
+    fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    // Stale temp folders from earlier renders that didn't get to their end.
+    if let Ok(dirs) = fs::read_dir(work.parent().unwrap_or(&work)) {
+        for d in dirs.flatten().map(|e| e.path()).filter(|p| *p != work) {
+            let _ = fs::remove_dir(&d);
+        }
+    }
+    let reuse = job.reuse_last;
+    let out_dir = PathBuf::from(&job.out);
+    let cache = out_dir.join(LAST_DIR);
+    let meta = LastRender {
+        clips: job.clips.iter().map(|c| (c.start, c.end)).collect(),
+        width: job.width,
+        height: job.height,
+        rec_fps,
+        takes: 0,
+        demos: job
+            .clips
+            .iter()
+            .map(|c| c.demo.clone().unwrap_or_else(|| job.demo.clone()))
+            .collect(),
+        moments: {
+            let mut groups = std::collections::HashSet::new();
+            job.clips
+                .iter()
+                .filter(|c| c.group.is_none_or(|g| groups.insert(g)))
+                .count()
+        },
+    };
+    if reuse {
+        // the last render's raw footage moves to the temp folder, then everything goes as after a recording
+        let last = read_last(&out_dir).ok_or(t!("no saved recording from the last render"))?;
+        if last.clips != meta.clips || last.takes != meta.clips.len() || last.demos != meta.demos {
+            return Err(
+                t!("clips changed since the last render, a new recording is needed").into(),
+            );
+        }
+        if (last.width, last.height) != (job.width, job.height) {
+            return Err(t!(
+                "the resolution differs from the last render, a new recording is needed"
+            )
+            .into());
+        }
+        if last.rec_fps < rec_fps {
+            return Err(t!("blur and slow-mo need a recording with a higher frame rate, a new recording is needed").into());
+        }
+        job.src_fps = last.rec_fps;
+        for d in takes(&cache) {
+            if let Some(name) = d.file_name() {
+                fs::rename(&d, work.join(name)).map_err(|e| e.to_string())?;
+            }
+        }
+    } else {
+        // a new recording replaces the previous cache; take folders go there after merging
+        let _ = fs::remove_dir_all(&cache);
+        fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+        fs::write(
+            cache.join("meta.json"),
+            serde_json::to_string(&meta).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        // progress marks of earlier renders (cfp_<tick>.cfg) aren't needed anymore
+        if let Ok(rd) = fs::read_dir(&cfg_dir) {
+            for e in rd.flatten() {
+                if e.file_name().to_string_lossy().starts_with(PROGRESS_MARK) {
+                    let _ = fs::remove_file(e.path());
+                }
+            }
+        }
+        let (head, run, files) = build_cfg(&job, rec_fps, &work, &cfg_dir);
+        for (name, body) in files {
+            // camera path XMLs as they are, the rest is cfg
+            let file = if name.ends_with(".xml") {
+                name
+            } else {
+                format!("{name}.cfg")
+            };
+            fs::write(cfg_dir.join(file), body).map_err(|e| e.to_string())?;
+        }
+        fs::write(cfg_dir.join("clipforge.cfg"), head).map_err(|e| e.to_string())?;
+        fs::write(cfg_dir.join("clipforge_run.cfg"), run).map_err(|e| e.to_string())?;
+    }
+    // the game's console.log (-condebug) is where progress marks come from; delete the old one so we don't read stale marks
+    let console_log = cfg_dir
+        .parent()
+        .map(|p| p.join("console.log"))
+        .unwrap_or_default();
+    if !reuse {
+        let _ = fs::remove_file(&console_log);
+    }
+    let hlae_dir = Path::new(&job.hlae)
+        .parent()
+        .ok_or(t!("invalid HLAE path"))?
+        .to_path_buf();
+    let cmdline = format!(
+        "-steam -insecure -novid -console -condebug -windowed -width {} -height {} +playdemo \"{}\" +exec clipforge",
+        job.width,
+        job.height,
+        job.demo.replace('\\', "/")
+    );
+    let total = job.clips.len();
+    // HLAE's CS2 hook lives in the x64 subfolder (the root only has the 32-bit CS:GO hook)
+    let mut dll = hlae_dir.join("x64").join("AfxHookSource2.dll");
+    if !dll.exists() {
+        dll = hlae_dir.join("AfxHookSource2.dll");
+    }
+    if !dll.exists() {
+        return Err(t!(
+            "AfxHookSource2.dll not found next to HLAE: {dir}",
+            dir = hlae_dir.display()
+        ));
+    }
+    // "As in game": the same hook but built with mirv_pov, from the HLAE copy next to it (pov.rs)
+    if job_uses_game_hud(&job) && !reuse {
+        dll = crate::rec::pov::prepare(&hlae_dir)?;
+    }
+
+    // from here on we look for a CS2 crash in the Windows event log (crash.rs)
+    let render_started = std::time::SystemTime::now();
+    thread::spawn(move || {
+        // a rebuild doesn't need the game: the take folders are already in the temp folder
+        let mut child = if reuse {
+            None
+        } else {
+            let mut cmd = Command::new(&job.hlae);
+            cmd.args(["-customLoader", "-noGui", "-autoStart"]);
+            cmd.arg("-hookDllPath").arg(&dll);
+            // the recording ffmpeg (HLAE starts it inside the game) logs into the recording folder, which
+            // shows why the encoder didn't start (crash.rs)
+            if let Some(r) = crate::rec::crash::ffreport(&work) {
+                cmd.env("FFREPORT", r);
+            }
+            // Headless sidecar reserves stdout for protocol JSON; never let HLAE/CS2 inherit our handles
+            cmd.stdin(std::process::Stdio::null());
+            cmd.stdout(std::process::Stdio::null());
+            cmd.stderr(std::process::Stdio::null());
+            match cmd
+                .arg("-programPath")
+                .arg(&job.cs2)
+                .arg("-cmdLine")
+                .arg(&cmdline)
+                .spawn()
+            {
+                Ok(c) => Some(c),
+                Err(_) => {
+                    super::host::emit(&app, "render-error", t!("couldn't start HLAE"));
+                    return;
+                }
+            }
+        };
+        let out = PathBuf::from(&job.out);
+        let ff = crate::rec::ffmpeg::find(&job.hlae)
+            .unwrap_or_else(|| hlae_dir.join("ffmpeg").join("bin").join("ffmpeg.exe"));
+        let prefix = stamp.replace('_', " ");
+        // HLAE.exe exits right after starting the game, so we watch cs2.exe itself.
+        // A take is ready when the next recording starts, the game closes, or it's the last clip
+        // and its files stopped growing. Finished clips are processed right away, without waiting for the game to exit.
+        let started = Instant::now();
+        let mut seen_game = false;
+        let mut handled: HashSet<PathBuf> = HashSet::new();
+        let mut sizes: HashMap<PathBuf, (u64, u32)> = HashMap::new();
+        let mut made = 0;
+        let mut done_clips: Vec<crate::rec::toast::ToastClip> = Vec::new();
+        // for each finished clip: (piece group, round, kills), to merge the pieces of one moment
+        let mut done_info: Vec<(Option<u32>, u32, usize)> = Vec::new();
+        // file names given out in this render: in a reel from several demos two moments can share
+        // round and kills ("R07 3K"), and the later one used to overwrite the earlier
+        let mut names: HashSet<PathBuf> = HashSet::new();
+        let mut compare: Vec<CompareItem> = Vec::new();
+        let _ = fs::remove_file(cache.join("compare.json"));
+        // progress: 70% recording (by tick marks from console.log), 30% assembly (by ffmpeg)
+        // the final reel with transitions re-encodes everything and takes minutes: it gets its own share
+        // of the bar, otherwise the bar sat at 100% the whole time
+        let fin = if job.merge && total >= 2 && job.parts_dir.is_none() {
+            0.12
+        } else {
+            0.0
+        };
+        let emit = |rec: f64, enc: f64| {
+            super::host::emit(
+                &app,
+                "render-progress",
+                ((0.7 * rec + 0.3 * enc) * (1.0 - fin) * 100.0) as f32,
+            );
+        };
+        let mut rec = 0.0;
+        // a recording without video: which take folder and since when (see the check in the loop)
+        let mut no_video: Option<(PathBuf, Instant)> = None;
+        // at least one processed recording had no video
+        let mut had_no_video = false;
+        let mut iter = 0u32;
+        let mut game = true;
+        // The overlay hint runs on its own thread: the main loop is busy merging clips for long stretches,
+        // and the hint has to keep up with the demo. It closes its window when stopped.
+        let ov_stop = std::sync::Arc::new(AtomicBool::new(false));
+        if !reuse {
+            let (app, stop, log, clips, work) = (
+                app.clone(),
+                ov_stop.clone(),
+                console_log.clone(),
+                job.clips.clone(),
+                work.clone(),
+            );
+            let key = job.start_key.to_uppercase();
+            thread::spawn(move || {
+                let total = clips.len();
+                let mut done_at: Option<Instant> = None;
+                // every take folder that has shown up: finished ones move to the cache right away,
+                // so counting the folders present made the clip number jump between 1 and 2
+                let mut seen: HashSet<PathBuf> = HashSet::new();
+                // sticky: the arm line can scroll out of the log tail while the game sits waiting for the key
+                let mut armed = false;
+                while !stop.load(Ordering::SeqCst) {
+                    let tail = log_tail(&log).unwrap_or_default();
+                    let tick = last_progress_tick(&tail);
+                    armed |= start_key_armed(&tail);
+                    seen.extend(takes(&work));
+                    let n = seen.len();
+                    let finished = recording_finished(&tail, total);
+                    if finished {
+                        done_at.get_or_insert_with(Instant::now);
+                    }
+                    // "recording done" stays up five seconds, after that the game can be minimized and the hint isn't needed
+                    if done_at.is_some_and(|t| t.elapsed() > Duration::from_secs(5)) {
+                        crate::rec::overlay::hide(&app);
+                    } else {
+                        let pct = if finished {
+                            100.0
+                        } else {
+                            recorded_fraction(&clips, tick, n) * 100.0
+                        };
+                        crate::rec::overlay::show(
+                            &app,
+                            crate::rec::overlay::OverlayState {
+                                phase: if finished {
+                                    "done"
+                                } else if n > 0 || tick.is_some() {
+                                    "rec"
+                                } else if armed {
+                                    "wait"
+                                } else {
+                                    "load"
+                                },
+                                key: key.clone(),
+                                clip: n.clamp(1, total.max(1)),
+                                total,
+                                pct: pct as f32,
+                            },
+                        );
+                    }
+                    thread::sleep(Duration::from_millis(250));
+                }
+                crate::rec::overlay::close(&app);
+            });
+        }
+        loop {
+            if CANCEL.load(Ordering::SeqCst) {
+                // the render launched the game, so close it along with the render (no game when rebuilding)
+                if let Some(c) = child.as_mut() {
+                    let _ = c.kill();
+                }
+                ov_stop.store(true, Ordering::SeqCst);
+                if !reuse {
+                    kill_cs2();
+                }
+                super::host::emit(&app, "render-error", t!("render stopped"));
+                return;
+            }
+            let hlae_alive = child
+                .as_mut()
+                .is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+            // tasklist is a separate process, so check the game once a second and progress 4 times
+            if reuse {
+                game = false;
+            } else if iter.is_multiple_of(4) {
+                game = process_running("cs2.exe");
+            }
+            iter += 1;
+            seen_game |= game;
+            let running = !reuse
+                && (hlae_alive
+                    || game
+                    || (!seen_game && started.elapsed() < Duration::from_secs(120)));
+            if reuse {
+                rec = 1.0;
+            }
+
+            let dirs = takes(&work);
+            // Audio is recorded but no video: the in-game encoder didn't start. No point waiting for the end:
+            // every clip would go by and there'd be no video at all (and the game often crashes too)
+            if running {
+                let stuck = dirs.iter().find(|d| {
+                    !handled.contains(*d)
+                        && video_missing(d)
+                        && fs::metadata(d.join("audio.wav")).is_ok_and(|m| m.len() > 512 * 1024)
+                });
+                match stuck {
+                    None => no_video = None,
+                    Some(d) if no_video.as_ref().is_none_or(|(p, _)| p != d) => {
+                        no_video = Some((d.clone(), Instant::now()))
+                    }
+                    Some(_)
+                        if no_video
+                            .as_ref()
+                            .is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(10)) =>
+                    {
+                        if let Some(c) = child.as_mut() {
+                            let _ = c.kill();
+                        }
+                        ov_stop.store(true, Ordering::SeqCst);
+                        kill_cs2();
+                        let msg = no_video_msg(&job, crate::rec::crash::encoder_error(&work));
+                        crate::rec::crash::remove_fflogs(&work);
+                        crate::rec::toast::note(
+                            &app,
+                            crate::rec::toast::ToastNote {
+                                tag: t!("FragLight · CS2 crashed").into(),
+                                title: t!("Video wasn't recorded, only audio").into(),
+                                sub: t!("Render stopped · details in the app").into(),
+                                action: "home".into(),
+                            },
+                        );
+                        super::host::emit(&app, "render-error", msg);
+                        return;
+                    }
+                    Some(_) => {}
+                }
+            }
+            let tail = log_tail(&console_log).unwrap_or_default();
+            rec = if recording_finished(&tail, total) {
+                1.0
+            }
+            // recordings started so far: processed ones plus those still in the temp folder
+            else {
+                f64::max(
+                    rec,
+                    recorded_fraction(
+                        &job.clips,
+                        last_progress_tick(&tail),
+                        handled.len() + dirs.iter().filter(|d| !handled.contains(*d)).count(),
+                    ),
+                )
+            };
+            for (pos, d) in dirs.iter().enumerate() {
+                if handled.contains(d) {
+                    continue;
+                }
+                // clip number is how many recordings were processed: finished take folders move to the cache,
+                // so the position in the folder doesn't match the clip number (and used to mix up clips)
+                let i = handled.len();
+                // recording ready: the next one started, the game closed, or it's the last clip and the files stopped growing
+                let ready =
+                    pos + 1 < dirs.len() || !running || (i + 1 >= total && settled(d, &mut sizes));
+                if !ready {
+                    continue;
+                }
+                handled.insert(d.clone());
+                had_no_video |= video_missing(d);
+                let clip = job.clips.get(i).cloned().unwrap_or_else(|| Clip {
+                    account_id: 0,
+                    name: String::new(),
+                    round: 0,
+                    start: 0,
+                    end: 0,
+                    slot: 1,
+                    kill_ticks: vec![],
+                    hits: vec![],
+                    cine: None,
+                    hs_ticks: vec![],
+                    shot_ticks: vec![],
+                    inserts: vec![],
+                    clean: false,
+                    demo: None,
+                    part_index: None,
+                    pass: None,
+                    group: None,
+                    over: None,
+                    fx: ClipFx::default(),
+                });
+                // pass planner reorder/split: parts and sidecar-prepared HUD dirs map by request-flat index
+                let out_index = clip_output_index(&clip, i);
+                // "2026-10-30 15-40-12 R05 3K.mp4" sorts by time like the other videos in the folder
+                let dst = match &job.parts_dir {
+                    Some(pd) => {
+                        let _ = fs::create_dir_all(pd);
+                        PathBuf::from(pd).join(part_file_name(out_index))
+                    }
+                    None => out.join(match (clip.round, clip.kill_ticks.len()) {
+                        // a piece of a moment: names must differ (two pieces can both be 1K)
+                        _ if clip.group.is_some() => {
+                            format!("{prefix} R{:02} part {:02}.mp4", clip.round, i + 1)
+                        }
+                        (0, _) => format!("{prefix} clip {:02}.mp4", i + 1),
+                        (r, 0) => format!("{prefix} R{r:02}.mp4"),
+                        (r, k) => format!("{prefix} R{r:02} {k}K.mp4"),
+                    }),
+                };
+                let dst = if job.parts_dir.is_some() {
+                    dst
+                } else {
+                    unique_name(dst, &mut names)
+                };
+                // Raw footage is deleted only after a successful merge, otherwise it stays so the recording isn't lost
+                let hud_dir = work.join(format!("hud_{out_index}"));
+                let clip_hud_mode = clip_hud(&job, &clip);
+                let clip_keys_on = clip_keys(&job, &clip);
+                let hud = (clip_hud_mode == "match" || clip_keys_on).then_some(hud_dir.as_path());
+                let done_before = handled.len() - 1;
+                let on_progress = |f: f64| emit(rec, (done_before as f64 + f) / total as f64);
+                if finish_take(&job, &ff, d, &clip, &dst, hud, &on_progress) {
+                    made += 1;
+                    done_clips.push(crate::rec::toast::ToastClip {
+                        path: dst.to_string_lossy().to_string(),
+                        name: dst
+                            .file_name()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .unwrap_or_default(),
+                    });
+                    done_info.push((clip.group, clip.round, clip.kill_ticks.len()));
+                    if job.keep_raw {
+                        // Explicit sidecar/DemoLab `keepRaw`: preserve the raw take untouched under
+                        // <out>/raw/take_NN (deterministic by request-flat part index) instead of
+                        // the best-effort `.clipforge_last` cache / free-space deletion.
+                        let raw_root = out_dir.join("raw");
+                        let raw_desc = raw_take_dir(&out_dir, out_index);
+                        let _ = fs::create_dir_all(&raw_root);
+                        let _ = fs::remove_dir_all(&raw_desc);
+                        if d.exists() && fs::rename(d, &raw_desc).is_err() {
+                            // keep the take in the temp folder instead of deleting it
+                            eprintln!(
+                                "fraglight: couldn't move raw take {} to {}",
+                                d.display(),
+                                raw_desc.display()
+                            );
+                        }
+                    } else {
+                        // raw footage goes to the "Rebuild without the game" cache (the next render frees the space)
+                        // if there's room; otherwise it's deleted and rebuilding this render will ask for a new recording
+                        let room = crate::rec::preflight::free_bytes(&out_dir)
+                            .is_some_and(|f| f > KEEP_RAW_FREE);
+                        let kept = room
+                            && d.exists()
+                            && d.file_name()
+                                .is_some_and(|n| fs::rename(d, cache.join(n)).is_ok());
+                        if !kept {
+                            let _ = fs::remove_dir_all(d);
+                        }
+                        if let (true, Some(n)) = (kept, d.file_name()) {
+                            compare.push(CompareItem {
+                                name: dst
+                                    .file_name()
+                                    .map(|s| s.to_string_lossy().to_string())
+                                    .unwrap_or_default(),
+                                out: dst.to_string_lossy().to_string(),
+                                take: cache
+                                    .join(n)
+                                    .join("video.mp4")
+                                    .to_string_lossy()
+                                    .to_string(),
+                                dur: out_duration(&job, &clip),
+                                segs: clip_segs(&job, &clip),
+                            });
+                            let _ = fs::write(
+                                cache.join("compare.json"),
+                                serde_json::to_string(&compare).unwrap_or_default(),
+                            );
+                        }
+                    }
+                    let _ = fs::remove_dir_all(&hud_dir);
+                }
+            }
+
+            if handled.len() >= total {
+                rec = 1.0;
+            }
+            emit(rec, handled.len().min(total) as f64 / total as f64);
+            if handled.len() >= total || (!running && handled.len() >= dirs.len()) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+        // All clips recorded and merged: close the game so it doesn't get in the way of the next render.
+        // We used to leave it alone for fear of cutting the recording, but we only get here once the files
+        // are complete (stopped growing) and processed.
+        ov_stop.store(true, Ordering::SeqCst);
+        if !reuse {
+            kill_cs2();
+        }
+        // the recording encoder error (if any), before the temp folder gets cleaned up
+        let no_video_err =
+            had_no_video.then(|| no_video_msg(&job, crate::rec::crash::encoder_error(&work)));
+        crate::rec::crash::remove_fflogs(&work);
+        // only removed if empty (remove_dir doesn't touch non-empty folders)
+        let _ = fs::remove_dir(&work);
+        let _ = fs::remove_dir(out.join(".clipforge_tmp"));
+        // The game closed (crashed) before recording finished: console.log has no end of the last clip.
+        // Then the last recorded clip is cut off and the following ones weren't recorded at all. Silently
+        // calling that "done" is wrong (it happened: a reel of 2 clips instead of 8 without a word).
+        let crashed =
+            !reuse && !recording_finished(&log_tail(&console_log).unwrap_or_default(), total);
+        // the cause from the Windows event log: which module crashed, or a GPU driver reset
+        let why = if crashed {
+            crate::rec::crash::reason(render_started, Path::new(&job.cs2))
+        } else {
+            None
+        };
+        let at = handled.len().clamp(1, total);
+        let crash_msg = crashed.then(|| {
+            let mut m = t!("CS2 closed mid-recording on clip {at} of {total}: it's cut off, {left} weren't recorded.", at, total, left = total - at);
+            if let Some(w) = &why { m += &t!(" Cause: {why}.", why = w.full.trim_end_matches('.')); }
+            m + t!(" Start the render again for the remaining clips")
+        });
+        // corner notification: the game closed, and you may have been in another window
+        let crash_toast = |title: String| {
+            crate::rec::toast::note(
+                &app,
+                crate::rec::toast::ToastNote {
+                    tag: t!("FragLight · CS2 crashed").into(),
+                    title,
+                    sub: why.as_ref().map_or_else(
+                        || {
+                            t!("Windows didn't log a cause: the game may have been closed by hand")
+                                .into()
+                        },
+                        |w| t!("{short} · details in the app", short = w.short),
+                    ),
+                    action: "home".into(),
+                },
+            );
+        };
+        // an edit with missing pieces isn't worth assembling
+        if let (Some(msg), true) = (&crash_msg, job.parts_dir.is_some()) {
+            super::host::emit(&app, "render-error", msg.clone());
+            crash_toast(t!("CS2 crashed on clip {at} of {total}", at, total));
+            return;
+        }
+        if made == 0 {
+            super::host::emit(
+                &app,
+                "render-error",
+                if handled.is_empty() {
+                    match &why {
+                        // the game crashed before the first recording, so it's not about F10
+                        Some(w) => t!(
+                            "CS2 crashed before recording started. Cause: {why}",
+                            why = w.full
+                        ),
+                        None if job.auto_start => t!("recording didn't start").to_string(),
+                        None => t!(
+                            "recording didn't start: press {key} in game once the demo loads",
+                            key = job.start_key.to_uppercase()
+                        )
+                        .to_string(),
+                    }
+                } else if let Some(msg) = &no_video_err {
+                    msg.clone()
+                } else if let Some(msg) = &crash_msg {
+                    msg.clone()
+                } else {
+                    t!(
+                        "couldn't assemble the clips, the raw recording is still in {dir}",
+                        dir = work.display()
+                    )
+                },
+            );
+            if crashed && (why.is_some() || !handled.is_empty()) {
+                crash_toast(if handled.is_empty() {
+                    t!("CS2 crashed before recording started").into()
+                } else {
+                    t!("CS2 crashed on clip {at} of {total}", at, total)
+                });
+            }
+            return;
+        }
+        // several clips become one reel: "2026-11-01 17-36-17 reel 3 clips.mp4". The separate clips go to
+        // the last render cache (where "Before / after" sees them) or stay if that's what was picked.
+        // montage pieces get merged by build_montage once every demo is rendered
+        if job.parts_dir.is_some() {
+            super::host::emit(&app, "render-progress", 100.0_f32);
+            super::host::emit(&app, "render-done", out.to_string_lossy().to_string());
+            return;
+        }
+        // pieces of one moment (gaps between kills cut) go back into one round clip, no transition
+        let runs = group_runs(&done_info);
+        if runs.iter().any(|r| r.len() >= 2) {
+            let mut merged = Vec::new();
+            for r in runs {
+                let parts: Vec<PathBuf> = done_clips[r.clone()]
+                    .iter()
+                    .map(|c| PathBuf::from(&c.path))
+                    .collect();
+                if parts.len() < 2 {
+                    merged.extend(done_clips[r.clone()].iter().cloned());
+                    continue;
+                }
+                let (_, round, _) = done_info[r.start];
+                let kills: usize = done_info[r.clone()].iter().map(|x| x.2).sum();
+                let dst = out.join(if kills > 0 {
+                    format!("{prefix} R{round:02} {kills}K.mp4")
+                } else {
+                    format!("{prefix} R{round:02}.mp4")
+                });
+                let dst = unique_name(dst, &mut names);
+                if concat_clips(&ff, &parts, &dst, &cache.join("group.ffconcat")) {
+                    for p in &parts {
+                        let _ = fs::remove_file(p);
+                    }
+                    // "Before / after" compares the recording with a single clip, and the pieces are gone now
+                    let gone: Vec<String> = parts
+                        .iter()
+                        .map(|p| p.to_string_lossy().to_string())
+                        .collect();
+                    compare.retain(|c| !gone.contains(&c.out));
+                    merged.push(crate::rec::toast::ToastClip {
+                        path: dst.to_string_lossy().to_string(),
+                        name: dst
+                            .file_name()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .unwrap_or_default(),
+                    });
+                } else {
+                    // merge failed: the pieces stay as separate files, nothing is lost
+                    merged.extend(done_clips[r.clone()].iter().cloned());
+                }
+            }
+            done_clips = merged;
+            let _ = fs::write(
+                cache.join("compare.json"),
+                serde_json::to_string(&compare).unwrap_or_default(),
+            );
+        }
+        if job.merge && done_clips.len() >= 2 {
+            let parts: Vec<PathBuf> = done_clips.iter().map(|c| PathBuf::from(&c.path)).collect();
+            let reel = out.join(format!("{prefix} reel {} clips.mp4", parts.len()));
+            // with a transition; if that fails (say, the GPU refused to encode) a plain merge
+            let reel_progress = |f: f64| {
+                super::host::emit(
+                    &app,
+                    "render-progress",
+                    (((1.0 - fin) + fin * f) * 100.0) as f32,
+                );
+            };
+            let made_reel = reel_with_transitions(
+                &ff,
+                &parts,
+                &reel,
+                job.gpu_encoder.as_deref(),
+                job.crf,
+                job.edit_fx,
+                &reel_progress,
+            ) || reel_with_transitions(
+                &ff,
+                &parts,
+                &reel,
+                None,
+                job.crf,
+                job.edit_fx,
+                &reel_progress,
+            ) || concat_clips(&ff, &parts, &reel, &cache.join("reel.ffconcat"));
+            if made_reel {
+                if job.keep_parts {
+                    // separate clips stay as they are
+                } else {
+                    let dir = cache.join("parts");
+                    let _ = fs::create_dir_all(&dir);
+                    for part in &parts {
+                        let Some(name) = part.file_name() else {
+                            continue;
+                        };
+                        let moved = dir.join(name);
+                        if fs::rename(part, &moved).is_ok() {
+                            let from = part.to_string_lossy().to_string();
+                            for c in compare.iter_mut().filter(|c| c.out == from) {
+                                c.out = moved.to_string_lossy().to_string();
+                            }
+                        }
+                    }
+                    let _ = fs::write(
+                        cache.join("compare.json"),
+                        serde_json::to_string(&compare).unwrap_or_default(),
+                    );
+                }
+                done_clips = vec![crate::rec::toast::ToastClip {
+                    path: reel.to_string_lossy().to_string(),
+                    name: reel
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_default(),
+                }];
+            }
+        }
+        let _ = fs::remove_dir(&work);
+        let _ = fs::remove_dir(out.join(".clipforge_tmp"));
+        super::host::emit(&app, "render-progress", 100.0_f32);
+        super::host::emit(&app, "render-done", out.to_string_lossy().to_string());
+        // after render-done: it doesn't clear the error by itself, so the warning stays visible
+        if let Some(msg) = &crash_msg {
+            super::host::emit(&app, "render-warning", msg.clone());
+        }
+        // corner notification: you may have minimized the game and left, the clips are ready. After a crash it says
+        // what happened instead of "done" (clips recorded before the crash are still in the folder)
+        if crashed {
+            crash_toast(t!(
+                "CS2 crashed on clip {at} of {total} · clips done: {made}",
+                at,
+                total,
+                made
+            ));
+        } else {
+            crate::rec::toast::show(
+                &app,
+                crate::rec::toast::ToastData {
+                    clips: done_clips,
+                    hlae: job.hlae.clone(),
+                    out: job.out.clone(),
+                    note: None,
+                },
+            );
+        }
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+mod cfg_tests {
+    use super::*;
+
+    fn job() -> Job {
+        let clip = |s: u32, e: u32| {
+            serde_json::json!({ "accountId": 1, "name": "a", "round": 3, "start": s, "end": e, "slot": 2,
+            "cine": { "kill": e - 64, "victims": [{ "kill": e - 64, "slot": 7 }] } })
+        };
+        serde_json::from_value(serde_json::json!({
+            "demo": "x.dem", "hlae": "h", "cs2": "c", "out": "o", "fps": 60, "blur": false, "fov": 90,
+            "width": 1280, "height": 960, "crf": 18, "vmFov": 68.0, "vmX": 2.5, "vmY": 0.0, "vmZ": -1.5,
+            "clips": [clip(1000, 2000), clip(3000, 4000)],
+        })).unwrap()
+    }
+
+    fn file<'a>(files: &'a [(String, String)], name: &str) -> &'a str {
+        &files.iter().find(|(n, _)| n == name).unwrap().1
+    }
+
+    #[test]
+    fn start_key_works_only_once_and_only_after_load() {
+        let mut j = job();
+        j.start_key = "f10".into();
+        let (head, run, files) = build_cfg(&j, 60, Path::new("w"), Path::new("cfg"));
+        // at launch the key only prints a hint, and is armed at a demo tick
+        assert!(head.contains("bind f10 \"exec clipforge_loading\"\n"));
+        assert!(!head.contains("exec clipforge_run"));
+        assert!(head.contains("mirv_cmd addAtTick 96 \"exec clipforge_arm\"\n"));
+        assert_eq!(
+            file(&files, "clipforge_arm"),
+            "bind f10 \"exec clipforge_run\"\n"
+        );
+        // the first press takes the key away before scheduling anything
+        assert!(run.starts_with("bind f10 \"exec clipforge_busy\"\nmirv_cmd clear\n"));
+        assert!(!file(&files, "clipforge_busy").contains("exec"));
+        assert!(start_key_armed("execing clipforge_arm.cfg"));
+        assert!(!start_key_armed("execing clipforge_loading.cfg"));
+    }
+
+    #[test]
+    fn cfg_never_emits_removed_feature_commands() {
+        let j = job();
+        let (head, run, files) = build_cfg(&j, 60, Path::new("w"), Path::new("cfg"));
+        let mut all = format!("{head}\n{run}\n");
+        for (_, body) in &files {
+            all.push_str(body);
+            all.push('\n');
+        }
+        for forbidden in [
+            "tv_listen_voice_indices",
+            "mirv_reshade",
+            "mirv_sky",
+            "fixdemo",
+            "pixel",
+            "music",
+        ] {
+            assert!(
+                !all.contains(forbidden),
+                "unexpected dropped command: {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn insert_is_spliced_after_the_kill() {
+        let mut j = job();
+        j.slowmo = true;
+        j.edit_fx = true;
+        let mut c = j.clips[0].clone();
+        // kill at 1936 (14.625 s), window 1914..1987; one replay of 125 ticks before it in the recording
+        c.inserts = vec![Insert {
+            kill: 1936,
+            from: 1914,
+            to: 1987,
+            xml: String::new(),
+            speed: INSERT_SPEED,
+        }];
+        j.clips[0] = c.clone();
+        let segs = clip_segs(&j, &c);
+        let base = 1000.0 / 64.0 + 125.0 / 64.0;
+        let ins = segs.iter().position(|s| s.2 == INSERT_SPEED).unwrap();
+        // the insert comes from the end of the recording, after its 1 s lead, and only once
+        assert!(
+            (segs[ins].0 - (base + 1.0)).abs() < 1e-9
+                && (segs[ins].1.unwrap() - (base + 1.0 + 73.0 / 64.0)).abs() < 1e-9
+        );
+        assert_eq!(segs.iter().filter(|s| s.2 == INSERT_SPEED).count(), 1);
+        // before it the clip runs up to just past the kill, after it the clip goes on from the window end
+        assert!((segs[ins - 1].1.unwrap() - (936.0 / 64.0 + 0.06)).abs() < 1e-9);
+        assert!((segs[ins + 1].0 - 987.0 / 64.0).abs() < 1e-9);
+        // no gaps or overlaps in what's left of the clip, the replay still follows the clip
+        let main: Vec<_> = segs.iter().filter(|s| s.2 != INSERT_SPEED).collect();
+        for w in main.windows(2) {
+            let jump = w[1].0 - w[0].1.unwrap();
+            assert!(
+                jump.abs() < 1e-9 || (w[0].1.unwrap() - (936.0 / 64.0 + 0.06)).abs() < 1e-9,
+                "{segs:?}"
+            );
+        }
+        assert!((main.last().unwrap().1.unwrap() - base).abs() < 1e-9);
+        // a second before the kill maps before the insert, the replay start after it
+        let win = insert_windows(&segs, &c);
+        assert_eq!(win.len(), 1);
+        assert!(out_time(&segs, 936.0 / 64.0 - 1.0) < win[0].0);
+        assert!(out_time(&segs, 1000.0 / 64.0) > win[0].1);
+        assert!(
+            (out_duration(&j, &c) - segs.iter().map(|s| (s.1.unwrap() - s.0) / s.2).sum::<f64>())
+                .abs()
+                < 1e-9
+        );
+        // the game seeks a second early and the window end hands over to the clip end
+        let (_, _, files) = build_cfg(&j, 180, Path::new("w"), Path::new("cfg"));
+        assert!(
+            file(&files, "cf_0_ins0")
+                .contains("addAtTick 1987 \"exec cf_0_ins0_x\"\ndemo_gototick 1850\n")
+        );
+        assert!(file(&files, "cf_0_ins0_x").ends_with("exec cf_0_e\n"));
+        assert!(file(&files, "cf_0_rep0").contains("exec cf_0_ins0"));
+    }
+
+    #[test]
+    fn inserts_need_three_frames_multiplier_and_restore_clip_fov() {
+        let mut j = job();
+        // insert on clip 0 only: default job blur=false, no slowmo/editFx -> still needs 3x frames
+        j.clips[0].inserts = vec![Insert {
+            kill: 1936,
+            from: 1936,
+            to: 2000,
+            xml: "<?xml version=\"1.0\"?>\n<campath><points/></campath>\n".into(),
+            speed: INSERT_SPEED,
+        }];
+        assert_eq!(rec_mult(&j), 3);
+
+        // clip 0 overrides FOV to 110; clip 1 keeps job baseline 90
+        j.clips[0].fx.fov = Some(110);
+        let (head, _, files) = build_cfg(&j, 180, Path::new("w"), Path::new("cfg"));
+        assert!(head.contains("mirv_fov 90\n"));
+        assert!(file(&files, "cf_0_s").contains("mirv_fov 110\n"));
+        // generated camera XML is written into cfg dir as cf_0_ins0.xml
+        assert_eq!(
+            file(&files, "cf_0_ins0.xml"),
+            "<?xml version=\"1.0\"?>\n<campath><points/></campath>\n"
+        );
+        // insert cfg suppresses HUD/weapon/lock and loads the generated XML
+        let ins = file(&files, "cf_0_ins0");
+        assert!(ins.contains("mirv_script_spec_lock 0\n"), "{ins}");
+        assert!(!ins.contains("tv_listen_voice"));
+        assert!(
+            ins.contains("cl_drawhud 0\nr_drawviewmodel 0\nspec_show_xray 0\n"),
+            "{ins}"
+        );
+        assert!(ins.contains("sv_cheats 1\n"), "{ins}");
+        assert!(
+            ins.contains("mirv_campath load \"cfg/cf_0_ins0.xml\"\nmirv_campath enabled 1\n"),
+            "{ins}"
+        );
+        // after the insert: camera off, viewmodel/HUD back, FOV restored to the clip baseline, clip end runs
+        let x = file(&files, "cf_0_ins0_x");
+        assert!(
+            x.starts_with(
+                "mirv_campath enabled 0\nmirv_campath clear\nr_drawviewmodel 1\ncl_drawhud 1\nmirv_fov 110\n"
+            ),
+            "{x}"
+        );
+        assert!(x.contains("spec_show_xray 0\n"), "{x}");
+        assert!(!x.contains("tv_listen_voice"));
+        assert!(x.ends_with("exec cf_0_e\n"), "{x}");
+        // clip end hands over to the clip end cfg which is the only place record end lives
+        assert!(file(&files, "cf_0_e").contains("mirv_streams record end\n"));
+        // clips without inserts don't get insert cfgs (effects-only stays unchanged)
+        assert!(files.iter().all(|(name, _)| !name.starts_with("cf_1_ins")));
+
+        // no per-clip FOV override: restore the job baseline (90) as well
+        let mut plain = job();
+        plain.clips[0].cine = None;
+        plain.clips[0].inserts = vec![Insert {
+            kill: 1936,
+            from: 1936,
+            to: 2000,
+            xml: String::new(),
+            speed: INSERT_SPEED,
+        }];
+        let (_, _, files) = build_cfg(&plain, 60, Path::new("w"), Path::new("cfg"));
+        assert!(file(&files, "cf_0_ins0_x").contains("mirv_fov 90\n"));
+        assert_eq!(rec_mult(&plain), 3);
+    }
+
+    #[test]
+    fn per_clip_inserts_keep_order_and_restore_each_clip_fov() {
+        let mut j = job();
+        j.clips.iter_mut().for_each(|c| c.cine = None);
+        j.clips[0].fx.fov = Some(110);
+        j.clips[0].inserts = vec![Insert {
+            kill: 1500,
+            from: 1500,
+            to: 1564,
+            xml: "<campath/>".into(),
+            speed: INSERT_SPEED,
+        }];
+        j.clips[1].inserts = vec![Insert {
+            kill: 3500,
+            from: 3500,
+            to: 3564,
+            xml: "<campath/>".into(),
+            speed: INSERT_SPEED,
+        }];
+        let (_, run, files) = build_cfg(&j, 60, Path::new("w"), Path::new("cfg"));
+        // both clips schedule their insert at clip end, and clips leave their own timeline
+        assert!(run.contains("mirv_cmd addAtTick 2000 \"exec cf_0_ins0\"\n"));
+        assert!(file(&files, "cf_0_e").contains("exec cf_0_rest\n"));
+        // clip 0's replayed schedule restores clip 1 including its insert handover
+        assert!(file(&files, "cf_0_rest").contains("exec cf_1_ins0"));
+        assert!(file(&files, "cf_0_ins0_x").contains("mirv_fov 110\n"));
+        assert!(file(&files, "cf_0_ins0_x").ends_with("exec cf_0_e\n"));
+        assert!(file(&files, "cf_1_ins0_x").contains("mirv_fov 90\n"));
+        assert!(file(&files, "cf_1_ins0_x").ends_with("exec cf_1_e\n"));
+        assert_eq!(rec_mult(&j), 3);
+    }
+
+    #[test]
+    fn replay_mark_covers_only_the_replays() {
+        let j = job();
+        assert!(j.replay_mark);
+        // clip 1000..2000 is 15.625 s, the replay 2000-64-77 .. 2000-64+48 is 125 ticks
+        let f = replay_mark_filter(&j.clips[0], &clip_segs(&j, &j.clips[0]), 1280, 960).unwrap();
+        assert!(f.contains("between(t,15.625,17.578)"));
+        if Path::new(DAMAGE_FONT).exists() {
+            assert!(f.contains("VICTIM POV"));
+        }
+        let mut c = j.clips[0].clone();
+        c.cine = None;
+        assert!(replay_mark_filter(&c, &clip_segs(&j, &c), 1280, 960).is_none());
+    }
+
+    #[test]
+    fn blur_samples_set_window_and_record_rate() {
+        let mut j = job();
+        j.blur = true;
+        assert_eq!(rec_mult(&j), 3);
+        j.blur_samples = 12;
+        assert_eq!(rec_mult(&j), 12);
+        let g = post_filter(&j, &j.clips[0], true, false, None, false);
+        assert!(g.contains("[0:v]tmix=frames=12:weights='0.57 0.69 0.80 0.90 0.96 1.00 1.00 0.96 0.90 0.80 0.69 0.57'[vb]"));
+        // 180°: half the window
+        j.blur_short = true;
+        assert!(post_filter(&j, &j.clips[0], true, false, None, false).contains("tmix=frames=6:"));
+        // high fps means fewer subframes, but never less than three
+        j.fps = 240;
+        assert_eq!(rec_mult(&j), 4);
+        j.fps = 480;
+        assert_eq!(rec_mult(&j), 3);
+        // rebuilding from a faster recording: window by the real raw footage
+        j.fps = 60;
+        j.blur_samples = 3;
+        j.blur_short = false;
+        j.src_fps = 600;
+        assert!(post_filter(&j, &j.clips[0], true, false, None, false).contains("tmix=frames=10:"));
+        j.blur = false;
+        assert!(!post_filter(&j, &j.clips[0], true, false, None, false).contains("tmix"));
+    }
+
+    #[test]
+    fn replay_past_the_match_end_goes_without_trueview() {
+        let mut j = job();
+        let (_, _, files) = build_cfg(&j, 60, Path::new("w"), Path::new("cfg"));
+        assert!(files.iter().all(|f| !f.1.contains("cl_demo_predict")));
+        let last = replays(&j.clips[0]).len() - 1;
+        j.clips[0].over = Some(replays(&j.clips[0])[last].1 - REPLAY_TAIL);
+        let (_, _, files) = build_cfg(&j, 60, Path::new("w"), Path::new("cfg"));
+        assert!(file(&files, &format!("cf_0_rep{last}")).contains("cl_demo_predict 0\n"));
+        assert!(file(&files, "cf_0_e").contains("cl_demo_predict 1\n"));
+    }
+
+    #[test]
+    fn replay_runs_past_the_death() {
+        let j = job();
+        assert_eq!(
+            replays(&j.clips[0]),
+            vec![(2000 - 64 - 77, 2000 - 64 + REPLAY_TAIL, 7)]
+        );
+    }
+}
+
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+
+    #[test]
+    fn same_round_and_kills_get_separate_files() {
+        let dir = std::env::temp_dir().join("cf_unique_name_test_none");
+        let mut names = HashSet::new();
+        let a = unique_name(dir.join("x R07 3K.mp4"), &mut names);
+        let b = unique_name(dir.join("x R07 3K.mp4"), &mut names);
+        let c = unique_name(dir.join("x R07 3K.mp4"), &mut names);
+        assert_eq!(a, dir.join("x R07 3K.mp4"));
+        assert_eq!(b, dir.join("x R07 3K (2).mp4"));
+        assert_eq!(c, dir.join("x R07 3K (3).mp4"));
+    }
+
+    #[test]
+    fn runs_join_only_consecutive_parts_of_one_group() {
+        let info = [
+            (None, 1, 1),
+            (Some(1), 5, 1),
+            (Some(1), 5, 2),
+            (None, 6, 2),
+            (Some(4), 9, 1),
+            (Some(4), 9, 1),
+            (Some(4), 9, 1),
+        ];
+        assert_eq!(group_runs(&info), vec![0..1, 1..3, 3..4, 4..7]);
+        assert_eq!(group_runs(&[]), Vec::<std::ops::Range<usize>>::new());
+    }
+}
+
+#[cfg(test)]
+mod sidecar_tests {
+    use super::*;
+
+    fn job_json(auto_start: bool, setup: &[&str]) -> serde_json::Value {
+        let clip = |s: u32, e: u32| {
+            serde_json::json!({
+                "accountId": 1, "name": "a", "round": 3, "start": s, "end": e, "slot": 2
+            })
+        };
+        serde_json::json!({
+            "demo": "x.dem", "hlae": "h", "cs2": "c", "out": "o", "fps": 60, "blur": false, "fov": 90,
+            "width": 1280, "height": 960, "crf": 18, "vmFov": 68.0, "vmX": 2.5, "vmY": 0.0, "vmZ": -1.5,
+            "autoStart": auto_start, "setupCommands": setup,
+            "clips": [clip(1000, 2000), clip(3000, 4000)],
+        })
+    }
+
+    fn job(auto_start: bool, setup: &[&str]) -> Job {
+        serde_json::from_value(job_json(auto_start, setup)).unwrap()
+    }
+
+    fn file<'a>(files: &'a [(String, String)], name: &str) -> &'a str {
+        &files.iter().find(|(n, _)| n == name).unwrap().1
+    }
+
+    #[test]
+    fn auto_start_skips_bind_and_runs_from_the_arm_schedule() {
+        let (head, run, files) = build_cfg(&job(true, &[]), 60, Path::new("w"), Path::new("cfg"));
+        // no manual key anywhere in auto-start mode
+        assert!(!head.contains("bind f10"));
+        assert!(!run.contains("bind f10"));
+        assert!(files.iter().all(|(_, body)| !body.contains("bind f10")));
+        // the existing ARM_TICK schedule triggers clipforge_arm, which runs clipforge_run itself
+        assert!(head.contains("mirv_cmd addAtTick 96 \"exec clipforge_arm\"\n"));
+        assert_eq!(file(&files, "clipforge_arm"), "exec clipforge_run\n");
+        assert!(run.starts_with("mirv_cmd clear\n"));
+        // snippet is loaded per demo (after the demo loaded, before clip schedules), not in startup head
+        assert!(!head.contains("mirv_script_load"));
+        assert!(run.contains("mirv_script_load \"mirv_script_spec_lock.js\"\n"));
+        assert!(run.find("mirv_script_load").unwrap() < run.find("spec_show_xray").unwrap());
+    }
+
+    #[test]
+    fn manual_start_still_binds_the_key() {
+        let (head, run, files) = build_cfg(&job(false, &[]), 60, Path::new("w"), Path::new("cfg"));
+        assert!(head.contains("bind f10 \"exec clipforge_loading\"\n"));
+        assert_eq!(
+            file(&files, "clipforge_arm"),
+            "bind f10 \"exec clipforge_run\"\n"
+        );
+        assert!(run.starts_with("bind f10 \"exec clipforge_busy\"\nmirv_cmd clear\n"));
+        assert_eq!(
+            file(&files, "clipforge_loading"),
+            "echo \"FragLight: the demo is still loading, press the key once it plays\"\n"
+        );
+        assert!(!head.contains("mirv_script_load"));
+        assert!(run.contains("mirv_script_load \"mirv_script_spec_lock.js\"\n"));
+    }
+
+    #[test]
+    fn pov_pre_targets_and_locks_numeric_slot_before_start() {
+        let mut j = job(false, &[]);
+        j.clips[0].slot = 3;
+        j.clips[0].start = 1000;
+        // exercise replay/insert cfg paths too so lock release is covered
+        j.clips[0].cine = Some(Cine {
+            kill: 1500,
+            victim_slot: Some(4),
+            orbit_xml: None,
+            orbit_end: None,
+            victims: vec![],
+        });
+        j.clips[0].inserts = vec![Insert {
+            kill: 1500,
+            from: 1436,
+            to: 1564,
+            xml: String::new(),
+            speed: INSERT_SPEED,
+        }];
+        let (_, run, files) = build_cfg(&j, 60, Path::new("w"), Path::new("cfg"));
+        assert_eq!(
+            file(&files, "cf_0_pre"),
+            "mirv_script_spec_lock 0\nspec_mode 2\nspec_player 3\nmirv_script_spec_lock 3\n"
+        );
+        let pre = "mirv_cmd addAtTick 968 \"exec cf_0_pre\"\n";
+        let start = "mirv_cmd addAtTick 1000 \"exec cf_0_s\"\n";
+        assert!(run.contains(pre) && run.contains(start));
+        assert!(run.find(pre).unwrap() < run.find(start).unwrap());
+        // clip start also targets the numeric slot (never the display name) and re-issues the lock
+        let start_cfg = file(&files, "cf_0_s");
+        assert!(
+            start_cfg
+                .contains("spec_player 3\nmirv_script_spec_lock 3\nmirv_streams record start\n"),
+            "{start_cfg}"
+        );
+        assert!(!start_cfg.contains("spec_player a"));
+        // replay/insert paths release the lock so they don't fight other camera targets
+        assert!(file(&files, "cf_0_rep0").contains("mirv_script_spec_lock 0\n"));
+        assert!(file(&files, "cf_0_ins0").contains("mirv_script_spec_lock 0\n"));
+    }
+
+    #[test]
+    fn pov_pre_tick_is_clamped_to_one() {
+        let mut j = job(false, &[]);
+        j.clips[0].start = 10;
+        let (_, run, _) = build_cfg(&j, 60, Path::new("w"), Path::new("cfg"));
+        assert!(run.contains("mirv_cmd addAtTick 1 \"exec cf_0_pre\"\n"));
+        assert!(run.contains("mirv_cmd addAtTick 10 \"exec cf_0_s\"\n"));
+        assert!(run.find("exec cf_0_pre").unwrap() < run.find("exec cf_0_s").unwrap());
+    }
+
+    #[test]
+    fn early_clip_start_cfg_still_sets_spec_mode_and_pov_lock_fallback() {
+        // A clip starting before ARM_TICK/pre-roll schedule (or right after a pass reload) misses
+        // cf_<i>_pre; cf_<i>_s must still issue unlock -> spec_mode 2 -> spec_player -> lock.
+        let mut j = job(true, &[]);
+        j.clips[0].start = 10;
+        j.clips[0].end = 90;
+        j.clips[0].slot = 3;
+        let (_, run, files) = build_cfg(&j, 60, Path::new("w"), Path::new("cfg"));
+        assert!(run.contains("mirv_cmd addAtTick 1 \"exec cf_0_pre\"\n"));
+        assert!(run.contains("mirv_cmd addAtTick 10 \"exec cf_0_s\"\n"));
+        let start_cfg = file(&files, "cf_0_s");
+        assert!(
+            start_cfg.contains(
+                "mirv_script_spec_lock 0\nspec_mode 2\nspec_player 3\nmirv_script_spec_lock 3\n"
+            ),
+            "{start_cfg}"
+        );
+        assert!(
+            start_cfg.ends_with("mirv_streams record start\n"),
+            "{start_cfg}"
+        );
+
+        // name fallback also gets spec_mode 2 and never locks
+        let mut named = job(true, &[]);
+        named.clips[0].start = 20;
+        named.clips[0].slot = 0;
+        named.clips[0].name = "KÁZSÉ ♿".into();
+        let (_, _, files) = build_cfg(&named, 60, Path::new("w"), Path::new("cfg"));
+        let start_cfg = file(&files, "cf_0_s");
+        assert!(
+            start_cfg.contains("mirv_script_spec_lock 0\nspec_mode 2\nspec_player \"KÁZSÉ ♿\"\nmirv_streams record start\n"),
+            "{start_cfg}"
+        );
+        assert!(!start_cfg.contains("mirv_script_spec_lock 3"));
+    }
+
+    #[test]
+    fn pov_name_fallback_for_slot_zero_is_sanitized_and_never_locks() {
+        let mut j = job(false, &[]);
+        j.clips[0].slot = 0;
+        j.clips[0].name = "  KÁZSÉ\"; quit\r\n♿  ".into();
+        let (_, _, files) = build_cfg(&j, 60, Path::new("w"), Path::new("cfg"));
+        assert_eq!(
+            file(&files, "cf_0_pre"),
+            "mirv_script_spec_lock 0\nspec_mode 2\nspec_player \"KÁZSÉ quit ♿\"\n"
+        );
+        let start_cfg = file(&files, "cf_0_s");
+        assert!(start_cfg.contains("mirv_script_spec_lock 0\nspec_mode 2\nspec_player \"KÁZSÉ quit ♿\"\nmirv_streams record start\n"), "{start_cfg}");
+        // only the unlock fallback, never a numeric lock for the name fallback
+        assert_eq!(
+            start_cfg.matches("mirv_script_spec_lock").count(),
+            1,
+            "{start_cfg}"
+        );
+        let pre = file(&files, "cf_0_pre");
+        assert!(!pre.contains(';'));
+        assert!(!pre.contains('\r'));
+        assert_eq!(pre.lines().count(), 3);
+    }
+
+    #[test]
+    fn slot_validation_accepts_1_to_64_and_sanitized_name_fallback() {
+        assert!(validate_spec_target(1, "").is_ok());
+        assert!(validate_spec_target(64, "").is_ok());
+        assert!(validate_spec_target(0, "KÁZSÉ♿♿").is_ok());
+        assert!(validate_spec_target(0, "  \";\r\n  ").is_err());
+        assert!(validate_spec_target(65, "KÁZSÉ♿♿").is_err());
+        assert_eq!(
+            clip_spec_target(64, "ignored"),
+            ("64".to_string(), Some(64u8))
+        );
+        assert_eq!(
+            clip_spec_target(0, "KÁZSÉ♿♿"),
+            ("\"KÁZSÉ♿♿\"".to_string(), None)
+        );
+        assert_eq!(sanitize_spec_name("  a\"b;c\\d\r\ne  "), "abcd e");
+    }
+
+    #[test]
+    fn start_render_json_rejects_invalid_targets_before_starting_anything() {
+        // validation runs before CS2 checks/launch, so this fails without touching the filesystem or game
+        let mut bad_slot = job_json(false, &[]);
+        bad_slot["clips"][0]["slot"] = serde_json::json!(65);
+        let err = start_render_json(std::sync::Arc::new(|_: crate::rec::host::Ev| {}), bad_slot)
+            .unwrap_err();
+        assert!(err.contains("between 1 and 64"), "{err}");
+
+        let mut no_target = job_json(false, &[]);
+        no_target["clips"][0]["slot"] = serde_json::json!(0);
+        no_target["clips"][0]["name"] = serde_json::json!("\"\";\r\n");
+        let err = start_render_json(std::sync::Arc::new(|_: crate::rec::host::Ev| {}), no_target)
+            .unwrap_err();
+        assert!(err.contains("no recording slot or usable name"), "{err}");
+
+        let err = start_render_json(
+            std::sync::Arc::new(|_: crate::rec::host::Ev| {}),
+            serde_json::json!({ "demo": "x" }),
+        )
+        .unwrap_err();
+        assert!(err.contains("render job"), "{err}");
+    }
+
+    #[test]
+    fn setup_commands_are_trimmed_and_control_characters_skipped() {
+        let mut j = job(false, &[]);
+        j.setup_commands = vec![
+            "  cl_drawhud 1  ".into(),
+            "".into(),
+            "   ".into(),
+            "cl_danger\r\nquit".into(),
+            "cl_draw_only_deathnotices 0".into(),
+        ];
+        let (head, _, _) = build_cfg(&j, 60, Path::new("w"), Path::new("cfg"));
+        let lines: Vec<&str> = head.lines().collect();
+        assert!(lines.contains(&"cl_drawhud 1"));
+        assert!(lines.contains(&"cl_draw_only_deathnotices 0"));
+        assert!(!lines.iter().any(|l| l.contains("quit")));
+        // existing base startup commands stay in place
+        assert!(lines.contains(&"engine_no_focus_sleep 0"));
+        assert!(lines.contains(&"snd_mute_losefocus 0"));
+    }
+
+    #[test]
+    fn parts_are_named_deterministically() {
+        assert_eq!(part_file_name(0), "part_00.mp4");
+        assert_eq!(part_file_name(1), "part_01.mp4");
+        assert_eq!(part_file_name(99), "part_99.mp4");
+        assert_eq!(part_file_name(100), "part_100.mp4");
+    }
+
+    #[test]
+    fn same_demo_pass_split_reloads_demo_and_scopes_rest_schedule() {
+        let mut j = job(true, &[]);
+        j.clips[0].pass = Some(0);
+        j.clips[1].pass = Some(1);
+        let (head, run, files) = build_cfg(&j, 60, Path::new("w"), Path::new("cfg"));
+        // startup still runs the first pass's schedule and seeks to clip 0 only
+        assert!(run.contains("mirv_cmd addAtTick 1000 \"exec cf_0_s\"\n"));
+        assert!(!run.contains("mirv_cmd addAtTick 3000 \"exec cf_1_s\"\n"));
+        // clip 0 ends by clearing the schedule, loading pass 1's schedule and reloading the same demo
+        let end0 = file(&files, "cf_0_e");
+        assert!(
+            end0.contains("mirv_cmd clear\nexec cf_1_load\nplaydemo \"x.dem\"\n"),
+            "{end0}"
+        );
+        // pass 1's load cfg carries only its own clip schedule and arms cf_1_go at demo tick 96
+        let load1 = file(&files, "cf_1_load");
+        assert!(
+            load1.contains("mirv_cmd addAtTick 3000 \"exec cf_1_s\"\n"),
+            "{load1}"
+        );
+        assert!(
+            load1.contains("mirv_cmd addAtTick 96 \"exec cf_1_go\"\n"),
+            "{load1}"
+        );
+        assert!(!load1.contains("cf_0_s"), "{load1}");
+        // cf_1_go reapplies per-demo settings and seeks to the first clip of the pass
+        let go1 = file(&files, "cf_1_go");
+        assert!(go1.contains("mirv_script_load \"mirv_script_spec_lock.js\"\n"));
+        assert!(go1.ends_with("demo_gototick 2936\n"), "{go1}");
+        // group-scoped restore schedule is not emitted across a pass boundary
+        assert!(files.iter().all(|(name, _)| name != "cf_0_rest"));
+        assert!(head.contains("mirv_cmd addAtTick 96 \"exec clipforge_arm\"\n"));
+    }
+
+    #[test]
+    fn pass_split_with_insert_leaves_clip_reload_without_cross_pass_rest() {
+        let mut j = job(true, &[]);
+        j.clips[0].pass = Some(0);
+        j.clips[1].pass = Some(1);
+        j.clips[0].inserts = vec![Insert {
+            kill: 1500,
+            from: 1500,
+            to: 1564,
+            xml: "<campath/>".into(),
+            speed: INSERT_SPEED,
+        }];
+        let (_, _, files) = build_cfg(&j, 60, Path::new("w"), Path::new("cfg"));
+        // insert ends the clip through cf_0_e, which reloads the demo for pass 1
+        assert!(file(&files, "cf_0_ins0_x").ends_with("exec cf_0_e\n"));
+        assert!(file(&files, "cf_0_e").contains("exec cf_1_load\nplaydemo \"x.dem\"\n"));
+        assert!(files.iter().all(|(name, _)| name != "cf_0_rest"));
+    }
+
+    #[test]
+    fn non_overlap_pass_fields_keep_cfg_byte_identical() {
+        // same demo, two clips in one pass: explicit pass 0 matches legacy jobs without pass fields
+        let legacy = job(true, &[]);
+        let mut raw = job_json(true, &[]);
+        raw["clips"][0]["pass"] = serde_json::json!(0);
+        raw["clips"][1]["pass"] = serde_json::json!(0);
+        let with_pass: Job = serde_json::from_value(raw).unwrap();
+        assert_eq!(
+            build_cfg(&legacy, 60, Path::new("w"), Path::new("cfg")),
+            build_cfg(&with_pass, 60, Path::new("w"), Path::new("cfg"))
+        );
+
+        // multi-demo boundary: pass ids changed together with the demo keep the same load/go cfgs
+        let clip = |s: u32, e: u32| {
+            serde_json::json!({
+                "accountId": 1, "name": "a", "round": 3, "start": s, "end": e, "slot": 2
+            })
+        };
+        let mut multi = job_json(true, &[]);
+        multi["clips"] = serde_json::Value::Array(vec![
+            clip(1000, 2000),
+            clip(3000, 4000),
+            serde_json::json!({
+                "accountId": 1, "name": "b", "round": 1, "start": 500, "end": 900, "slot": 2, "demo": "y.dem"
+            }),
+        ]);
+        let legacy_multi: Job = serde_json::from_value(multi.clone()).unwrap();
+        multi["clips"][0]["pass"] = serde_json::json!(0);
+        multi["clips"][1]["pass"] = serde_json::json!(0);
+        multi["clips"][2]["pass"] = serde_json::json!(1);
+        let planned_multi: Job = serde_json::from_value(multi).unwrap();
+        assert_eq!(
+            build_cfg(&legacy_multi, 60, Path::new("w"), Path::new("cfg")),
+            build_cfg(&planned_multi, 60, Path::new("w"), Path::new("cfg"))
+        );
+    }
+
+    #[test]
+    fn part_index_maps_parts_output_and_defaults_to_take_order() {
+        let legacy = job(true, &[]);
+        assert_eq!(clip_output_index(&legacy.clips[0], 0), 0);
+        assert_eq!(clip_output_index(&legacy.clips[1], 1), 1);
+
+        // recording order swapped/split: take 0 writes flat part_02, take 1 writes flat part_00
+        let mut raw = job_json(true, &[]);
+        raw["clips"][0]["partIndex"] = serde_json::json!(2);
+        raw["clips"][1]["partIndex"] = serde_json::json!(0);
+        let planned: Job = serde_json::from_value(raw).unwrap();
+        assert_eq!(planned.clips[0].part_index, Some(2));
+        assert_eq!(planned.clips[1].part_index, Some(0));
+        assert_eq!(
+            part_file_name(clip_output_index(&planned.clips[0], 0)),
+            "part_02.mp4"
+        );
+        assert_eq!(
+            part_file_name(clip_output_index(&planned.clips[1], 1)),
+            "part_00.mp4"
+        );
+        // pass fields deserialize independently of partIndex
+        let with_pass: Job = serde_json::from_value(serde_json::json!({
+            "demo": "x.dem", "hlae": "h", "cs2": "c", "out": "o", "fps": 60, "blur": false, "fov": 90,
+            "width": 1280, "height": 960, "crf": 18, "vmFov": 68.0, "vmX": 2.5, "vmY": 0.0, "vmZ": -1.5,
+            "autoStart": true,
+            "clips": [{
+                "accountId": 1, "name": "a", "round": 3, "start": 1000, "end": 2000, "slot": 2,
+                "partIndex": 4, "pass": 7, "splitReason": "lead-in"
+            }]
+        }))
+        .unwrap();
+        assert_eq!(with_pass.clips[0].pass, Some(7));
+        assert_eq!(clip_output_index(&with_pass.clips[0], 0), 4);
+    }
+
+    #[test]
+    fn keep_raw_layout_is_deterministic_by_part_index() {
+        assert_eq!(
+            raw_take_dir(Path::new("/w/run"), 0),
+            PathBuf::from("/w/run/raw/take_00")
+        );
+        assert_eq!(
+            raw_take_dir(Path::new("/w/run"), 12),
+            PathBuf::from("/w/run/raw/take_12")
+        );
+    }
+
+    #[test]
+    fn keep_raw_defaults_false_and_maps_to_job() {
+        let default_job: Job = serde_json::from_value(job_json(false, &[])).unwrap();
+        assert!(!default_job.keep_raw);
+        let mut raw = job_json(false, &[]);
+        raw["keepRaw"] = serde_json::json!(true);
+        let keep: Job = serde_json::from_value(raw).unwrap();
+        assert!(keep.keep_raw);
+    }
+}
+
+#[cfg(test)]
+mod clip_fx_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn base_job(clips: Vec<serde_json::Value>) -> serde_json::Value {
+        json!({
+            "demo": "x.dem", "hlae": "h", "cs2": "c", "out": "o", "fps": 60, "blur": false, "fov": 90,
+            "width": 1280, "height": 960, "crf": 18, "vmFov": 68.0, "vmX": 2.5, "vmY": 0.0, "vmZ": -1.5,
+            "hud": "full", "xray": false, "keys": false, "replayMark": false,
+            "slowmo": false, "damage": false, "killFlash": false, "flashColor": "",
+            "hsZoom": false, "editFx": false, "autoStart": false,
+            "clips": clips,
+        })
+    }
+
+    fn clip_json(start: u32, end: u32) -> serde_json::Value {
+        json!({
+            "accountId": 1, "name": "a", "round": 3, "start": start, "end": end, "slot": 2,
+            "killTicks": [], "hits": [], "hsTicks": [], "shotTicks": [],
+        })
+    }
+
+    fn file<'a>(files: &'a [(String, String)], name: &str) -> &'a str {
+        &files.iter().find(|(n, _)| n == name).unwrap().1
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cf_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn per_clip_fx_overrides_select_effects_without_changing_neighbours() {
+        let mut c0 = clip_json(1000, 2000);
+        c0["killTicks"] = json!([1200]);
+        c0["hsTicks"] = json!([1200]);
+        c0["shotTicks"] = json!([1100]);
+        c0["hits"] = json!([{ "tick": 1100, "dmg": 42, "head": true }]);
+        c0["fx"] = json!({
+            "slowmo": true, "damage": true, "xray": false, "hud": "killfeed", "keys": true,
+            "replayMark": true, "killFlash": true, "flashColor": "gold",
+            "hsZoom": true, "editFx": true, "fov": 110
+        });
+        let c1 = clip_json(3000, 4000);
+        let mut raw = base_job(vec![c0, c1]);
+        raw["xray"] = json!(true);
+        let j: Job = serde_json::from_value(raw).unwrap();
+
+        assert!(clip_slowmo(&j, &j.clips[0]));
+        assert!(!clip_slowmo(&j, &j.clips[1]));
+        assert!(clip_damage(&j, &j.clips[0]));
+        assert!(!clip_damage(&j, &j.clips[1]));
+        assert!(!clip_xray(&j, &j.clips[0]));
+        assert!(clip_xray(&j, &j.clips[1]));
+        assert_eq!(clip_hud(&j, &j.clips[0]), "killfeed");
+        assert_eq!(clip_hud(&j, &j.clips[1]), "full");
+        assert!(clip_keys(&j, &j.clips[0]));
+        assert!(!clip_keys(&j, &j.clips[1]));
+        assert!(clip_replay_mark(&j, &j.clips[0]));
+        assert!(!clip_replay_mark(&j, &j.clips[1]));
+        assert!(clip_kill_flash(&j, &j.clips[0]));
+        assert!(!clip_kill_flash(&j, &j.clips[1]));
+        assert_eq!(clip_flash_color(&j, &j.clips[0]), "gold");
+        assert_eq!(clip_flash_color(&j, &j.clips[1]), "");
+        assert!(clip_hs_zoom(&j, &j.clips[0]));
+        assert!(!clip_hs_zoom(&j, &j.clips[1]));
+        assert!(clip_edit_fx(&j, &j.clips[0]));
+        assert!(!clip_edit_fx(&j, &j.clips[1]));
+        assert_eq!(clip_fov(&j, &j.clips[0]), 110);
+        assert_eq!(clip_fov(&j, &j.clips[1]), 90);
+
+        // any clip asking for slow-mo/edit pack raises the recording multiplier for the whole job
+        assert_eq!(rec_mult(&j), 3);
+        assert!(out_duration_main(&j, &j.clips[0]) > (1000.0 / TICKRATE));
+        assert!((out_duration_main(&j, &j.clips[1]) - 1000.0 / TICKRATE).abs() < 1e-9);
+        assert!(own_segs(&j, &j.clips[0]).len() > 1);
+        assert_eq!(own_segs(&j, &j.clips[1]), vec![(0.0, None, 1.0)]);
+
+        let (head, run, files) = build_cfg(&j, 180, Path::new("w"), Path::new("cfg"));
+        assert!(head.contains("mirv_fov 90\n"));
+        assert!(!run.contains("spec_show_xray 0\n"));
+        assert!(run.contains("spec_show_xray 1\n"));
+        let s0 = file(&files, "cf_0_s");
+        assert!(s0.contains("mirv_fov 110\n"), "{s0}");
+        assert!(s0.contains("spec_show_xray 0\n"), "{s0}");
+        assert!(s0.contains("cl_draw_only_deathnotices 1\n"), "{s0}");
+        let s1 = file(&files, "cf_1_s");
+        assert!(s1.contains("mirv_fov 90\n"), "{s1}");
+        assert!(s1.contains("spec_show_xray 1\n"), "{s1}");
+        assert!(s1.contains("cl_draw_only_deathnotices 0\n"), "{s1}");
+    }
+
+    #[test]
+    fn per_clip_hud_modes_and_game_hook_toggle_in_cfg() {
+        let mut c0 = clip_json(1000, 2000);
+        c0["fx"] = json!({ "hud": "match" });
+        let mut c1 = clip_json(3000, 4000);
+        c1["fx"] = json!({ "hud": "game" });
+        let mut c2 = clip_json(5000, 6000);
+        c2["fx"] = json!({ "hud": "killfeed" });
+        let c3 = clip_json(7000, 8000);
+        let j: Job = serde_json::from_value(base_job(vec![c0, c1, c2, c3])).unwrap();
+        assert!(job_uses_game_hud(&j));
+        let (_, run, files) = build_cfg(&j, 60, Path::new("w"), Path::new("cfg"));
+        assert!(run.contains("mirv_pov_parts 16383\nmirv_pov false\nmirv_pov true\n"));
+        let s0 = file(&files, "cf_0_s");
+        assert!(s0.contains("cl_draw_only_deathnotices 1\n"));
+        assert!(s0.contains("mirv_pov false\n"));
+        let s1 = file(&files, "cf_1_s");
+        assert!(s1.contains("cl_draw_only_deathnotices 0\n"));
+        assert!(s1.contains("mirv_pov_parts 16383\nmirv_pov false\nmirv_pov true\n"));
+        let s2 = file(&files, "cf_2_s");
+        assert!(s2.contains("cl_draw_only_deathnotices 1\n"));
+        assert!(s2.contains("mirv_pov false\n"));
+        let s3 = file(&files, "cf_3_s");
+        assert!(s3.contains("cl_draw_only_deathnotices 0\n"));
+    }
+
+    #[test]
+    fn per_clip_replay_mark_and_name_fallback_cfg() {
+        let mut c0 = clip_json(1000, 2000);
+        c0["killTicks"] = json!([1500]);
+        c0["cine"] = json!({ "kill": 1500, "victims": [{ "kill": 1500, "slot": 7 }] });
+        c0["fx"] = json!({ "replayMark": true });
+
+        let mut c1 = clip_json(3000, 4000);
+        c1["killTicks"] = json!([3500]);
+        c1["cine"] =
+            json!({ "kill": 3500, "victims": [{ "kill": 3500, "slot": 0, "name": "Victim B" }] });
+        c1["fx"] = json!({ "replayMark": false });
+
+        let j: Job = serde_json::from_value(base_job(vec![c0, c1])).unwrap();
+        assert!(clip_replay_mark(&j, &j.clips[0]));
+        assert!(!clip_replay_mark(&j, &j.clips[1]));
+        let (_, _, files) = build_cfg(&j, 60, Path::new("w"), Path::new("cfg"));
+        assert!(file(&files, "cf_0_rep0").contains("exec cf_0_e"));
+        let rep1 = file(&files, "cf_1_rep0");
+        assert!(
+            rep1.contains("spec_player \"Victim B\"\ndemo_gototick "),
+            "{rep1}"
+        );
+        assert_eq!(file(&files, "cf_1_vic0"), "spec_player \"Victim B\"\n");
+        assert!(!rep1.contains("tv_listen_voice"));
+        assert!(!file(&files, "cf_1_e").contains("tv_listen_voice"));
+        // replay mark filter draws over replay windows independently of the per-clip display flag
+        assert!(replay_mark_filter(&j.clips[0], &clip_segs(&j, &j.clips[0]), 1280, 960).is_some());
+        assert!(replay_mark_filter(&j.clips[1], &clip_segs(&j, &j.clips[1]), 1280, 960).is_some());
+    }
+
+    #[test]
+    fn generated_ffmpeg_plans_cover_slowmo_damage_flash_hs_zoom_and_edit_fx() {
+        let mut c0 = clip_json(1000, 2000);
+        c0["killTicks"] = json!([1200]);
+        c0["hsTicks"] = json!([1200]);
+        c0["hits"] = json!([{ "tick": 1100, "dmg": 42, "head": true }]);
+        c0["shotTicks"] = json!([1100, 1120]);
+        c0["fx"] = json!({
+            "slowmo": true, "damage": true, "killFlash": true, "flashColor": "gold",
+            "hsZoom": true, "editFx": true
+        });
+        let c1 = clip_json(3000, 4000);
+        let j: Job = serde_json::from_value(base_job(vec![c0, c1])).unwrap();
+
+        let g0 = post_filter(&j, &j.clips[0], true, false, None, false);
+        // damage numbers only draw when the Windows damage font is present (CI can be Linux)
+        if Path::new(DAMAGE_FONT).exists() {
+            assert!(g0.contains("drawtext"), "{g0}");
+            assert!(g0.contains("text='42'"), "{g0}");
+        }
+        assert!(
+            g0.contains("split="),
+            "slow-mo should split the clip timeline: {g0}"
+        );
+        assert!(g0.contains("rubberband") || g0.contains("atempo"), "{g0}");
+        let g1 = post_filter(&j, &j.clips[1], true, false, None, false);
+        assert!(!g1.contains("drawtext"), "{g1}");
+        assert!(
+            g1.contains("[0:v]fps=60[v]") || g1.ends_with("[0:v]fps=60[v]"),
+            "{g1}"
+        );
+
+        let dir = temp_dir("fx_plans");
+        let gold = flash_filter(&[1.0], clip_flash_color(&j, &j.clips[0]), 960, &dir).unwrap();
+        assert!(
+            gold.contains("colorchannelmixer=rr=1.08:gg=0.98:bb=0.8"),
+            "{gold}"
+        );
+        let white = flash_filter(&[1.0], "white", 960, &dir).unwrap();
+        assert!(!white.contains("colorchannelmixer="), "{white}");
+        let pink = flash_filter(&[1.0], "pink", 960, &dir).unwrap();
+        assert!(pink.contains("colorchannelmixer=rr=1.08:rb=0.06"), "{pink}");
+        assert!(dir.join("flash.cmd").is_file());
+
+        let hs = hs_zoom_filter(&[1.0], 1280, 960).unwrap();
+        assert!(
+            hs.contains("scale=") && hs.contains("crop=w=1280:h=960"),
+            "{hs}"
+        );
+        assert!(clip_hs_zoom(&j, &j.clips[0]));
+        assert!(!clip_hs_zoom(&j, &j.clips[1]));
+
+        let ed = edit_filter(
+            &[1.0],
+            &[0.5, 0.5333],
+            &[(0.8, 2.0)],
+            60,
+            3.0,
+            1280,
+            960,
+            &dir,
+        )
+        .unwrap();
+        assert!(ed.contains("sendcmd=f=edit.cmd"), "{ed}");
+        assert!(ed.contains("colorbalance="), "{ed}");
+        assert!(ed.contains("drawbox@bt="), "{ed}");
+        assert!(dir.join("edit.cmd").is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn per_clip_potato_blur_and_viewmodel_fov_cfg_and_graph() {
+        let mut c0 = clip_json(1000, 2000);
+        c0["fx"] = json!({
+            "potato": true, "blur": true, "blurSamples": 3, "blurShort": false, "viewmodelFov": 54
+        });
+        let mut c1 = clip_json(3000, 4000);
+        c1["fx"] = json!({ "blur": true, "blurSamples": 12, "blurShort": true });
+        let mut c2 = clip_json(5000, 6000);
+        c2["fx"] = json!({ "potato": false });
+        let j: Job = serde_json::from_value(base_job(vec![c0, c1, c2])).unwrap();
+
+        assert!(clip_potato(&j, &j.clips[0]));
+        assert!(!clip_potato(&j, &j.clips[1]));
+        assert!(!clip_potato(&j, &j.clips[2]));
+        assert!(clip_blur(&j, &j.clips[0]));
+        assert_eq!(clip_blur_samples(&j, &j.clips[0]), 3);
+        assert!(!clip_blur_short(&j, &j.clips[0]));
+        assert_eq!(clip_blur_samples(&j, &j.clips[1]), 12);
+        assert!(clip_blur_short(&j, &j.clips[1]));
+        assert_eq!(clip_viewmodel_fov(&j, &j.clips[0]), 54.0);
+        assert_eq!(clip_viewmodel_fov(&j, &j.clips[1]), 68.0);
+        // the largest blurSamples of any clip drives the recording multiplier for the whole job
+        assert_eq!(rec_mult(&j), 12);
+
+        let g0 = post_filter(&j, &j.clips[0], true, false, None, false);
+        assert!(g0.contains(POTATO_GRADE), "{g0}");
+        assert!(g0.contains("[0:v]tmix=frames=3[vb];"), "{g0}");
+        let g1 = post_filter(&j, &j.clips[1], true, false, None, false);
+        assert!(!g1.contains(POTATO_GRADE), "{g1}");
+        // 12 subframes with the 180-degree shutter blend half the window
+        assert!(g1.starts_with("[0:v]tmix=frames=6:"), "{g1}");
+        let g2 = post_filter(&j, &j.clips[2], true, false, None, false);
+        assert!(!g2.contains(POTATO_GRADE), "{g2}");
+        assert!(!g2.contains("tmix"), "{g2}");
+
+        let (head, _, files) = build_cfg(&j, 720, Path::new("w"), Path::new("cfg"));
+        // baseline head keeps the job viewmodel fov; no potato cvars leak into the startup cfg
+        assert!(head.contains("viewmodel_fov 68\n"), "{head}");
+        assert!(!head.contains("mat_fullbright"), "{head}");
+        let s0 = file(&files, "cf_0_s");
+        assert!(s0.contains(POTATO_CMDS), "{s0}");
+        assert!(s0.contains("viewmodel_fov 54\n"), "{s0}");
+        let e0 = file(&files, "cf_0_e");
+        assert!(e0.contains(POTATO_RESET_CMDS), "{e0}");
+        let s1 = file(&files, "cf_1_s");
+        assert!(s1.contains(POTATO_RESET_CMDS), "{s1}");
+        assert!(!s1.contains(POTATO_CMDS), "{s1}");
+        assert!(s1.contains("viewmodel_fov 68\n"), "{s1}");
+        let e1 = file(&files, "cf_1_e");
+        assert!(!e1.contains("mat_fullbright 0"), "{e1}");
+        let s2 = file(&files, "cf_2_s");
+        assert!(s2.contains(POTATO_RESET_CMDS), "{s2}");
+        assert!(s2.contains("viewmodel_fov 68\n"), "{s2}");
+    }
+
+    #[test]
+    fn job_wide_potato_keeps_old_cfg_without_reset_lines() {
+        let c0 = clip_json(1000, 2000);
+        let c1 = clip_json(3000, 4000);
+        let mut raw = base_job(vec![c0, c1]);
+        raw["potato"] = json!(true);
+        let j: Job = serde_json::from_value(raw).unwrap();
+        assert!(job_uses_potato(&j));
+        assert!(!job_has_non_potato_clip(&j));
+        let (_, _, files) = build_cfg(&j, 60, Path::new("w"), Path::new("cfg"));
+        for name in ["cf_0_s", "cf_1_s"] {
+            assert!(file(&files, name).contains(POTATO_CMDS), "{name}");
+        }
+        for name in ["cf_0_e", "cf_1_e"] {
+            assert!(!file(&files, name).contains("mat_fullbright 0"), "{name}");
+        }
+        for c in &j.clips {
+            assert!(post_filter(&j, c, true, false, None, false).contains(POTATO_GRADE));
+        }
+    }
+
+    #[test]
+    fn per_clip_blur_off_overrides_job_blur_and_rebuild_windows() {
+        let mut c0 = clip_json(1000, 2000);
+        c0["fx"] = json!({ "blur": false });
+        let mut c1 = clip_json(3000, 4000);
+        c1["fx"] = json!({ "blur": true, "blurSamples": 3, "blurShort": false });
+        let mut raw = base_job(vec![c0, c1]);
+        raw["blur"] = json!(true);
+        raw["blurSamples"] = json!(12);
+        let j: Job = serde_json::from_value(raw).unwrap();
+        // only clip 1 wants blur, with 3 samples -> multiplier is 3, not the job default 12
+        assert_eq!(rec_mult(&j), 3);
+        assert!(!post_filter(&j, &j.clips[0], true, false, None, false).contains("tmix"));
+        assert!(post_filter(&j, &j.clips[1], true, false, None, false).contains("tmix=frames=3"));
+
+        // every clip explicitly disables blur -> no subframe multiplier at all
+        let mut c2 = clip_json(5000, 6000);
+        c2["fx"] = json!({ "blur": false });
+        let mut raw2 = base_job(vec![c2]);
+        raw2["blur"] = json!(true);
+        raw2["blurSamples"] = json!(12);
+        let j2: Job = serde_json::from_value(raw2).unwrap();
+        assert_eq!(rec_mult(&j2), 1);
+        assert!(!post_filter(&j2, &j2.clips[0], true, false, None, false).contains("tmix"));
+
+        // legacy job-wide blur (no per-clip overrides) still uses the whole raw window when rebuilding
+        let c3 = clip_json(1000, 2000);
+        let mut raw3 = base_job(vec![c3]);
+        raw3["blur"] = json!(true);
+        raw3["blurSamples"] = json!(3);
+        let mut j3: Job = serde_json::from_value(raw3).unwrap();
+        j3.src_fps = 600;
+        assert_eq!(rec_mult(&j3), 3);
+        assert!(
+            post_filter(&j3, &j3.clips[0], true, false, None, false).contains("tmix=frames=10:")
+        );
+        // an explicit per-clip profile caps the rebuild window to that clip's samples
+        j3.clips[0].fx.blur_samples = Some(3);
+        let g = post_filter(&j3, &j3.clips[0], true, false, None, false);
+        assert!(g.contains("tmix=frames=3"), "{g}");
+
+        // cinematic at 120 fps is capped by MAX_REC_FPS (960 / 120 = 8 subframes, short shutter -> 4)
+        let mut c4 = clip_json(1000, 2000);
+        c4["fx"] = json!({ "blur": true, "blurSamples": 12, "blurShort": true });
+        let mut raw4 = base_job(vec![c4]);
+        raw4["fps"] = json!(120);
+        let j4: Job = serde_json::from_value(raw4).unwrap();
+        assert_eq!(rec_mult(&j4), 8);
+        let g4 = post_filter(&j4, &j4.clips[0], true, false, None, false);
+        assert!(g4.starts_with("[0:v]tmix=frames=4:"), "{g4}");
+    }
+
+    #[test]
+    fn per_insert_speed_drives_rec_mult_timeline_and_audio() {
+        // default 0.4x parity
+        let mut c = clip_json(1000, 2000);
+        c["inserts"] = json!([{
+            "kill": 1500, "from": 1500, "to": 1564, "xml": "<campath/>"
+        }]);
+        let j: Job = serde_json::from_value(base_job(vec![c])).unwrap();
+        let ins = &j.clips[0].inserts[0];
+        assert_eq!(ins.speed, INSERT_SPEED);
+        assert_eq!(rec_mult(&j), 3);
+        let segs = clip_segs(&j, &j.clips[0]);
+        assert_eq!(
+            segs.iter()
+                .filter(|s| (s.2 - INSERT_SPEED).abs() < 1e-9)
+                .count(),
+            1
+        );
+        let g = post_filter(&j, &j.clips[0], true, false, None, false);
+        assert!(g.contains("setpts=(PTS-STARTPTS)/0.4"), "{g}");
+        assert!(g.contains("asetrate=19200"), "{g}");
+
+        // faster insert speed: 0.8x needs 2 recorded frames per output frame and shortens the insert
+        let mut c = clip_json(1000, 2000);
+        c["inserts"] = json!([{
+            "kill": 1500, "from": 1500, "to": 1564, "xml": "<campath/>", "speed": 0.8
+        }]);
+        let j8: Job = serde_json::from_value(base_job(vec![c])).unwrap();
+        assert_eq!(rec_mult(&j8), 2);
+        let segs8 = clip_segs(&j8, &j8.clips[0]);
+        let ins8 = segs8.iter().find(|s| (s.2 - 0.8).abs() < 1e-9).unwrap();
+        assert!((ins8.1.unwrap() - ins8.0 - 1.0).abs() < 1e-9, "{segs8:?}");
+        let dur8 = out_duration(&j8, &j8.clips[0]);
+        assert!(
+            (dur8
+                - segs8
+                    .iter()
+                    .map(|&(a, b, s)| (b.unwrap() - a) / s)
+                    .sum::<f64>())
+            .abs()
+                < 1e-9
+        );
+        let g8 = post_filter(&j8, &j8.clips[0], true, false, None, false);
+        assert!(g8.contains("setpts=(PTS-STARTPTS)/0.8"), "{g8}");
+        assert!(g8.contains("asetrate=38400"), "{g8}");
+
+        // slowest policy bound 0.25x needs 4 recorded frames per output frame
+        let mut c = clip_json(1000, 2000);
+        c["inserts"] = json!([{
+            "kill": 1500, "from": 1500, "to": 1564, "xml": "<campath/>", "speed": 0.25
+        }]);
+        let j25: Job = serde_json::from_value(base_job(vec![c])).unwrap();
+        assert_eq!(rec_mult(&j25), 4);
+        let g25 = post_filter(&j25, &j25.clips[0], true, false, None, false);
+        assert!(g25.contains("asetrate=12000"), "{g25}");
+
+        // realtime 1.0x insert needs no extra recorded frames and no slow-mo stretch
+        let mut c = clip_json(1000, 2000);
+        c["inserts"] = json!([{
+            "kill": 1500, "from": 1500, "to": 1564, "xml": "<campath/>", "speed": 1.0
+        }]);
+        let j1: Job = serde_json::from_value(base_job(vec![c])).unwrap();
+        assert_eq!(rec_mult(&j1), 1);
+        let g1 = post_filter(&j1, &j1.clips[0], true, false, None, false);
+        assert!(g1.contains("asetrate=48000"), "{g1}");
+        assert!(!g1.contains("rubberband") && !g1.contains("atempo"), "{g1}");
+
+        // invalid/non-finite/out-of-range core speeds clamp deterministically
+        let mut probe = Insert {
+            kill: 1,
+            from: 1,
+            to: 2,
+            xml: String::new(),
+            speed: f64::NAN,
+        };
+        assert_eq!(insert_speed(&probe), INSERT_SPEED);
+        probe.speed = f64::INFINITY;
+        assert_eq!(insert_speed(&probe), INSERT_SPEED);
+        probe.speed = 0.01;
+        assert_eq!(insert_speed(&probe), 0.25);
+        probe.speed = 9.0;
+        assert_eq!(insert_speed(&probe), 1.0);
+        assert_eq!(insert_frames_mult(0.4), 3);
+        assert_eq!(insert_frames_mult(0.25), 4);
+        assert_eq!(insert_frames_mult(0.5), 2);
+        assert_eq!(insert_frames_mult(1.0), 1);
+    }
+
+    #[test]
+    fn multiple_inserts_are_ordered_and_spliced_with_own_speeds() {
+        let mut c = clip_json(1000, 2000);
+        // deliberately reverse kill order: core must record/splice in deterministic kill order
+        c["inserts"] = json!([
+            { "kill": 1600, "from": 1600, "to": 1664, "xml": "<second/>", "speed": 0.25 },
+            { "kill": 1200, "from": 1200, "to": 1264, "xml": "<first/>", "speed": 0.5 }
+        ]);
+        let j: Job = serde_json::from_value(base_job(vec![c])).unwrap();
+        assert_eq!(rec_mult(&j), 4); // max(ceil(1/0.5)=2, ceil(1/0.25)=4)
+        let clip = &j.clips[0];
+        let segs = clip_segs(&j, clip);
+        assert_eq!(segs.iter().filter(|s| (s.2 - 0.5).abs() < 1e-9).count(), 1);
+        assert_eq!(segs.iter().filter(|s| (s.2 - 0.25).abs() < 1e-9).count(), 1);
+        assert_eq!(insert_windows(&segs, clip).len(), 2);
+        let dur = out_duration(&j, clip);
+        assert!(
+            (dur - segs
+                .iter()
+                .map(|&(a, b, s)| (b.unwrap() - a) / s)
+                .sum::<f64>())
+            .abs()
+                < 1e-9
+        );
+
+        let g = post_filter(&j, clip, true, false, None, false);
+        assert_eq!(g.matches("asetrate=").count(), 2, "{g}");
+        assert!(
+            g.contains("asetrate=24000") && g.contains("asetrate=12000"),
+            "{g}"
+        );
+        assert_eq!(g.matches("anoisesrc=").count(), 4, "{g}"); // 2 windows * (in+out)
+
+        let (_, _, files) = build_cfg(&j, 240, Path::new("w"), Path::new("cfg"));
+        assert_eq!(file(&files, "cf_0_ins0.xml"), "<first/>");
+        assert_eq!(file(&files, "cf_0_ins1.xml"), "<second/>");
+        let ins0 = file(&files, "cf_0_ins0");
+        assert!(
+            ins0.contains("mirv_cmd addAtTick 1264 \"exec cf_0_ins0_x\"\ndemo_gototick 1136\n"),
+            "{ins0}"
+        );
+        let ins0x = file(&files, "cf_0_ins0_x");
+        assert!(ins0x.contains("cl_drawhud 1\nmirv_fov 90\n"), "{ins0x}");
+        assert!(ins0x.ends_with("exec cf_0_ins1\n"), "{ins0x}");
+        let ins1 = file(&files, "cf_0_ins1");
+        assert!(
+            ins1.contains("mirv_cmd addAtTick 1664 \"exec cf_0_ins1_x\"\ndemo_gototick 1536\n"),
+            "{ins1}"
+        );
+        assert!(file(&files, "cf_0_ins1_x").ends_with("exec cf_0_e\n"));
+    }
+
+    #[test]
+    fn clean_hud_none_hides_and_restores_hud_cfg() {
+        let mut c0 = clip_json(1000, 2000);
+        c0["fx"] = json!({ "hud": "none" });
+        c0["inserts"] = json!([{
+            "kill": 1500, "from": 1500, "to": 1564, "xml": "<campath/>"
+        }]);
+        let mut c1 = clip_json(3000, 4000);
+        c1["fx"] = json!({ "hud": "full" });
+        let j: Job = serde_json::from_value(base_job(vec![c0, c1])).unwrap();
+        assert!(clip_clean(&j, &j.clips[0]));
+        assert!(!clip_clean(&j, &j.clips[1]));
+        let (_, _, files) = build_cfg(&j, 60, Path::new("w"), Path::new("cfg"));
+        let s0 = file(&files, "cf_0_s");
+        assert!(
+            s0.contains("cl_drawhud 0\ncl_draw_only_deathnotices 0\n"),
+            "{s0}"
+        );
+        let s1 = file(&files, "cf_1_s");
+        assert!(
+            s1.contains("cl_drawhud 1\ncl_draw_only_deathnotices 0\n"),
+            "{s1}"
+        );
+        // clean clip's insert restore keeps the HUD hidden; non-clean clips restore it
+        assert!(
+            file(&files, "cf_0_ins0_x").contains("cl_drawhud 0\n"),
+            "{}",
+            file(&files, "cf_0_ins0_x")
+        );
+        let mut c2 = clip_json(5000, 6000);
+        c2["clean"] = json!(true);
+        c2["inserts"] = json!([{
+            "kill": 5500, "from": 5500, "to": 5564, "xml": "<campath/>"
+        }]);
+        let j_clean: Job = serde_json::from_value(base_job(vec![c2])).unwrap();
+        assert!(clip_clean(&j_clean, &j_clean.clips[0]));
+        let (_, _, clean_files) = build_cfg(&j_clean, 60, Path::new("w"), Path::new("cfg"));
+        assert!(
+            file(&clean_files, "cf_0_s").contains("cl_drawhud 0\n"),
+            "{}",
+            file(&clean_files, "cf_0_s")
+        );
+        assert!(file(&clean_files, "cf_0_ins0_x").contains("cl_drawhud 0\n"));
+        // clean post filter has no HUD overlay and stays otherwise identical to a plain clip
+        let plain = clip_json(1000, 2000);
+        let j_plain: Job = serde_json::from_value(base_job(vec![plain])).unwrap();
+        let plain_g = post_filter(&j_plain, &j_plain.clips[0], true, false, None, false);
+        let mut clean_only = clip_json(1000, 2000);
+        clean_only["fx"] = json!({ "hud": "none" });
+        let j_clean_only: Job = serde_json::from_value(base_job(vec![clean_only])).unwrap();
+        assert_eq!(
+            post_filter(
+                &j_clean_only,
+                &j_clean_only.clips[0],
+                true,
+                false,
+                None,
+                false
+            ),
+            plain_g
+        );
+        // job-wide hud:"none" also resolves as clean without a per-clip fx override
+        let mut raw = base_job(vec![clip_json(1000, 2000)]);
+        raw["hud"] = json!("none");
+        let j_job: Job = serde_json::from_value(raw).unwrap();
+        assert!(clip_clean(&j_job, &j_job.clips[0]));
+        let (_, _, job_files) = build_cfg(&j_job, 60, Path::new("w"), Path::new("cfg"));
+        assert!(file(&job_files, "cf_0_s").contains("cl_drawhud 0\n"));
+        // default/absent clean/hud keeps byte parity (cl_drawhud 1)
+        let (_, _, plain_files) = build_cfg(&j_plain, 60, Path::new("w"), Path::new("cfg"));
+        assert!(file(&plain_files, "cf_0_s").contains("cl_drawhud 1\n"));
+    }
+
+    #[test]
+    fn absent_new_clip_fx_keep_cfg_and_filter_byte_parity() {
+        let c0 = clip_json(1000, 2000);
+        let c1 = clip_json(3000, 4000);
+        let j: Job = serde_json::from_value(base_job(vec![c0, c1])).unwrap();
+        let (head, _, files) = build_cfg(&j, 60, Path::new("w"), Path::new("cfg"));
+        assert!(head.contains("viewmodel_fov 68\n"), "{head}");
+        assert!(!head.contains("mat_fullbright"), "{head}");
+        for name in [
+            "cf_0_s", "cf_1_s", "cf_0_e", "cf_1_e", "cf_0_pre", "cf_1_pre",
+        ] {
+            let body = file(&files, name);
+            assert!(!body.contains("viewmodel_fov"), "{name}: {body}");
+            assert!(!body.contains("mat_fullbright"), "{name}: {body}");
+            assert!(
+                !body.contains("mat_disable_normal_mapping"),
+                "{name}: {body}"
+            );
+            assert!(
+                !body.contains("r_texture_stream_mip_bias"),
+                "{name}: {body}"
+            );
+            assert!(!body.contains("sc_force_lod_level"), "{name}: {body}");
+        }
+        for c in &j.clips {
+            let g = post_filter(&j, c, true, false, None, false);
+            assert_eq!(g, format!("[0:v]fps=60[v];[1:a]{AUDIO_FMT}[a]"), "{g}");
+        }
+    }
+}
