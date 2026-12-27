@@ -1,6 +1,6 @@
 # Exact Python lock for .venv (Python 3.12 x86_64 Linux) used for HF CLI and
 # deterministic fixture regeneration. Validated 2026-12-25:
-# huggingface_hub==2.8.0 (hf CLI 2.8.0), pillow==12.1.1.
+# huggingface_hub==2.8.0 (hf CLI 2.8.0), pillow==13.0.0.
 # Install:
 #   uv venv --python 3.12 .venv
 #   uv pip install --python .venv/bin/python -r scripts/ocr/requirements.lock
@@ -16,7 +16,7 @@ httpx2==2.18.2
 huggingface_hub==2.8.0
 idna==3.22
 packaging==26.4
-pillow==12.1.1
+pillow==13.0.0
 PyYAML==6.0.5
 tqdm==4.70.2
 truststore==0.10.5

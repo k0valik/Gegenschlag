@@ -19,14 +19,25 @@ Current root workflows:
 - Security/supply-chain automation:
   - `renovate.json` (Renovate GitHub App required on the repo): weekly grouped dependency updates
     (npm, cargo, GitHub Actions), 7-day `minimumReleaseAge`, major updates gated via the dependency
-    dashboard, separate immediate vulnerability-alert PRs, lockfile maintenance and digest pinning
-    for actions.
+    dashboard, lockfile maintenance and digest pinning for actions. Immediate security updates are
+    left to GitHub's built-in Dependabot security updates, so Renovate vulnerability alerts are
+    disabled to avoid duplicate PRs.
+  - `.github/workflows/upstream-watch.yml` + `scripts/check-upstream-dependencies.js`: scheduled
+    weekly (and manual) read-only check of pinned external runtime upstreams (HLAE, FFmpeg-Builds,
+    awpy-data, OBS, MNN, demoparser npm release, OCR runtime commits, Node LTS). Creates/updates a
+    single `upstream-watch` issue when a newer release is available; does not edit pins or download
+    binaries automatically because URLs/sizes/SHA-256/layout must be re-vetted together.
+  - `.github/workflows/osv-scanner.yml`: OSV-Scanner on push/PR/weekly schedule.
   - `.github/workflows/dependency-review.yml`: blocks high-severity dependency changes in PRs.
   - `.github/workflows/codeql.yml`: JavaScript/TypeScript CodeQL analysis on main/PR/weekly schedule.
   - `ci-js.yml` also runs `pnpm audit --audit-level high`; pnpm 7-day release-age policy and build-script
     allowlist remain in `pnpm-workspace.yaml`.
-- Note: Rust dependency vulnerability scanning beyond GitHub/Dependabot/Renovate advisory coverage is
-  a candidate follow-up (e.g. cargo-audit/OSV scanner), not yet wired.
+  - `crates/engine/scripts/ocr` validation-only Python/Cargo probe pins were bumped/cleaned
+    (Pillow 13.0.0, removed stale nested `ocr-probe` Cargo.lock whose missing prior-art path broke
+    Dependabot/alerts); these are maintainer validation tooling, not app runtime deps.
+- Note: Renovate cannot atomically refresh the runtime media-manifest URL/hash/layout data for
+  arbitrary upstream binary releases; the scheduled upstream watcher handles that notification
+  path until/unless a manifest-bump bot is added.
 ### Proposed jobs (broader release pipeline) 
 
 - **JS / Electron check** (Ubuntu + Windows): `pnpm install --frozen-lockfile`, syntax/lint/format

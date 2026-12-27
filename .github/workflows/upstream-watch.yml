@@ -1,0 +1,54 @@
+name: Upstream runtime watch
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 5 * * 1'
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: upstream-watch
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: '26.15.1'
+
+jobs:
+  check:
+    name: Check pinned runtime upstreams
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Check upstream runtime releases
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/check-upstream-dependencies.js --markdown upstream-report.md --json upstream-report.json
+      - name: Create or update upstream update issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          has_updates="$(node -p "require('./upstream-report.json').updates.length > 0")"
+          if [ "$has_updates" != "true" ]; then
+            echo "All pinned runtime components are up to date."
+            exit 0
+          fi
+          gh label create upstream-watch --repo "$GITHUB_REPOSITORY" --color "0e8a16" --description "Pinned runtime upstream updates" --force >/dev/null 2>&1 || true
+          {
+            cat upstream-report.md
+            printf '\n---\nPins live in `resources/runtime-dependencies/manifest.json`. Update URLs, sizes, SHA-256 hashes, layouts, docs and notices, then run CI before cutting a release.\n'
+          } > upstream-issue.md
+          title="Upstream runtime dependency updates available"
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --label upstream-watch --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$existing" ]; then
+            gh issue edit "$existing" --repo "$GITHUB_REPOSITORY" --title "$title" --body-file upstream-issue.md
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file upstream-issue.md --label upstream-watch
+          fi

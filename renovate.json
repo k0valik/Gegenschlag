@@ -8,9 +8,7 @@
   "prConcurrentLimit": 5,
   "labels": ["dependencies"],
   "vulnerabilityAlerts": {
-    "enabled": true,
-    "schedule": ["at any time"],
-    "labels": ["security"]
+    "enabled": false
   },
   "lockFileMaintenance": {
     "enabled": true,
