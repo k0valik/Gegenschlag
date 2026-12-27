@@ -95,5 +95,9 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-      - name: Audit npm dependencies
-        run: pnpm audit --audit-level high
+      - name: Audit npm dependencies (report only)
+        shell: bash
+        run: |
+          if ! pnpm audit --audit-level high; then
+            echo "::warning::pnpm audit reported vulnerabilities or failed; continuing as a report-only check."
+          fi

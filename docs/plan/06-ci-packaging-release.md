@@ -22,6 +22,9 @@ Current root workflows:
     dashboard, lockfile maintenance and digest pinning for actions. Immediate security updates are
     left to GitHub's built-in Dependabot security updates, so Renovate vulnerability alerts are
     disabled to avoid duplicate PRs.
+  - Security scanners are report-only / non-blocking: OSV-Scanner uses `fail-on-vuln: false`,
+    dependency-review uses `warn-only: true`, and `pnpm audit` runs as a warning-only job. They surface
+    findings without failing normal CI.
   - `.github/workflows/upstream-watch.yml` + `scripts/check-upstream-dependencies.js`: scheduled
     weekly (and manual) read-only check of pinned external runtime upstreams (HLAE, FFmpeg-Builds,
     awpy-data, OBS, MNN, demoparser npm release, OCR runtime commits, Node LTS). Creates/updates a
