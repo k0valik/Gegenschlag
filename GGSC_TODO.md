@@ -29,6 +29,11 @@ Track tasks, follow-ups and TODO items here instead of editing `AGENTS.md`.
       Aim mechanics, the scoreboard Behaviour lens, and local-pool baseline into a per-player
       behavior dossier. Keep the non-punitive “evidence/moments, not proof” framing; tune and
       validate heuristics against the local corpus before making thresholds prominent.
+- [ ] Calibrate the provisional prior-art aim/integrity thresholds (pre-visibility aim, snap
+      convergence, first-tick landing, sub-100 ms damage, isolated snaps, pre-aimed cover contacts,
+      irregular kill context) against a real local corpus and review false positives; consider
+      extending Profile Overview tiles and per-weapon baseline evidence once calibrated. Keep the
+      evidence/context/not-proof framing.
 - [ ] Optional external player metadata enrichment once a SteamID64 is known (Leetify, CSstats,
       Steam profile): verify acceptable public endpoints/ToS/rate limits first; add Electron-main
       provider adapters with explicit user action/opt-in, caching/TTL, provenance and timestamps,
