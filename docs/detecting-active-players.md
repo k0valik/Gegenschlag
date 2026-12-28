@@ -2,6 +2,10 @@
 
 Status: research note, 2026-12-28.
 
+Project decision (2026-12-28): Gegenschlag retains native Steam ID retrieval (`steamgc` + native
+Steam worker for Coplay/GC roster) as the identity path. OCR/name-level matching is not used to
+identify players; names cannot reliably join to SteamID64 for profile lookups.
+
 Scope: a normal player participating in Valve Competitive or Premier, trying to identify the
 other nine accounts by SteamID64 during the match. Windows and Linux both matter for
 Gegenschlag. This note distinguishes documented APIs, source-code observations, heuristics, and

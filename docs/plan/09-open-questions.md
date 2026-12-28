@@ -3,18 +3,16 @@
 These are tracked so bootstrap work can proceed without blocking on them. Update/remove as decisions
 are made.
 
-## 1. `steamGc` / `koffi` — Windows path required; Linux tracked
+## 1. `steamGc` / `koffi` — retained
 
-**Decision (previous):** Keep `steamGc` on the Windows path. It is the inherited `matches.js` GC
-mode + `gcWorker.js` feature that loads CS2's `steam_api64.dll` via `koffi`, asks Valve's CS2 Game
-Coordinator for recent official matches, and downloads their `.dem`/`.info` files. Keep `koffi`.
-Linux feasibility for the same flow is tracked in [`../../GGSC_TODO.md`](../../GGSC_TODO.md).
+**Decision:** Keep `steamGc` on the Windows path. It lives in `src/lib/matches.js` (GC mode) and
+`src/lib/gcWorker.js`, using `koffi` to load CS2's `steam_api64.dll`, speak to the CS2 Game
+Coordinator for `RecentUserGames`, and download `.dem`/`.info` files, and it provides the
+post-match roster/reconciliation path (validate `reservation.account_ids`).
 
-**Re-evaluation (2026-12-28):** The owner is considering dropping the Steam DLL reuse / recent-GC
-match download feature because reusing CS2's `steam_api64.dll` via FFI may not be worth the
-security/maintenance risk. Decision is pending after UI/migration verification; if dropped, remove
-`matches.js` GC mode + `gcWorker.js`, the `koffi` dependency, `capabilities.steamGc`, related UI
-strings/tests, and do not invest in Linux GC feasibility work.
+Live roster identity also comes from SteamID64 retrieval through a native Steam worker (Coplay via
+the running Steam client library, or GC live request if it works), not OCR/name matching. See
+[`../../GGSC_TODO.md`](../../GGSC_TODO.md).
 
 ## 2. `steamStorage` / inventory/investments scope
 
