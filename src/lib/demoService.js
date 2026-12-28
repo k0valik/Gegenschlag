@@ -545,7 +545,7 @@ function createDemoService(ctx) {
   // kept in derived.json, but only once the extra facts they come from exist. The aim summary version
   // includes AIM_VERSION so a changed aim definition never reuses a stale derived aggregate.
   const POS_VERSION = 1,
-    AIM_SUM_VERSION = 3,
+    AIM_SUM_VERSION = 4,
     aimDerivedVersion = `${AIM_SUM_VERSION}.${AIM_VERSION}`;
   function positionsOf(id, steamid) {
     const key = `pos|${id}|${steamid}`;

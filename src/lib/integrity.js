@@ -525,6 +525,27 @@ const IRREGULAR = Object.freeze({
   longPoints: 1
 });
 
+// Read-time gates for the new raw snap/contact evidence. Thresholds are provisional until
+// calibrated locally; the underlying counts stay untouched in the cached facts.
+const HIDDEN_PREAIM = Object.freeze({ minContacts: 20, unusual: 2, very: 3 });
+const ISOLATED_SNAP = Object.freeze({ minBigTurns: 10, minBeforeErrDeg: 3, maxAfterErrDeg: 1.5, unusual: 2, very: 4 });
+
+function cleanIsolatedSnaps(p) {
+  return (p?.snaps?.list || []).filter(
+    s =>
+      s &&
+      s.target &&
+      s.shot &&
+      s.isolated === true &&
+      typeof s.beforeErr === 'number' &&
+      Number.isFinite(s.beforeErr) &&
+      s.beforeErr >= ISOLATED_SNAP.minBeforeErrDeg &&
+      typeof s.err === 'number' &&
+      Number.isFinite(s.err) &&
+      s.err <= ISOLATED_SNAP.maxAfterErrDeg
+  ).length;
+}
+
 // ---------- Scoring (at read time, from the stored facts) ----------
 // Thresholds from 532 player-matches in 61 Premier, matchmaking and Rush demos: "unusual" is past
 // what about 1 in 100 players reached, "very" past (nearly) all of them. Rates that depend a lot on
@@ -606,12 +627,22 @@ const SIGNALS = [
   {
     key: 'hiddenPreaim',
     label: 'Pre-aimed from cover',
-    tip: 'Times the crosshair tracked an unknown, silent enemy behind a wall and was already on them the moment they came into view. Holding a common angle can look like this; seeing through walls makes it repeat.',
-    value: p => p.contact.fromHidden || 0,
+    tip: 'Times the crosshair tracked an unknown, silent enemy behind a wall and was already on them the moment they came into view. Needs at least 20 such appearances in the match; one or two can be a common angle, while seeing through walls makes it repeat.',
+    value: p => ((p.contact?.n || 0) >= HIDDEN_PREAIM.minContacts ? p.contact.fromHidden || 0 : null),
+    show: (v, p) => `${v} of ${p.contact?.n || 0} cover appearances`,
+    normal: '0 – 1',
+    unusual: HIDDEN_PREAIM.unusual,
+    very: HIDDEN_PREAIM.very
+  },
+  {
+    key: 'isolatedSnaps',
+    label: 'Isolated snaps',
+    tip: 'No-mouse view snaps (8°+ in two ticks) that started 3°+ off an enemy, landed within 1.5° of them, and happened on a quiet tick where the ticks just before and after moved less than a quarter as far, then fired. Needs at least 10 large no-mouse turns; turn keys or input quirks can still look like this, so it is context, not proof.',
+    value: p => (p?.snaps?.big >= ISOLATED_SNAP.minBigTurns ? cleanIsolatedSnaps(p) : null),
     show: v => String(v),
-    normal: '0',
-    unusual: 1,
-    very: 2
+    normal: '0 – 1',
+    unusual: ISOLATED_SNAP.unusual,
+    very: ISOLATED_SNAP.very
   },
   {
     key: 'convergence',
@@ -778,6 +809,10 @@ function scoreIntegrity(facts, core, mySteamId, aim = null) {
     const moments = [];
     for (const s of p.snaps.list) {
       if (!s.target) continue;
+      const before = typeof s.beforeErr === 'number' && Number.isFinite(s.beforeErr) ? s.beforeErr : null;
+      const after = typeof s.err === 'number' && Number.isFinite(s.err) ? s.err : null;
+      const errText =
+        before != null && after != null ? ` (${before}° → ${after}° aim error)` : after != null ? ` (${after}° off target)` : '';
       moments.push({
         kind: 'snap',
         tick: s.tick,
@@ -786,7 +821,11 @@ function scoreIntegrity(facts, core, mySteamId, aim = null) {
         targetName: name(s.target),
         strong: s.shot,
         minor: !s.shot,
-        text: `Snapped ${s.deg}° onto ${name(s.target)} with about ${s.mouse}° of mouse movement${s.shot ? ', then fired' : ''}${s.scoped ? ' · scoped' : ''}`
+        beforeErr: before,
+        isolated: s.isolated === true,
+        text: `Snapped ${s.deg}° onto ${name(s.target)}${errText} with about ${s.mouse}° of mouse movement${
+          s.isolated === true ? ' on a quiet tick' : ''
+        }${s.shot ? ', then fired' : ''}${s.scoped ? ' · scoped' : ''}`
       });
     }
     for (const t of p.hidden.tracks.filter(x => isTracking(x, tr)))
@@ -884,6 +923,9 @@ module.exports = {
   tickHelper,
   INTEGRITY_VERSION,
   IRREGULAR,
+  HIDDEN_PREAIM,
+  ISOLATED_SNAP,
+  cleanIsolatedSnaps,
   irregularKillEvidence,
   isTracking,
   SIGNALS

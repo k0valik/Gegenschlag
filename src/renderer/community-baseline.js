@@ -16,7 +16,11 @@ const CommunityBaselineUI = (() => {
     steadyFraction: 'communityBaseline.metric_steady',
     reversals: 'communityBaseline.metric_reversals',
     shotHeadErrDeg: 'communityBaseline.metric_shot_error',
-    turnToMouseRatio: 'communityBaseline.metric_turn_mouse'
+    turnToMouseRatio: 'communityBaseline.metric_turn_mouse',
+    preAim: 'communityBaseline.metric_pre_aim',
+    convergenceShare: 'communityBaseline.metric_convergence',
+    landingInstantShare: 'communityBaseline.metric_landing',
+    ttdSub100: 'communityBaseline.metric_ttd_sub100'
   });
   const METRIC_UNITS = Object.freeze({
     reaction: 'ms',
@@ -30,7 +34,11 @@ const CommunityBaselineUI = (() => {
     steadyFraction: '%',
     reversals: '',
     shotHeadErrDeg: '°',
-    turnToMouseRatio: '×'
+    turnToMouseRatio: '×',
+    preAim: '°',
+    convergenceShare: '%',
+    landingInstantShare: '%',
+    ttdSub100: '%'
   });
   const METRIC_DIGITS = Object.freeze({
     reaction: 0,
@@ -44,9 +52,13 @@ const CommunityBaselineUI = (() => {
     steadyFraction: 0,
     reversals: 1,
     shotHeadErrDeg: 1,
-    turnToMouseRatio: 1
+    turnToMouseRatio: 1,
+    preAim: 1,
+    convergenceShare: 0,
+    landingInstantShare: 0,
+    ttdSub100: 0
   });
-  const METRIC_SHARE = new Set(['fastReactionShare', 'steadyFraction']);
+  const METRIC_SHARE = new Set(['fastReactionShare', 'steadyFraction', 'convergenceShare', 'landingInstantShare', 'ttdSub100']);
   const DIRECTION_KEYS = Object.freeze({
     reaction: 'communityBaseline.dir_faster',
     timeToDamage: 'communityBaseline.dir_faster',
@@ -59,10 +71,15 @@ const CommunityBaselineUI = (() => {
     steadyFraction: 'communityBaseline.dir_higher',
     turnToMouseRatio: 'communityBaseline.dir_higher',
     settleMs: 'communityBaseline.dir_lower',
-    reversals: 'communityBaseline.dir_lower'
+    reversals: 'communityBaseline.dir_lower',
+    preAim: 'communityBaseline.dir_closer',
+    convergenceShare: 'communityBaseline.dir_higher',
+    landingInstantShare: 'communityBaseline.dir_higher',
+    ttdSub100: 'communityBaseline.dir_higher'
   });
   const PRIMARY = ['reaction', 'timeToDamage', 'crosshair', 'fastReactionShare'];
   const SNAP = ['flickDeg', 'peakVelDegS', 'steadyFraction', 'turnToMouseRatio', 'shotHeadErrDeg'];
+  const EVIDENCE = ['preAim', 'convergenceShare', 'landingInstantShare', 'ttdSub100'];
   const LEVEL_KEYS = Object.freeze({
     outlier: 'communityBaseline.level_outlier',
     watch: 'communityBaseline.level_watch',
@@ -82,6 +99,7 @@ const CommunityBaselineUI = (() => {
     sample_size: 'communityBaseline.caveat_sample_size',
     static_mesh: 'communityBaseline.caveat_static_mesh',
     smoke_doors: 'communityBaseline.caveat_smoke_doors',
+    evidence_context: 'communityBaseline.caveat_evidence_context',
     not_proof: 'communityBaseline.caveat_not_proof'
   });
   const CLASS_KEYS = Object.freeze({
@@ -242,7 +260,11 @@ const CommunityBaselineUI = (() => {
             trKey('communityBaseline.card_samples', {
               reaction: comparison.sampleCounts?.reaction ?? 0,
               ttd: comparison.sampleCounts?.timeToDamage ?? 0,
-              crosshair: comparison.sampleCounts?.crosshair ?? 0
+              crosshair: comparison.sampleCounts?.crosshair ?? 0,
+              preAim: comparison.sampleCounts?.preAim ?? 0,
+              convergence: comparison.sampleCounts?.convergence ?? 0,
+              landing: comparison.sampleCounts?.landing ?? 0,
+              ttdSub100: comparison.sampleCounts?.ttdSub100 ?? 0
             })
           )
         ),
@@ -258,6 +280,12 @@ const CommunityBaselineUI = (() => {
         { class: 'cb-snap' },
         h('div', { class: 'cb-subhead' }, trKey('communityBaseline.snap_aim_lock')),
         h('div', { class: 'cb-snap-grid' }, ...SNAP.map(key => metricRow(key, metrics[key], { compact: true })))
+      ),
+      h(
+        'div',
+        { class: 'cb-snap cb-evidence' },
+        h('div', { class: 'cb-subhead' }, trKey('communityBaseline.evidence_geometry')),
+        h('div', { class: 'cb-snap-grid' }, ...EVIDENCE.map(key => metricRow(key, metrics[key], { compact: true })))
       ),
       weaponContexts(comparison),
       comparison.excludedRadar
@@ -307,7 +335,11 @@ const CommunityBaselineUI = (() => {
         playerMatches: summary.playerMatches ?? 0,
         reaction: summary.sampleCounts?.reaction ?? 0,
         ttd: summary.sampleCounts?.timeToDamage ?? 0,
-        crosshair: summary.sampleCounts?.crosshair ?? 0
+        crosshair: summary.sampleCounts?.crosshair ?? 0,
+        preAim: summary.sampleCounts?.preAim ?? 0,
+        convergence: summary.sampleCounts?.convergence ?? 0,
+        landing: summary.sampleCounts?.landing ?? 0,
+        ttdSub100: summary.sampleCounts?.ttdSub100 ?? 0
       })
     );
   }
@@ -504,6 +536,18 @@ const CommunityBaselineUI = (() => {
     if (s.key === 'mouse_mismatch') return ['communityBaseline.signal_mouse_mismatch', { value: Number(s.value).toFixed(1) }];
     if (s.key === 'low_head_error') return ['communityBaseline.signal_low_head_error', { value: Number(s.value).toFixed(1) }];
     if (s.key === 'aim_lock') return ['communityBaseline.signal_aim_lock', { pct: Math.round((s.value || 0) * 100) }];
+    if (s.key === 'pre_aim') return ['communityBaseline.signal_pre_aim', { value: Number(s.value).toFixed(1) }];
+    if (s.key === 'convergence')
+      return [
+        s.convergenceClass === 'strong' ? 'communityBaseline.signal_convergence_strong' : 'communityBaseline.signal_convergence_subtle',
+        {
+          value: Math.round(s.value),
+          before: Number(s.beforeErrDeg ?? 0).toFixed(1),
+          after: Number(s.afterErrDeg ?? 0).toFixed(1)
+        }
+      ];
+    if (s.key === 'instant_landing') return ['communityBaseline.signal_instant_landing', { ms: Math.round(s.value) }];
+    if (s.key === 'fast_ttd') return ['communityBaseline.signal_fast_ttd', { ms: Math.round(s.value) }];
     if (s.key === 'hit') return [s.headshot ? 'communityBaseline.signal_headshot_hit' : 'communityBaseline.signal_hit'];
     if (s.key === 'repeated_pattern') return ['communityBaseline.signal_repeated', { n: s.value }];
     return null;

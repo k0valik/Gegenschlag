@@ -9,21 +9,27 @@
 // (archived aim-metrics notes), so those thresholds are not used as evidence. Review flags combine
 // multiple aligned timing/snap/aim-lock signals and keep their raw evidence and sample counts.
 //
-// Visibility/pre-aim/wall-awareness heuristics are intentionally NOT implemented in this slice.
-// The extension seam is `deriveReviewEvents` + `REVIEW_SIGNALS`: future visibility-based signals can
-// add evidence entries without changing candidate/queue/recording/export semantics.
-const { AIM_VERSION, FAST_REACTION, freshTicks, reactionWindowTicks, weaponClass } = require('./aim');
+// Geometry-backed pre-visibility aim, snap convergence, first-tick landing and sub-100 ms damage
+// evidence are included from the AIM_VERSION 4 aim facts. Wall/visibility-contact heuristics from
+// integrity facts are not part of this aim baseline. Review flags remain local-pool context, not
+// proof; every signal can add evidence entries without changing candidate/queue/recording/export
+// semantics.
+const { AIM_VERSION, FAST_REACTION, freshTicks, reactionWindowTicks, weaponClass, convergenceClass } = require('./aim');
 const { weaponName } = require('./weaponNames');
 
-const BASELINE_VERSION = 1;
-const REVIEW_FLAGS_VERSION = 1;
+const BASELINE_VERSION = 2;
+const REVIEW_FLAGS_VERSION = 2;
 
 const MIN_SAMPLES = Object.freeze({
   reaction: 15,
   timeToDamage: 10,
   crosshair: 15,
   fastReactionShare: 15,
-  kinematics: 10
+  kinematics: 10,
+  preAim: 10,
+  convergence: 10,
+  landing: 15,
+  ttdSub100: 10
 });
 const MIN_POOL = Object.freeze({ playerMatch: 20, context: 10, event: 20 });
 const OUTLIER_Z = 2.5;
@@ -81,10 +87,46 @@ const METRIC_DEFS = Object.freeze({
     low: false,
     minSamples: MIN_SAMPLES.kinematics,
     digits: 1
+  },
+  preAim: {
+    key: 'preAim',
+    label: 'Pre-visibility aim',
+    unit: '°',
+    low: true,
+    minSamples: MIN_SAMPLES.preAim,
+    digits: 1
+  },
+  convergenceShare: {
+    key: 'convergenceShare',
+    label: 'Snap convergence share',
+    unit: '%',
+    low: false,
+    minSamples: MIN_SAMPLES.convergence,
+    digits: 1,
+    share: true
+  },
+  landingInstantShare: {
+    key: 'landingInstantShare',
+    label: 'First-tick landing share',
+    unit: '%',
+    low: false,
+    minSamples: MIN_SAMPLES.landing,
+    digits: 1,
+    share: true
+  },
+  ttdSub100: {
+    key: 'ttdSub100',
+    label: 'Sub-100 ms damage share',
+    unit: '%',
+    low: false,
+    minSamples: MIN_SAMPLES.ttdSub100,
+    digits: 1,
+    share: true
   }
 });
 
 const PRIMARY_METRICS = Object.freeze(['reaction', 'timeToDamage', 'crosshair', 'fastReactionShare']);
+const EVIDENCE_METRICS = Object.freeze(['preAim', 'convergenceShare', 'landingInstantShare', 'ttdSub100']);
 const KINEMATIC_METRICS = Object.freeze([
   'flickDeg',
   'peakVelDegS',
@@ -110,7 +152,8 @@ const WEAPON_CLASSES = Object.freeze(['rifle', 'sniper', 'pistol', 'smg', 'shotg
 
 // Review-flag thresholds. These are starting heuristics for the local pool, not universal rules;
 // every flag keeps its raw values, local percentiles and sample counts so they can be reviewed and
-// retuned without re-parsing demos. Visibility/pre-aim/wall-awareness signals are deferred.
+// retuned without re-parsing demos. The evidence thresholds are provisional geometry-backed
+// context (pre-aim, convergence, landing, sub-100 ms damage), never standalone proof.
 const REVIEW_CONFIG = Object.freeze({
   veryFastReactionMs: 150,
   fastReactionMs: 180,
@@ -123,6 +166,12 @@ const REVIEW_CONFIG = Object.freeze({
   lowHeadErrDeg: 0.7,
   aimLockSteady: 0.9,
   aimLockErrDeg: 0.7,
+  preAimDeg: 4,
+  preAimPercentile: 0.1,
+  landingInstantMaxTicks: 1,
+  ttdSub100Ms: 100,
+  ttdSub100Share: 0.2,
+  ttdSub100Percentile: 0.9,
   repeatMin: 2,
   maxPerPlayer: 12
 });
@@ -280,6 +329,8 @@ function evaluateMetric({ key, value, n, dist, minSamples = null, minPool = MIN_
 
 // Raw per-engagement samples for one player in one demo. Geometry-only consumers must check
 // `geometry`; radar-fallback facts are returned with geometry=false and no timing/crosshair samples.
+const hasConvergenceSnapshot = k => !!(k && finite(k.snapStepDeg) && finite(k.snapBeforeErrDeg) && finite(k.snapAfterErrDeg));
+
 function playerAimSamples(aim, core, steamid) {
   const f = aim?.players?.[steamid];
   const name = core?.players?.find(p => p.steamid === steamid)?.name || steamid;
@@ -294,6 +345,13 @@ function playerAimSamples(aim, core, steamid) {
     reaction: [],
     ttd: [],
     crosshair: [],
+    preAim: [],
+    convergenceN: 0,
+    convergenceStrongN: 0,
+    convergenceSubtleN: 0,
+    convergenceEligible: 0,
+    landingInstantN: 0,
+    landingFastN: 0,
     fastN: 0,
     reactionN: 0,
     contexts: {},
@@ -308,6 +366,7 @@ function playerAimSamples(aim, core, steamid) {
   const shots = Array.isArray(f.shots) ? f.shots : [];
   const eng = Array.isArray(f.eng) ? f.eng : [];
   const kin = Array.isArray(f.kin) ? f.kin : [];
+  const pre = Array.isArray(f.pre) ? f.pre : [];
   const context = cls => (out.contexts[cls] ||= { reaction: [], ttd: [], crosshair: [], fastN: 0, reactionN: 0 });
   for (let index = 0; index < eng.length; index++) {
     const [tick, enemy, err, dist, ttdTicks, first, outcome] = eng[index];
@@ -317,6 +376,26 @@ function playerAimSamples(aim, core, steamid) {
     const reactionMs = shot ? Math.round(((shot[0] - tick) * 1000) / tr) : null;
     const ttdMs = ttdTicks >= 0 && ttdTicks <= ttdWin && first === 1 ? Math.round((ttdTicks * 1000) / tr) : null;
     const k = kin[index] && kin[index].valid ? kin[index] : null;
+    const preAimDeg = finite(pre[index]) ? r1(pre[index]) : null;
+    const landed = !!(shot && shot[5] > 0);
+    const deltaTicks = shot ? shot[0] - tick : null;
+    const landingInstant = !!(landed && deltaTicks != null && deltaTicks >= 0 && deltaTicks <= 1);
+    const landingFast = !!(landed && deltaTicks != null && deltaTicks >= 0 && deltaTicks <= 3);
+    const convergenceEligible = !!(landed && k && hasConvergenceSnapshot(k));
+    const convergence = convergenceEligible ? convergenceClass(k) : null;
+    if (preAimDeg != null) out.preAim.push(preAimDeg);
+    if (landingInstant) out.landingInstantN++;
+    if (landingFast) out.landingFastN++;
+    if (convergenceEligible) {
+      out.convergenceEligible++;
+      if (convergence === 'strong') {
+        out.convergenceN++;
+        out.convergenceStrongN++;
+      } else if (convergence === 'subtle') {
+        out.convergenceN++;
+        out.convergenceSubtleN++;
+      }
+    }
     if (finite(err)) {
       out.crosshair.push(r1(err));
       if (cls) context(cls).crosshair.push(r1(err));
@@ -336,23 +415,37 @@ function playerAimSamples(aim, core, steamid) {
       out.ttd.push(ttdMs);
       if (cls) context(cls).ttd.push(ttdMs);
     }
+    const common = {
+      index,
+      appearanceTick: tick,
+      shotTick: k?.shotTick ?? (shot ? shot[0] : null),
+      reactionMs: k?.reactionMs ?? reactionMs,
+      enemy,
+      enemyName: core?.players?.find(p => p.steamid === enemy)?.name || enemy,
+      distance: dist,
+      headErrDeg: finite(err) ? r1(err) : null,
+      preAimDeg,
+      ttdMs,
+      ttdSub100: ttdMs != null && ttdMs <= 100,
+      first,
+      outcome,
+      weapon,
+      weaponClass: cls,
+      hit: shot ? shot[5] : null,
+      headshot: shot ? shot[5] === 2 : false,
+      landingInstant,
+      landingFast,
+      convergenceEligible,
+      convergenceClass: convergence,
+      snapStepDeg: k?.snapStepDeg,
+      snapBeforeErrDeg: k?.snapBeforeErrDeg,
+      snapAfterErrDeg: k?.snapAfterErrDeg,
+      snapFinalErrDeg: k?.snapFinalErrDeg,
+      snapJitterFlips: k?.snapJitterFlips
+    };
     if (k) {
       const row = {
-        index,
-        appearanceTick: tick,
-        shotTick: k.shotTick,
-        reactionMs: k.reactionMs,
-        enemy,
-        enemyName: core?.players?.find(p => p.steamid === enemy)?.name || enemy,
-        distance: dist,
-        headErrDeg: finite(err) ? r1(err) : null,
-        ttdMs,
-        first,
-        outcome,
-        weapon,
-        weaponClass: cls,
-        hit: shot ? shot[5] : null,
-        headshot: shot ? shot[5] === 2 : false,
+        ...common,
         flickDeg: k.flickDeg,
         pathDeg: k.pathDeg,
         peakVelDegS: k.peakVelDegS,
@@ -371,23 +464,7 @@ function playerAimSamples(aim, core, steamid) {
       for (const field of KINEMATIC_FIELDS) if (finite(row[field])) out.kinRows[out.kinRows.length - 1][field] = r1(row[field]);
       out.engagements.push(row);
     } else {
-      out.engagements.push({
-        index,
-        appearanceTick: tick,
-        shotTick: shot ? shot[0] : null,
-        reactionMs,
-        enemy,
-        enemyName: core?.players?.find(p => p.steamid === enemy)?.name || enemy,
-        distance: dist,
-        headErrDeg: finite(err) ? r1(err) : null,
-        ttdMs,
-        first,
-        outcome,
-        weapon,
-        weaponClass: cls,
-        hit: shot ? shot[5] : null,
-        headshot: shot ? shot[5] === 2 : false
-      });
+      out.engagements.push(common);
     }
   }
   return out;
@@ -399,6 +476,10 @@ function emptyBucket() {
     ttd: [],
     crosshair: [],
     fastShare: [],
+    preAim: [],
+    convergenceShare: [],
+    landingInstantShare: [],
+    ttdSub100: [],
     kinematics: Object.fromEntries(KINEMATIC_FIELDS.map(field => [field, []]))
   };
 }
@@ -409,6 +490,10 @@ function pushPlayerMatch(bucket, sample) {
   if (sample.ttd.length >= MIN_SAMPLES.timeToDamage) bucket.ttd.push(median(sample.ttd));
   if (sample.crosshair.length >= MIN_SAMPLES.crosshair) bucket.crosshair.push(median(sample.crosshair));
   if (reactionN >= MIN_SAMPLES.fastReactionShare) bucket.fastShare.push(sample.fastN / reactionN);
+  if (sample.preAim.length >= MIN_SAMPLES.preAim) bucket.preAim.push(median(sample.preAim));
+  if (sample.convergenceEligible >= MIN_SAMPLES.convergence) bucket.convergenceShare.push(sample.convergenceN / sample.convergenceEligible);
+  if (reactionN >= MIN_SAMPLES.landing) bucket.landingInstantShare.push(sample.landingInstantN / reactionN);
+  if (sample.ttd.length >= MIN_SAMPLES.ttdSub100) bucket.ttdSub100.push(sample.ttd.filter(ms => ms <= 100).length / sample.ttd.length);
   for (const field of KINEMATIC_FIELDS) {
     const vals = sample.kinRows.map(row => row[field]).filter(finite);
     if (vals.length >= MIN_SAMPLES.kinematics) bucket.kinematics[field].push(median(vals));
@@ -421,6 +506,10 @@ function finalizeBucket(bucket) {
     timeToDamage: distribution(bucket.ttd),
     crosshair: distribution(bucket.crosshair),
     fastReactionShare: distribution(bucket.fastShare),
+    preAim: distribution(bucket.preAim),
+    convergenceShare: distribution(bucket.convergenceShare),
+    landingInstantShare: distribution(bucket.landingInstantShare),
+    ttdSub100: distribution(bucket.ttdSub100),
     kinematics: Object.fromEntries(KINEMATIC_FIELDS.map(field => [field, distribution(bucket.kinematics[field])]))
   };
 }
@@ -434,7 +523,16 @@ function buildBaseline({ demos = [] } = {}) {
     reaction: [],
     ttd: [],
     crosshair: [],
+    preAim: [],
     kinematics: Object.fromEntries(KINEMATIC_FIELDS.map(field => [field, []]))
+  };
+  const evidenceCounts = {
+    convergence: 0,
+    convergenceEligible: 0,
+    landing: 0,
+    landingInstant: 0,
+    landingFast: 0,
+    ttdSub100: 0
   };
   const playerMatch = emptyBucket();
   const byClass = Object.fromEntries(
@@ -465,11 +563,27 @@ function buildBaseline({ demos = [] } = {}) {
       if (!steamid) continue;
       const sample = playerAimSamples(demo.aim, demo.core, steamid);
       if (!sample.geometry) continue;
-      if (!sample.reaction.length && !sample.ttd.length && !sample.crosshair.length && !sample.kinRows.length) continue;
+      if (
+        !sample.reaction.length &&
+        !sample.ttd.length &&
+        !sample.crosshair.length &&
+        !sample.kinRows.length &&
+        !sample.preAim.length &&
+        !sample.convergenceEligible &&
+        !sample.landingInstantN
+      )
+        continue;
       playerMatches++;
       samples.reaction.push(...sample.reaction);
       samples.ttd.push(...sample.ttd);
       samples.crosshair.push(...sample.crosshair);
+      samples.preAim.push(...sample.preAim);
+      evidenceCounts.convergence += sample.convergenceN;
+      evidenceCounts.convergenceEligible += sample.convergenceEligible;
+      evidenceCounts.landing += sample.reaction.length;
+      evidenceCounts.landingInstant += sample.landingInstantN;
+      evidenceCounts.landingFast += sample.landingFastN;
+      evidenceCounts.ttdSub100 += sample.ttd.length;
       for (const field of KINEMATIC_FIELDS) {
         for (const row of sample.kinRows) if (finite(row[field])) samples.kinematics[field].push(row[field]);
       }
@@ -494,6 +608,7 @@ function buildBaseline({ demos = [] } = {}) {
     reaction: distribution(samples.reaction),
     timeToDamage: distribution(samples.ttd),
     crosshair: distribution(samples.crosshair),
+    preAim: distribution(samples.preAim),
     kinematics: Object.fromEntries(KINEMATIC_FIELDS.map(field => [field, distribution(samples.kinematics[field])]))
   };
   const playerMatchDist = finalizeBucket(playerMatch);
@@ -529,12 +644,19 @@ function buildBaseline({ demos = [] } = {}) {
       reaction: sampleDist.reaction.n,
       timeToDamage: sampleDist.timeToDamage.n,
       crosshair: sampleDist.crosshair.n,
+      preAim: sampleDist.preAim.n,
+      convergence: evidenceCounts.convergence,
+      convergenceEligible: evidenceCounts.convergenceEligible,
+      landing: evidenceCounts.landing,
+      landingInstant: evidenceCounts.landingInstant,
+      landingFast: evidenceCounts.landingFast,
+      ttdSub100: evidenceCounts.ttdSub100,
       kinematics: Object.fromEntries(KINEMATIC_FIELDS.map(field => [field, sampleDist.kinematics[field].n]))
     },
     samples: sampleDist,
     playerMatch: playerMatchDist,
     byWeaponClass: classSummary,
-    caveatKeys: ['local_pool', 'pro_skill', 'weapon_distance', 'sample_size', 'static_mesh', 'smoke_doors', 'not_proof']
+    caveatKeys: ['local_pool', 'pro_skill', 'weapon_distance', 'sample_size', 'static_mesh', 'smoke_doors', 'evidence_context', 'not_proof']
   };
 }
 
@@ -545,6 +667,10 @@ function baselineSummary(baseline) {
     timeToDamage: compactDistribution(bucket.timeToDamage),
     crosshair: compactDistribution(bucket.crosshair),
     fastReactionShare: compactDistribution(bucket.fastReactionShare),
+    preAim: compactDistribution(bucket.preAim),
+    convergenceShare: compactDistribution(bucket.convergenceShare),
+    landingInstantShare: compactDistribution(bucket.landingInstantShare),
+    ttdSub100: compactDistribution(bucket.ttdSub100),
     kinematics: Object.fromEntries(Object.entries(bucket.kinematics || {}).map(([field, dist]) => [field, compactDistribution(dist)]))
   });
   return {
@@ -585,6 +711,22 @@ function metricValueFor(sample, key) {
     const n = sample.reaction.length;
     return { value: n ? sample.fastN / n : null, n };
   }
+  if (key === 'preAim') {
+    const values = sample.preAim || [];
+    return { value: median(values), n: values.length };
+  }
+  if (key === 'convergenceShare') {
+    const n = sample.convergenceEligible || 0;
+    return { value: n ? (sample.convergenceN || 0) / n : null, n };
+  }
+  if (key === 'landingInstantShare') {
+    const n = sample.reaction?.length || 0;
+    return { value: n ? (sample.landingInstantN || 0) / n : null, n };
+  }
+  if (key === 'ttdSub100') {
+    const n = sample.ttd?.length || 0;
+    return { value: n ? sample.ttd.filter(ms => ms <= 100).length / n : null, n };
+  }
   if (KINEMATIC_FIELDS.includes(key)) {
     const vals = sample.kinRows.map(row => row[key]).filter(finite);
     return { value: median(vals), n: vals.length };
@@ -594,7 +736,7 @@ function metricValueFor(sample, key) {
 
 function evaluatePlayerMetrics({ baseline, sample, distributionSet = baseline.playerMatch, minPool = MIN_POOL.playerMatch }) {
   const metrics = {};
-  for (const key of [...PRIMARY_METRICS, ...KINEMATIC_METRICS]) {
+  for (const key of [...PRIMARY_METRICS, ...KINEMATIC_METRICS, ...EVIDENCE_METRICS]) {
     const { value, n } = metricValueFor(sample, key);
     const dist = KINEMATIC_FIELDS.includes(key) ? distributionSet?.kinematics?.[key] || null : distributionSet?.[key] || null;
     metrics[key] = evaluateMetric({ key, value, n, dist, minPool });
@@ -612,6 +754,13 @@ function combineSamples(samples) {
     reaction: [],
     ttd: [],
     crosshair: [],
+    preAim: [],
+    convergenceN: 0,
+    convergenceStrongN: 0,
+    convergenceSubtleN: 0,
+    convergenceEligible: 0,
+    landingInstantN: 0,
+    landingFastN: 0,
     fastN: 0,
     reactionN: 0,
     contexts: {},
@@ -623,6 +772,13 @@ function combineSamples(samples) {
     combined.reaction.push(...s.reaction);
     combined.ttd.push(...s.ttd);
     combined.crosshair.push(...s.crosshair);
+    combined.preAim.push(...(s.preAim || []));
+    combined.convergenceN += s.convergenceN || 0;
+    combined.convergenceStrongN += s.convergenceStrongN || 0;
+    combined.convergenceSubtleN += s.convergenceSubtleN || 0;
+    combined.convergenceEligible += s.convergenceEligible || 0;
+    combined.landingInstantN += s.landingInstantN || 0;
+    combined.landingFastN += s.landingFastN || 0;
     combined.fastN += s.fastN;
     combined.reactionN += s.reactionN;
     combined.kinRows.push(...s.kinRows);
@@ -738,6 +894,12 @@ function comparePlayerToBaseline({ baseline, samples = [], steamid = null, name 
       reaction: combined.reaction.length,
       timeToDamage: combined.ttd.length,
       crosshair: combined.crosshair.length,
+      preAim: combined.preAim.length,
+      convergence: combined.convergenceN,
+      convergenceEligible: combined.convergenceEligible,
+      landing: combined.reaction.length,
+      landingInstant: combined.landingInstantN,
+      ttdSub100: combined.ttd.length,
       kinematics: combined.kinRows.length
     }
   };
@@ -765,15 +927,19 @@ function signalEvidence(key, label, value, unit, dist, low, extra = {}) {
   };
 }
 
-// Deterministic review-flag candidates from multiple aligned timing/snap/aim-lock signals.
+// Deterministic review-flag candidates from multiple aligned timing/snap/aim-lock signals plus the
+// geometry-backed pre-aim, snap convergence, first-tick landing and sub-100 ms damage evidence.
 // Geometry-only; radar fallback yields no flags. Each flag carries raw evidence, local percentiles,
-// sample counts and a suggested action window. No visibility/pre-aim/wall heuristics here.
+// sample counts and a suggested action window. Local-pool context, never proof.
 function deriveReviewEvents({ baseline, demoId = null, core, aim, config = REVIEW_CONFIG } = {}) {
   if (!baseline || !core || !aim || aim.los !== true) return [];
   const cfg = { ...REVIEW_CONFIG, ...config };
   const tr = aim.tickrate || core.tickrate || 64;
   const flags = [];
   const reactionDist = baseline.samples?.reaction || null;
+  const preAimDist = baseline.samples?.preAim || null;
+  const convDist = baseline.playerMatch?.convergenceShare || null;
+  const ttdSub100Dist = baseline.playerMatch?.ttdSub100 || null;
   const kinDist = baseline.samples?.kinematics || {};
   const headErrDist = kinDist.shotHeadErrDeg || null;
   const ids = new Set([...(core.players || []).map(p => p.steamid), ...Object.keys(aim.players || {})]);
@@ -784,7 +950,9 @@ function deriveReviewEvents({ baseline, demoId = null, core, aim, config = REVIE
     const playerFlags = [];
     for (const row of sample.engagements) {
       if (!row || row.reactionMs == null || row.shotTick == null) continue;
-      if (!finite(row.flickDeg) && !finite(row.peakVelDegS) && !finite(row.shotHeadErrDeg)) continue;
+      const hasKinematic = finite(row.flickDeg) || finite(row.peakVelDegS) || finite(row.shotHeadErrDeg);
+      const hasEvidence = finite(row.preAimDeg) || row.convergenceEligible || row.landingInstant || row.ttdSub100;
+      if (!hasKinematic && !hasEvidence) continue;
       const cls = row.weaponClass;
       const classReactionDist =
         cls && baseline.byWeaponClass?.[cls]?.samples?.reaction?.n >= MIN_POOL.event
@@ -872,6 +1040,67 @@ function deriveReviewEvents({ baseline, demoId = null, core, aim, config = REVIE
           })
         );
       }
+      const preAimLow =
+        finite(row.preAimDeg) &&
+        sample.preAim.length >= MIN_SAMPLES.preAim &&
+        row.preAimDeg <= cfg.preAimDeg &&
+        preAimDist &&
+        preAimDist.n >= MIN_POOL.event &&
+        (percentileOf(preAimDist, row.preAimDeg) ?? 1) <= cfg.preAimPercentile;
+      if (preAimLow) {
+        signals.push(
+          signalEvidence('pre_aim', 'Low pre-visibility aim', row.preAimDeg, '°', preAimDist, true, {
+            thresholdDeg: cfg.preAimDeg,
+            preAimSamples: sample.preAim.length
+          })
+        );
+      }
+      if (row.convergenceClass && sample.convergenceEligible >= MIN_SAMPLES.convergence) {
+        signals.push(
+          signalEvidence(
+            'convergence',
+            row.convergenceClass === 'strong' ? 'Strong snap convergence' : 'Subtle snap convergence',
+            row.snapStepDeg,
+            '°',
+            null,
+            false,
+            {
+              convergenceClass: row.convergenceClass,
+              beforeErrDeg: r1(row.snapBeforeErrDeg),
+              afterErrDeg: r1(row.snapAfterErrDeg),
+              finalErrDeg: r1(row.snapFinalErrDeg),
+              refN: convDist?.n || 0,
+              localShare: convDist && sample.convergenceEligible ? r3(sample.convergenceN / sample.convergenceEligible) : null
+            }
+          )
+        );
+      }
+      if (row.landingInstant && sample.reaction.length >= MIN_SAMPLES.landing) {
+        signals.push(
+          signalEvidence('instant_landing', 'First-tick landed hit', row.reactionMs, 'ms', classReactionDist, true, {
+            landingFast: !!row.landingFast,
+            refN: classReactionDist?.n || 0
+          })
+        );
+      }
+      const ttdSub100Share = sample.ttd.length ? sample.ttd.filter(ms => ms <= 100).length / sample.ttd.length : null;
+      const ttdPercentile = ttdSub100Dist ? percentileOf(ttdSub100Dist, ttdSub100Share) : null;
+      const ttdHigh =
+        row.ttdMs != null &&
+        row.ttdMs <= cfg.ttdSub100Ms &&
+        sample.ttd.length >= MIN_SAMPLES.ttdSub100 &&
+        ttdSub100Share != null &&
+        ttdSub100Share >= cfg.ttdSub100Share &&
+        (ttdPercentile == null || ttdPercentile >= cfg.ttdSub100Percentile);
+      if (ttdHigh) {
+        signals.push(
+          signalEvidence('fast_ttd', 'Sub-100 ms damage', row.ttdMs, 'ms', null, true, {
+            share: r3(ttdSub100Share),
+            shareSamples: sample.ttd.length,
+            refN: ttdSub100Dist?.n || 0
+          })
+        );
+      }
       const hit = row.hit > 0;
       if (hit) {
         signals.push({
@@ -890,7 +1119,13 @@ function deriveReviewEvents({ baseline, demoId = null, core, aim, config = REVIE
           (keys.has('hit') || keys.has('low_head_error') || keys.has('snap') || keys.has('mouse_mismatch'))) ||
         (keys.has('fast_reaction') && keys.has('snap') && keys.has('hit')) ||
         (keys.has('snap') && keys.has('mouse_mismatch') && keys.has('low_head_error')) ||
-        (keys.has('aim_lock') && keys.has('mouse_mismatch') && keys.has('fast_reaction'));
+        (keys.has('aim_lock') && keys.has('mouse_mismatch') && keys.has('fast_reaction')) ||
+        (keys.has('convergence') &&
+          (keys.has('fast_reaction') || keys.has('aim_lock') || keys.has('mouse_mismatch') || keys.has('low_head_error'))) ||
+        (keys.has('instant_landing') &&
+          (keys.has('snap') || keys.has('convergence') || keys.has('mouse_mismatch') || keys.has('aim_lock'))) ||
+        (keys.has('pre_aim') && (keys.has('convergence') || keys.has('aim_lock') || keys.has('fast_reaction'))) ||
+        (keys.has('fast_ttd') && (keys.has('fast_reaction') || keys.has('convergence') || keys.has('aim_lock')));
       if (!strongCombo) continue;
       const round = roundAt(core, row.appearanceTick);
       if (!round) continue;
@@ -928,6 +1163,10 @@ function deriveReviewEvents({ baseline, demoId = null, core, aim, config = REVIE
           if (s.key === 'mouse_mismatch') return `turn/mouse ${s.value}×`;
           if (s.key === 'low_head_error') return `${s.value}° head error`;
           if (s.key === 'aim_lock') return `steady aim ${Math.round((s.value || 0) * 100)}%`;
+          if (s.key === 'pre_aim') return `low pre-aim ${s.value}${s.unit}`;
+          if (s.key === 'convergence') return `${s.convergenceClass} snap convergence ${Math.round(s.value)}${s.unit}`;
+          if (s.key === 'instant_landing') return `first-tick landed hit ${Math.round(s.value)} ms`;
+          if (s.key === 'fast_ttd') return `damage in ${Math.round(s.value)} ms`;
           return `${s.label} ${s.value}`;
         });
       if (hit) summaryParts.push(row.headshot ? 'headshot hit' : 'hit');
@@ -956,6 +1195,10 @@ function deriveReviewEvents({ baseline, demoId = null, core, aim, config = REVIE
         reactionMs: row.reactionMs,
         headErrDeg: row.headErrDeg,
         shotHeadErrDeg: row.shotHeadErrDeg,
+        preAimDeg: row.preAimDeg,
+        convergenceClass: row.convergenceClass,
+        landingInstant: !!row.landingInstant,
+        ttdSub100: !!row.ttdSub100,
         distance: row.distance,
         signals,
         relatedKillTicks: relatedKills.map(k => k.tick),
@@ -969,7 +1212,11 @@ function deriveReviewEvents({ baseline, demoId = null, core, aim, config = REVIE
           localOnly: true,
           sampleCounts: {
             reaction: classReactionDist?.n || 0,
-            kinematics: peakDist?.n || 0
+            kinematics: peakDist?.n || 0,
+            preAim: preAimDist?.n || 0,
+            convergence: convDist?.n || 0,
+            landing: classReactionDist?.n || 0,
+            ttdSub100: ttdSub100Dist?.n || 0
           }
         }
       };
@@ -1049,6 +1296,10 @@ function mergeReviewFlags(pool, flags, { core, demoId = null, demoFile = null, t
     if (keys.has('snap')) tags.push('review_snap');
     if (keys.has('aim_lock') || keys.has('low_head_error')) tags.push('review_aim_lock');
     if (keys.has('mouse_mismatch')) tags.push('review_mouse_mismatch');
+    if (keys.has('pre_aim')) tags.push('review_pre_aim');
+    if (keys.has('convergence')) tags.push('review_convergence');
+    if (keys.has('instant_landing')) tags.push('review_landing');
+    if (keys.has('fast_ttd')) tags.push('review_fast_ttd');
     return tags;
   };
   for (const flag of flags) {
@@ -1178,6 +1429,7 @@ module.exports = {
   MIN_POOL,
   METRIC_DEFS,
   PRIMARY_METRICS,
+  EVIDENCE_METRICS,
   KINEMATIC_METRICS,
   KINEMATIC_FIELDS,
   WEAPON_CLASSES,

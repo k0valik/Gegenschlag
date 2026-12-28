@@ -318,11 +318,47 @@ test('AimCollector stores pre-visibility aim, snap convergence and validates new
   assert.ok(Math.abs(alpha.preAim - 10) < 0.6);
   assert.equal(alpha.preAimN, 1);
   assert.equal(alpha.convergenceN, 1);
+  assert.equal(alpha.convergenceEligibleN, 1);
+  assert.equal(alpha.convergenceShare, 1);
+  assert.equal(alpha.convergenceStrongN, 1);
+  assert.equal(alpha.convergenceSubtleN, 0);
+  assert.equal(alpha.landingInstantN, 0);
+  assert.equal(alpha.landingInstantShare, 0);
+  assert.equal(alpha.ttdSub100, 0);
+  assert.equal(alpha.rounds[0].length, 15);
+  assert.equal(alpha.rounds[0][10].length, 1);
+  assert.equal(alpha.rounds[0][11].length, 1);
+  assert.equal(alpha.rounds[0][12], 1);
+  assert.deepEqual(alpha.rounds[0][13], []);
+  assert.deepEqual(alpha.rounds[0][14], []);
   const totals = aimTotals(facts, A);
   assert.equal(totals.convergenceN, 1);
+  assert.equal(totals.convergenceEligibleN, 1);
+  assert.equal(totals.convergenceShare, 1);
+  assert.equal(totals.convergenceStrongN, 1);
+  assert.equal(totals.convergenceSubtleN, 0);
+  assert.equal(totals.preAimSamples.length, 1);
+  assert.equal(totals.preAimN, 1);
+  assert.equal(totals.landingInstantShare, 0);
   assert.equal(totals.convergence[0].class, 'strong');
   const result = validateAimFacts({ core, aim: facts });
   assert.equal(result.ok, true, result.issues.join('\n'));
+
+  // Facts validation catches misaligned pre arrays and out-of-range raw snap fields.
+  const broken = {
+    ...facts,
+    players: {
+      [A]: {
+        ...facts.players[A],
+        pre: [10, 20],
+        kin: facts.players[A].kin.map(k => ({ ...k, snapStepDeg: 200 }))
+      }
+    }
+  };
+  const bad = validateAimFacts({ core, aim: broken });
+  assert.equal(bad.ok, false);
+  assert(bad.issues.some(x => /pre must be an array aligned with eng/.test(x)));
+  assert(bad.issues.some(x => /snapStepDeg out of range/.test(x)));
 });
 
 test('AimCollector marks first-tick landed shots and 100 ms TTD share', () => {
@@ -345,9 +381,38 @@ test('AimCollector marks first-tick landed shots and 100 ms TTD share', () => {
     { event_name: 'player_hurt', tick: 100, attacker_steamid: A, user_steamid: B, weapon: 'ak47', hitgroup: 'chest' }
   ];
   const facts = { ...collector.finish(events, maxTick), los: true };
+  const core = {
+    tickrate: 64,
+    map: 'de_test',
+    players: [
+      { steamid: A, name: 'Alpha' },
+      { steamid: B, name: 'Bravo' }
+    ],
+    rounds: [
+      {
+        num: 1,
+        startTick: 0,
+        freezeEndTick: 1,
+        endTick: 190,
+        winner: 'CT',
+        roster: { [A]: { team: 'CT', alive: true }, [B]: { team: 'T', alive: true } }
+      }
+    ],
+    kills: []
+  };
+  const summary = summarizeAim(facts, core, A);
+  const alpha = summary.players.find(p => p.steamid === A);
+  assert.equal(alpha.landingInstantN, 1);
+  assert.equal(alpha.landingFastN, 1);
+  assert.equal(alpha.landingInstantShare, 1);
+  assert.equal(alpha.ttdSub100, 1);
+  assert.equal(alpha.rounds[0][13].length, 1);
+  assert.equal(alpha.rounds[0][14].length, 1);
   const totals = aimTotals(facts, A);
   assert.equal(totals.landingInstantN, 1);
   assert.equal(totals.landingInstant[0].reactionMs, 0);
+  assert.equal(totals.landingInstantShare, 1);
   assert.equal(totals.landingFastN, 1);
+  assert.equal(totals.landingFast.length, 1);
   assert.equal(totals.ttdSub100, 1); // first damage on the same tick as the appearance
 });

@@ -116,7 +116,11 @@ const TAG_LABEL_KEYS = {
   'Fast reaction flag': 'communityBaseline.tag_fast_reaction_flag',
   'Snap aim flag': 'communityBaseline.tag_snap_aim_flag',
   'Aim-lock flag': 'communityBaseline.tag_aim_lock_flag',
-  'Mouse mismatch flag': 'communityBaseline.tag_mouse_mismatch_flag'
+  'Mouse mismatch flag': 'communityBaseline.tag_mouse_mismatch_flag',
+  'Pre-aim flag': 'communityBaseline.tag_pre_aim_flag',
+  'Convergence flag': 'communityBaseline.tag_convergence_flag',
+  'First-tick landing flag': 'communityBaseline.tag_landing_flag',
+  'Instant damage flag': 'communityBaseline.tag_fast_ttd_flag'
 };
 const TAG_TIP_KEYS = {
   'First-shot hit': 'uiPolish.p_at_least_one_kill_in_this_moment_began_with_a_first_shot_tha',
@@ -145,7 +149,11 @@ const TAG_TIP_KEYS = {
   'Fast reaction flag': 'communityBaseline.tag_tip_fast_reaction_flag',
   'Snap aim flag': 'communityBaseline.tag_tip_snap_aim_flag',
   'Aim-lock flag': 'communityBaseline.tag_tip_aim_lock_flag',
-  'Mouse mismatch flag': 'communityBaseline.tag_tip_mouse_mismatch_flag'
+  'Mouse mismatch flag': 'communityBaseline.tag_tip_mouse_mismatch_flag',
+  'Pre-aim flag': 'communityBaseline.tag_tip_pre_aim_flag',
+  'Convergence flag': 'communityBaseline.tag_tip_convergence_flag',
+  'First-tick landing flag': 'communityBaseline.tag_tip_landing_flag',
+  'Instant damage flag': 'communityBaseline.tag_tip_fast_ttd_flag'
 };
 function tagLabelLoc(t, kills) {
   if (!t) return '';

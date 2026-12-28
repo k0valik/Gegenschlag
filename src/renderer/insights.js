@@ -419,8 +419,81 @@ const AIM_STATS = [
     tip: 'How far the crosshair was from an enemy’s head the moment they came into view (median). Keep it at head height where enemies appear.'
   }
 ];
+// Additional geometry-backed evidence from AIM_VERSION 4. No lobby benchmark yet: these are shown
+// as neutral review leads with explicit sample gates and caveats, never as anomaly warnings.
+const AIM_EVIDENCE = [
+  {
+    k: 'preAim',
+    n: 'preAimN',
+    min: 10,
+    label: 'Pre-visibility aim',
+    pct: false,
+    noBench: true,
+    low: true,
+    top: 30,
+    step: 5,
+    fmt: v => `${v.toFixed(1)}°`,
+    detail: p => `median of ${p.preAimN} appearances`,
+    tip: 'Median angle between the crosshair and an enemy’s head 200 ms before map geometry first showed them. Holding a common angle lowers this, and AWP/Scout or map knowledge matter; small samples are noisy. Geometry only.'
+  },
+  {
+    k: 'convergenceShare',
+    n: p => p.convergenceEligibleN || 0,
+    min: 10,
+    label: 'Snap convergence',
+    pct: true,
+    noBench: true,
+    low: false,
+    fmt: v => `${Math.round(v * 100)}%`,
+    detail: p =>
+      `${p.convergenceN} of ${p.convergenceEligibleN} landed first shots (${p.convergenceStrongN} strong · ${p.convergenceSubtleN} subtle)`,
+    tip: 'Share of landed first aimed shots where the last 0.5 s contained one adjacent-tick snap that sharply reduced the aim error (6°+ landing inside 8% of the prior error, or 1.5°+ halving it), with no crosshair jitter and the shot finishing on target. Pre-firing and a low-FOV flick can look similar. Geometry only.'
+  },
+  {
+    k: 'landingInstantShare',
+    n: p => p.reactionN || 0,
+    min: 15,
+    label: 'First-tick hits',
+    pct: true,
+    noBench: true,
+    low: false,
+    fmt: v => `${Math.round(v * 100)}%`,
+    detail: p => `${p.landingInstantN} of ${p.reactionN} reactions landed; ${p.landingFastN} within 3 ticks`,
+    tip: 'Share of geometry-backed reactions where the first fresh aimed shot came within one tick of the enemy coming into view and hit. One can be a pre-fire or luck; repeats are quicker than human reaction. Geometry only.'
+  },
+  {
+    k: 'ttdSub100',
+    n: 'timeToDamageN',
+    min: 10,
+    label: 'Damage ≤ 100 ms',
+    pct: true,
+    noBench: true,
+    low: false,
+    fmt: v => `${Math.round(v * 100)}%`,
+    detail: p => `${p.timeToDamageN} first-damage samples`,
+    tip: 'Share of strict first-damage samples (your gun damage landed strictly before theirs, within 1.5 s) that landed within 100 ms of the enemy coming into view. Needs 10+ samples and map geometry; pre-firing known angles gives some. Geometry only.'
+  }
+];
+const AIM_PROG_STATS = [...AIM_STATS, ...AIM_EVIDENCE];
+const aimEvidenceSamples = (e, p) => (typeof e.n === 'function' ? e.n(p) : p[e.n] || 0);
+const aimEvidenceOk = (e, p, hasLos) => !!(hasLos && p[e.k] != null && aimEvidenceSamples(e, p) >= e.min);
+
 const aimLevel = (s, v) =>
-  v == null ? '' : s.low ? (v <= s.good ? 'good' : v > s.bad ? 'bad' : 'mid') : v >= s.good ? 'good' : v < s.bad ? 'bad' : 'mid';
+  s.noBench || s.good == null || s.bad == null
+    ? ''
+    : v == null
+      ? ''
+      : s.low
+        ? v <= s.good
+          ? 'good'
+          : v > s.bad
+            ? 'bad'
+            : 'mid'
+        : v >= s.good
+          ? 'good'
+          : v < s.bad
+            ? 'bad'
+            : 'mid';
 const aimMedian = a => {
   if (!a.length) return null;
   const s = [...a].sort((x, y) => x - y);
@@ -431,7 +504,20 @@ const aimMedian = a => {
 // Radar-fallback matches (los === false) keep their visibility-independent numbers (counter-strafing,
 // hits, head hits) but are left out of first-bullet/spray/timing/crosshair aggregates.
 function aimValues(list) {
-  const c = { stop: [0, 0], first: [0, 0], spray: [0, 0], hits: 0, head: 0, ttd: [], xhair: [], reaction: [] };
+  const c = {
+    stop: [0, 0],
+    first: [0, 0],
+    spray: [0, 0],
+    hits: 0,
+    head: 0,
+    ttd: [],
+    xhair: [],
+    reaction: [],
+    preAim: [],
+    convergence: [],
+    convergenceEligible: 0,
+    landingInstant: []
+  };
   for (const a of list) {
     const fallback = a.los === false;
     c.stop[0] += a.stop?.[0] || 0;
@@ -446,6 +532,15 @@ function aimValues(list) {
     c.ttd.push(...(a.ttd || []));
     c.xhair.push(...(a.xhair || []));
     c.reaction.push(...(a.reaction || []));
+    const preSamples = Array.isArray(a.preAim) ? a.preAim : Array.isArray(a.preAimSamples) ? a.preAimSamples : [];
+    c.preAim.push(...preSamples);
+    if (Array.isArray(a.convergence)) c.convergence.push(...a.convergence);
+    c.convergenceEligible += Number.isFinite(a.convergenceEligibleN)
+      ? a.convergenceEligibleN
+      : Number.isFinite(a.convergenceEligible)
+        ? a.convergenceEligible
+        : 0;
+    if (Array.isArray(a.landingInstant)) c.landingInstant.push(...a.landingInstant);
   }
   return {
     counterStrafe: [c.stop[1] ? c.stop[0] / c.stop[1] : null, c.stop[1]],
@@ -454,7 +549,11 @@ function aimValues(list) {
     headHits: [c.hits ? c.head / c.hits : null, c.hits],
     timeToDamage: [aimMedian(c.ttd), c.ttd.length],
     crosshair: [aimMedian(c.xhair), c.xhair.length],
-    reaction: [aimMedian(c.reaction), c.reaction.length]
+    reaction: [aimMedian(c.reaction), c.reaction.length],
+    preAim: [aimMedian(c.preAim), c.preAim.length],
+    convergenceShare: [c.convergenceEligible ? c.convergence.length / c.convergenceEligible : null, c.convergenceEligible],
+    landingInstantShare: [c.reaction.length ? c.landingInstant.length / c.reaction.length : null, c.reaction.length],
+    ttdSub100: [c.ttd.length ? c.ttd.filter(ms => ms <= 100).length / c.ttd.length : null, c.ttd.length]
   };
 }
 // The warning on one Aim stat of one player (p.odd from the main process: lib/aim.js AIM_ODD), or null.
@@ -536,6 +635,7 @@ function aimView() {
       ok ? s.fmt(v) : '—'
     );
   };
+  const hasLos = !!st.value.lineOfSight;
   const teamName = p => (p.team == null ? '' : p.team === st.value.myTeam ? 'Your team' : 'Opponents');
   const table = h(
     'table',
@@ -604,6 +704,35 @@ function aimView() {
         )
       );
     })
+  );
+  const evidenceTiles = h(
+    'div',
+    { class: 'aim-tiles aim-evidence-tiles' },
+    ...AIM_EVIDENCE.map(e => {
+      const v = sel[e.k],
+        n = aimEvidenceSamples(e, sel),
+        ok = aimEvidenceOk(e, sel, hasLos);
+      const detail = ok ? e.detail(sel) : !hasLos ? 'needs map geometry' : `too few samples (${n} of ${e.min})`;
+      const tip = `${e.tip}\n\n${!hasLos ? 'Map geometry is unavailable for this match (radar fallback).' : ok ? detail : `Needs at least ${e.min} samples.`}`;
+      return h(
+        'div',
+        { class: `aim-tile ${ok ? '' : 'muted'}`, title: tip },
+        h('div', { class: 'k' }, e.label),
+        h('div', { class: 'v' }, ok ? e.fmt(v) : '—'),
+        h('div', { class: 'aim-bench' }, detail)
+      );
+    })
+  );
+  const evidenceBlock = h(
+    'details',
+    { class: 'aim-benchmarks aim-evidence', open: true },
+    h('summary', {}, `Advanced aim evidence · ${sel.name}`, h('span', {}, 'experimental · geometry-backed · not proof')),
+    h(
+      'div',
+      { class: 'muted-note' },
+      'Uncalibrated review leads, not anomaly warnings: pre-visibility aim, snap convergence, first-tick landing and sub-100 ms damage can all come from holding common angles, pre-firing, AWP/Scout aim or luck. Radar-fallback matches hide these values because visibility is too coarse.'
+    ),
+    evidenceTiles
   );
   const classes = Object.entries(sel.byClass)
     .filter(([, x]) => x.shots >= 5)
@@ -738,6 +867,7 @@ function aimView() {
       tiles
     ),
     classTable ? h('div', { class: 'sb-wrap' }, classTable) : null,
+    evidenceBlock,
     aimProgression(sel, st.value),
     h(
       'div',
@@ -802,13 +932,28 @@ function aimView() {
 // How a player's aim moved during the match: one stat over the rounds (pooled over a sliding window,
 // since a single round has only a few samples), and every stat early / mid / late in the match.
 const PROG_WINDOW = 5;
-const roundCounts = r => ({ stop: r[1], first: r[2], spray: r[3], hits: r[4], head: r[5], ttd: r[7], xhair: r[8], reaction: r[9] || [] });
+const roundCounts = r => ({
+  stop: r[1],
+  first: r[2],
+  spray: r[3],
+  hits: r[4],
+  head: r[5],
+  shots: r[6],
+  ttd: r[7],
+  xhair: r[8],
+  reaction: r[9] || [],
+  preAim: r[10] || [],
+  convergence: r[11] || [],
+  convergenceEligible: r[12] || 0,
+  landingInstant: r[13] || [],
+  landingFast: r[14] || []
+});
 function aimProgression(sel, v) {
   const nums = v.roundNums || [];
   if (!sel.rounds || nums.length < 6) return null;
   const by = new Map(sel.rounds.map(r => [r[0], roundCounts(r)]));
   const at = list => aimValues(list.map(n => by.get(n)).filter(Boolean));
-  const s = AIM_STATS.find(x => x.k === state.aimProg) || AIM_STATS[0];
+  const s = AIM_PROG_STATS.find(x => x.k === state.aimProg) || AIM_STATS[0];
   const enough = n => n >= Math.max(3, Math.ceil(s.min / 2));
   const pts = nums.map((n, i) => ({ n, win: at(nums.slice(Math.max(0, i - PROG_WINDOW + 1), i + 1))[s.k], one: at([n])[s.k] }));
   const whole = at(nums)[s.k];
@@ -820,19 +965,26 @@ function aimProgression(sel, v) {
     R = 14,
     T = 14,
     B = 26;
-  const isPct = !/timeToDamage|crosshair|reaction/.test(s.k);
+  const isPct = s.pct ?? !/timeToDamage|crosshair|reaction/.test(s.k);
+  const bench = s.noBench !== true && s.good != null && s.bad != null;
   const seen = pts
     .flatMap(p => [p.win, p.one])
     .filter(([x, n]) => x != null && n)
     .map(([x]) => x);
-  const step = s.k === 'timeToDamage' || s.k === 'reaction' ? 100 : 2;
-  const top = isPct ? 1 : Math.ceil(Math.max(s.bad * 1.4, ...seen.map(x => Math.min(x, s.bad * 3))) / step) * step;
+  const step = s.step || (s.k === 'timeToDamage' || s.k === 'reaction' ? 100 : isPct ? 0.1 : 2);
+  const top = bench
+    ? isPct
+      ? 1
+      : Math.ceil(Math.max(s.bad * 1.4, ...seen.map(x => Math.min(x, s.bad * 3))) / step) * step
+    : isPct
+      ? 1
+      : Math.ceil(Math.max(s.top || 20, ...seen.map(x => x), 1) / step) * step;
   const X = i => L + (nums.length === 1 ? 0 : (i * (W - L - R)) / (nums.length - 1));
   const Y = val => T + (H - T - B) * (1 - Math.min(val, top) / top);
   const fmt = val => (isPct ? `${Math.round(val * 100)}%` : s.fmt(val));
   const ticks = isPct ? [0, 0.25, 0.5, 0.75, 1] : [0, top / 2, top];
-  const goodZone = s.low ? [0, s.good] : [s.good, top],
-    badZone = s.low ? [s.bad, top] : [0, s.bad];
+  const goodZone = bench ? (s.low ? [0, s.good] : [s.good, top]) : null,
+    badZone = bench ? (s.low ? [s.bad, top] : [0, s.bad]) : null;
   const zone = ([a, b], cls) => (b > a ? `<rect x="${L}" width="${W - L - R}" y="${Y(b)}" height="${Y(a) - Y(b)}" class="${cls}"/>` : '');
   let line = '',
     seg = false;
@@ -866,7 +1018,7 @@ function aimProgression(sel, v) {
   const chart = h('div', {
     class: 'eco-chart ap-chart',
     html: `<svg viewBox="0 0 ${W} ${H}">
-    ${zone(goodZone, 'ap-good')}${zone(badZone, 'ap-bad')}
+    ${bench ? `${zone(goodZone, 'ap-good')}${zone(badZone, 'ap-bad')}` : ''}
     ${ticks.map(t => `<line x1="${L}" x2="${W - R}" y1="${Y(t)}" y2="${Y(t)}" class="ap-grid"/><text x="${L - 8}" y="${Y(t) + 3.5}" class="ap-tx ap-y">${fmt(t)}</text>`).join('')}
     ${whole[0] != null ? `<line x1="${L}" x2="${W - R}" y1="${Y(whole[0])}" y2="${Y(whole[0])}" class="ap-avg"/><text x="${W - R - 4}" y="${Y(whole[0]) - 5}" class="ap-tx ap-avgt">match ${s.fmt(whole[0])}</text>` : ''}
     ${halves}<path d="${line}" class="ap-line"/>${cols}</svg>`
@@ -892,6 +1044,12 @@ function aimProgression(sel, v) {
       [b, bn] = vals[vals.length - 1][x.k],
       need = Math.ceil(x.min / 2);
     if (a == null || b == null || an < need || bn < need) return h('td', { class: 'muted' }, '—');
+    if (x.noBench) {
+      const diff = b - a,
+        rel = diff / Math.max(Math.abs(a), 0.05);
+      if (Math.abs(rel) < 0.08) return h('td', { class: 'muted', title: 'Less than 8% apart' }, '≈ steady');
+      return h('td', { class: 'muted', title: 'Direction only; no calibrated benchmark' }, diff > 0 ? '▲ higher' : '▼ lower');
+    }
     const better = x.low ? a - b : b - a,
       rel = better / Math.max(Math.abs(a), x.low ? 1 : 0.05);
     if (Math.abs(rel) < 0.08) return h('td', { class: 'muted', title: 'Less than 8% apart' }, '≈ steady');
@@ -914,7 +1072,7 @@ function aimProgression(sel, v) {
     h(
       'tbody',
       {},
-      ...AIM_STATS.map(x =>
+      ...AIM_PROG_STATS.map(x =>
         h(
           'tr',
           {
@@ -943,7 +1101,7 @@ function aimProgression(sel, v) {
       h(
         'div',
         { class: 'tabs' },
-        ...AIM_STATS.map(x =>
+        ...AIM_PROG_STATS.map(x =>
           h(
             'button',
             {

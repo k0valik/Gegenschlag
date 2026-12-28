@@ -526,6 +526,7 @@ function aimNumbers(f, weapons, tr, roundOf = null) {
     xhair: [],
     preAim: [],
     convergence: [],
+    convergenceEligible: 0,
     landingInstant: [],
     landingFast: []
   });
@@ -588,7 +589,10 @@ function aimNumbers(f, weapons, tr, roundOf = null) {
       r.xhair.push(err);
     }
     const pre = Array.isArray(f.pre) ? f.pre[index] : null;
-    if (typeof pre === 'number' && Number.isFinite(pre)) c.preAim.push(pre);
+    if (typeof pre === 'number' && Number.isFinite(pre)) {
+      c.preAim.push(pre);
+      r.preAim.push(pre);
+    }
     // Reaction: the first fresh shot within 1.5 s that was aimed at this enemy (not a different one).
     const shot = f.shots.find(s => s[0] >= tick && s[0] <= tick + reactionWin && s[3] & 8 && s[4] >= freshGap && s[6] === enemy);
     if (shot) {
@@ -598,14 +602,30 @@ function aimNumbers(f, weapons, tr, roundOf = null) {
       r.reaction.push(ms);
       const landed = shot[5] > 0;
       const detail = { tick: shot[0], enemy, reactionMs: ms, weapon: weapons[shot[1]] || null };
-      if (landed && deltaTicks <= 1) c.landingInstant.push(detail);
-      if (landed && deltaTicks <= 3) c.landingFast.push(detail);
+      if (landed && deltaTicks <= 1) {
+        c.landingInstant.push(detail);
+        r.landingInstant.push(detail);
+      }
+      if (landed && deltaTicks <= 3) {
+        c.landingFast.push(detail);
+        r.landingFast.push(detail);
+      }
     }
     // Single-step snap convergence on a first aimed shot that landed (AegisAC-style post-shot check).
     const kin = Array.isArray(f.kin) ? f.kin[index] : null;
-    const conv = shot && shot[5] > 0 ? convergenceClass(kin) : null;
+    const snapFieldsReady = !!(
+      kin &&
+      kin.valid &&
+      [kin.snapStepDeg, kin.snapBeforeErrDeg, kin.snapAfterErrDeg].every(v => typeof v === 'number' && Number.isFinite(v))
+    );
+    const eligible = !!(shot && shot[5] > 0 && snapFieldsReady);
+    if (eligible) {
+      c.convergenceEligible++;
+      r.convergenceEligible++;
+    }
+    const conv = eligible ? convergenceClass(kin) : null;
     if (conv) {
-      c.convergence.push({
+      const item = {
         tick: shot[0],
         enemy,
         class: conv,
@@ -613,7 +633,9 @@ function aimNumbers(f, weapons, tr, roundOf = null) {
         beforeErrDeg: kin.snapBeforeErrDeg,
         afterErrDeg: kin.snapAfterErrDeg,
         finalErrDeg: kin.snapFinalErrDeg
-      });
+      };
+      c.convergence.push(item);
+      r.convergence.push(item);
     }
     // Time to damage: first gun damage on this enemy, within 1.5 s, and only when the player's gun
     // damage landed strictly before the enemy's gun damage (same-tick trades count as neither).
@@ -648,8 +670,13 @@ function finalNumbers(c) {
     preAimN: c.preAim.length,
     ttdSub100: ratio(c.ttd.filter(ms => ms <= 100).length, c.ttd.length),
     convergenceN: c.convergence.length,
+    convergenceEligibleN: c.convergenceEligible,
+    convergenceShare: ratio(c.convergence.length, c.convergenceEligible),
+    convergenceStrongN: c.convergence.filter(x => x.class === 'strong').length,
+    convergenceSubtleN: c.convergence.filter(x => x.class === 'subtle').length,
     landingInstantN: c.landingInstant.length,
-    landingFastN: c.landingFast.length
+    landingFastN: c.landingFast.length,
+    landingInstantShare: ratio(c.landingInstant.length, c.reaction.length)
   };
 }
 
@@ -695,10 +722,27 @@ function summarizeAim(facts, core, mySteamId) {
     .filter(([id, f]) => names[id] && f.shots.length + f.eng.length > 0)
     .map(([id, f]) => {
       const { counts, moving, perRound } = aimNumbers(f, facts.weapons, tr, tick => roundOf(tick).num);
-      // Raw counts per round ([round, stop, first, spray, hits, head, shots, ttd, xhair, reaction]), pooled by the renderer.
+      // Raw counts per round ([round, stop, first, spray, hits, head, shots, ttd, xhair, reaction,
+      // preAim, convergence, convergenceEligible, landingInstant, landingFast]), pooled by the renderer.
       const rounds = [...perRound]
         .sort((a, b) => a[0] - b[0])
-        .map(([num, x]) => [num, x.stop, x.first, x.spray, x.hits, x.head, x.shots, x.ttd, x.xhair, x.reaction]);
+        .map(([num, x]) => [
+          num,
+          x.stop,
+          x.first,
+          x.spray,
+          x.hits,
+          x.head,
+          x.shots,
+          x.ttd,
+          x.xhair,
+          x.reaction,
+          x.preAim,
+          x.convergence,
+          x.convergenceEligible,
+          x.landingInstant,
+          x.landingFast
+        ]);
       const byClass = Object.fromEntries(
         Object.entries(counts.byClass).map(([k, x]) => [
           k,
@@ -763,11 +807,18 @@ function aimTotals(facts, steamid) {
     xhair: counts.xhair.map(v => Math.round(v * 10) / 10),
     preAim: median(counts.preAim),
     preAimN: counts.preAim.length,
+    preAimSamples: counts.preAim,
     ttdSub100: ratio(counts.ttd.filter(ms => ms <= 100).length, counts.ttd.length),
     convergence: counts.convergence,
     convergenceN: counts.convergence.length,
+    convergenceEligibleN: counts.convergenceEligible,
+    convergenceShare: ratio(counts.convergence.length, counts.convergenceEligible),
+    convergenceStrongN: counts.convergence.filter(x => x.class === 'strong').length,
+    convergenceSubtleN: counts.convergence.filter(x => x.class === 'subtle').length,
     landingInstant: counts.landingInstant,
     landingInstantN: counts.landingInstant.length,
+    landingInstantShare: ratio(counts.landingInstant.length, counts.reaction.length),
+    landingFast: counts.landingFast,
     landingFastN: counts.landingFast.length,
     los: !!facts.los
   };

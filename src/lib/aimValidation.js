@@ -13,7 +13,9 @@ const RANGES = {
   headHits: [0, 1],
   fastReactions: [0, 1],
   preAim: [0, 180],
-  ttdSub100: [0, 1]
+  ttdSub100: [0, 1],
+  convergenceShare: [0, 1],
+  landingInstantShare: [0, 1]
 };
 const KIN_RANGES = {
   flickDeg: [0, 180],
@@ -96,15 +98,54 @@ function checkPlayer(player, issues, los) {
     ['counterStrafe', 'counterStrafeN'],
     ['firstBullet', 'firstBulletN'],
     ['spray', 'sprayN'],
-    ['preAim', 'preAimN']
+    ['preAim', 'preAimN'],
+    ['ttdSub100', 'timeToDamageN'],
+    ['convergenceShare', 'convergenceEligibleN'],
+    ['landingInstantShare', 'reactionN']
   ]) {
     if (player[key] != null && !(player[nKey] > 0)) issues.push(`${tag}: ${key} has a value without samples`);
     if (player[nKey] != null && (!Number.isInteger(player[nKey]) || player[nKey] < 0))
       issues.push(`${tag}: ${nKey} is not a non-negative integer: ${player[nKey]}`);
   }
-  for (const key of ['convergenceN', 'landingInstantN', 'landingFastN']) {
+  for (const key of [
+    'convergenceN',
+    'convergenceEligibleN',
+    'convergenceStrongN',
+    'convergenceSubtleN',
+    'landingInstantN',
+    'landingFastN'
+  ]) {
     const v = player[key];
     if (v != null && (!Number.isInteger(v) || v < 0)) issues.push(`${tag}: ${key} is not a non-negative integer: ${v}`);
+  }
+  if (player.convergenceN != null && player.convergenceEligibleN != null && player.convergenceN > player.convergenceEligibleN)
+    issues.push(`${tag}: convergenceN (${player.convergenceN}) > convergenceEligibleN (${player.convergenceEligibleN})`);
+  if (
+    player.convergenceN != null &&
+    player.convergenceStrongN != null &&
+    player.convergenceSubtleN != null &&
+    player.convergenceStrongN + player.convergenceSubtleN !== player.convergenceN
+  )
+    issues.push(`${tag}: convergenceStrongN + convergenceSubtleN != convergenceN`);
+  if (player.landingInstantN != null && player.reactionN != null && player.landingInstantN > player.reactionN)
+    issues.push(`${tag}: landingInstantN (${player.landingInstantN}) > reactionN (${player.reactionN})`);
+  if (player.landingFastN != null && player.landingInstantN != null && player.landingFastN < player.landingInstantN)
+    issues.push(`${tag}: landingFastN (${player.landingFastN}) < landingInstantN (${player.landingInstantN})`);
+  if (player.rounds !== undefined) {
+    if (!Array.isArray(player.rounds)) issues.push(`${tag}: rounds is not an array`);
+    else {
+      for (const row of player.rounds) {
+        if (!Array.isArray(row) || row.length < 15) {
+          issues.push(`${tag}: rounds row must have 15 entries`);
+          continue;
+        }
+        for (const idx of [7, 8, 9, 10, 11, 13, 14]) {
+          if (!Array.isArray(row[idx])) issues.push(`${tag}: rounds row[${idx}] is not an array`);
+        }
+        if (!Number.isInteger(row[12]) || row[12] < 0)
+          issues.push(`${tag}: rounds row[12] convergenceEligible is not a non-negative integer`);
+      }
+    }
   }
   if (player.hits > player.shots) issues.push(`${tag}: hits (${player.hits}) > shots (${player.shots})`);
   if (!los && Object.keys(player.odd || {}).length) issues.push(`${tag}: radar fallback raised anomaly warnings`);
@@ -143,13 +184,30 @@ function validateAimFacts({ file = null, core, aim, mySteamId = null } = {}) {
     preAimN: p.preAimN,
     ttdSub100: p.ttdSub100,
     convergenceN: p.convergenceN,
+    convergenceEligibleN: p.convergenceEligibleN,
+    convergenceShare: p.convergenceShare,
+    convergenceStrongN: p.convergenceStrongN,
+    convergenceSubtleN: p.convergenceSubtleN,
     landingInstantN: p.landingInstantN,
+    landingFastN: p.landingFastN,
+    landingInstantShare: p.landingInstantShare,
+    rounds: p.rounds,
     odd: p.odd
   }));
   for (const p of players) checkPlayer(p, issues, los);
   checkKinematics(aim, issues);
   const totals = core.players.map(cp => aimTotals(aim, cp.steamid)).filter(Boolean);
   if (totals.some(t => t.los !== los)) issues.push('aimTotals los flag does not match facts.los');
+  for (const t of totals) {
+    if (!Array.isArray(t.convergence) || t.convergenceN !== t.convergence.length)
+      issues.push('aimTotals convergenceN does not match convergence list');
+    if (t.convergenceN > (t.convergenceEligibleN ?? 0)) issues.push('aimTotals convergenceN > convergenceEligibleN');
+    for (const c of Array.isArray(t.convergence) ? t.convergence : [])
+      if (!c || (c.class !== 'strong' && c.class !== 'subtle')) issues.push(`aimTotals convergence has invalid class: ${c?.class}`);
+    if (!Array.isArray(t.landingInstant) || t.landingInstantN !== t.landingInstant.length)
+      issues.push('aimTotals landingInstantN does not match landingInstant list');
+    if (t.preAim != null && !(t.preAimN > 0)) issues.push('aimTotals preAim has a value without samples');
+  }
   const pooled = {
     reaction: totals.flatMap(t => t.reaction).sort((a, b) => a - b),
     ttd: totals.flatMap(t => t.ttd).sort((a, b) => a - b),

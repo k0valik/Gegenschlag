@@ -59,7 +59,11 @@ const INFO_TAGS = {
   review_fast_reaction: 'Fast reaction flag',
   review_snap: 'Snap aim flag',
   review_aim_lock: 'Aim-lock flag',
-  review_mouse_mismatch: 'Mouse mismatch flag'
+  review_mouse_mismatch: 'Mouse mismatch flag',
+  review_pre_aim: 'Pre-aim flag',
+  review_convergence: 'Convergence flag',
+  review_landing: 'First-tick landing flag',
+  review_fast_ttd: 'Instant damage flag'
 };
 const MULTIKILL = /^(2k|3k|4k|5k|ace)$/;
 

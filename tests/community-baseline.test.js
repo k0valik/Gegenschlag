@@ -417,6 +417,147 @@ test('deriveReviewEvents flags aligned timing/snap/aim-lock signals with evidenc
   assert.equal(fastOnlyFlags.length, 0);
 });
 
+function makeEvidenceDemos(count = 25) {
+  const demos = [];
+  for (let i = 0; i < count; i++) {
+    const facts = makePlayerFacts({ reactionMs: [16, 320, 330, 340, 350], headErr: 5 + (i % 4), hit: 1, ttdTicks: 20 });
+    facts.pre = Array.from({ length: 20 }, (_, j) => 5 + (i % 5) + (j % 3) * 0.5);
+    facts.eng = facts.eng.map((e, j) => [e[0], e[1], e[2], e[3], 3 + (j % 4) * 17, e[5], e[6]]);
+    facts.kin = facts.kin.map((k, j) => ({
+      ...k,
+      snapStepDeg: j % 5 === 0 ? 8 : 2,
+      snapBeforeErrDeg: j % 5 === 0 ? 10 : 2,
+      snapAfterErrDeg: j % 5 === 0 ? 0.2 : 1.6,
+      snapFinalErrDeg: j % 5 === 0 ? 0.2 : 1.6,
+      snapJitterFlips: j % 5 === 0 ? 0 : 1
+    }));
+    demos.push({ id: `ev-${i}`, core: makeCore({ players: [P1, E1] }), aim: makeAim({ players: { [P1]: facts } }) });
+  }
+  return demos;
+}
+
+test('baseline pools geometry-backed evidence metrics with sample gates, provenance and version bumps', () => {
+  const demos = makeEvidenceDemos(25);
+  demos.push({
+    id: 'radar-ev',
+    core: makeCore({ players: [P1, E1] }),
+    aim: makeAim({ los: false, players: { [P1]: { shots: [], eng: [], kin: [], pre: [] } } })
+  });
+  const baseline = buildBaseline({ demos });
+  assert.equal(BASELINE_VERSION, 2);
+  assert.equal(baseline.version, 2);
+  assert.equal(baseline.aimVersion, AIM_VERSION);
+  assert.equal(baseline.demos.geometry, 25);
+  assert.equal(baseline.demos.radarExcluded, 1);
+  assert.equal(baseline.sampleCounts.preAim, 25 * 20);
+  assert.equal(baseline.sampleCounts.convergenceEligible, 25 * 20);
+  assert.equal(baseline.sampleCounts.convergence, 25 * 4);
+  assert.equal(baseline.sampleCounts.landing, 25 * 20);
+  assert.equal(baseline.sampleCounts.landingInstant, 25 * 4);
+  assert.equal(baseline.sampleCounts.ttdSub100, 25 * 20);
+  assert.equal(baseline.playerMatch.preAim.n, 25);
+  assert.equal(baseline.playerMatch.convergenceShare.n, 25);
+  assert.equal(baseline.playerMatch.landingInstantShare.n, 25);
+  assert.equal(baseline.playerMatch.ttdSub100.n, 25);
+  assert(baseline.playerMatch.preAim.median > 0);
+  assert.equal(baseline.playerMatch.convergenceShare.median, 0.2);
+  assert.equal(baseline.playerMatch.landingInstantShare.median, 0.2);
+  assert.equal(baseline.playerMatch.ttdSub100.median, 0.25);
+  assert(baseline.caveatKeys.includes('evidence_context'));
+  const summary = baselineSummary(baseline);
+  assert.equal(summary.samples.preAim.values, undefined);
+  assert.equal(summary.samples.preAim.n, 500);
+  assert.equal(summary.playerMatch.preAim.n, 25);
+  assert.equal(summary.sampleCounts.landingInstant, 100);
+
+  const sample = playerAimSamples(demos[0].aim, demos[0].core, P1);
+  assert.equal(sample.preAim.length, 20);
+  assert.equal(sample.convergenceEligible, 20);
+  assert.equal(sample.convergenceN, 4);
+  assert.equal(sample.landingInstantN, 4);
+  assert.equal(sample.landingFastN, 4);
+  const cmp = comparePlayerToBaseline({ baseline, samples: [sample], steamid: P1, name: 'Player One' });
+  assert.equal(cmp.available, true);
+  for (const key of ['preAim', 'convergenceShare', 'landingInstantShare', 'ttdSub100']) {
+    assert.equal(cmp.metrics[key].available, true, `${key} available`);
+    assert.equal(cmp.metrics[key].n, 20);
+    assert.equal(cmp.metrics[key].poolN, 25);
+  }
+  assert(cmp.metrics.preAim.percentile <= 0.25, 'low pre-aim sits at the low end of the local pool');
+  assert.equal(cmp.metrics.convergenceShare.value, 0.2);
+  assert.equal(cmp.sampleCounts.preAim, 20);
+  assert.equal(cmp.sampleCounts.convergenceEligible, 20);
+  assert.equal(cmp.sampleCounts.landingInstant, 4);
+  assert.equal(cmp.sampleCounts.ttdSub100, 20);
+  assert.equal(cmp.provenance.baselineVersion, 2);
+  assert(cmp.provenance.aimVersion, AIM_VERSION);
+});
+
+test('review flags consume pre-aim, convergence, landing and sub-100 ms evidence with local context', () => {
+  const baseline = buildBaseline({ demos: makeEvidenceDemos(25) });
+  assert.equal(REVIEW_FLAGS_VERSION, 2);
+  const core = makeCore({ players: [P1, E1] });
+  const facts = makePlayerFacts({ reactionMs: [16, 320, 330, 340, 350], headErr: 5, hit: 2, ttdTicks: 3 });
+  facts.pre = [0.5, ...Array.from({ length: 19 }, (_, j) => 8 + j * 0.2)];
+  facts.eng = facts.eng.map(e => [e[0], e[1], e[2], e[3], 3, 1, 1]);
+  facts.kin = facts.kin.map((k, j) => ({
+    ...k,
+    snapStepDeg: j === 0 ? 8 : 2,
+    snapBeforeErrDeg: j === 0 ? 10 : 2,
+    snapAfterErrDeg: j === 0 ? 0.2 : 1.6,
+    snapFinalErrDeg: j === 0 ? 0.2 : 1.6,
+    snapJitterFlips: j === 0 ? 0 : 1,
+    ...(j === 0
+      ? {
+          flickDeg: 30,
+          pathDeg: 32,
+          peakVelDegS: 1200,
+          peakAccelDegS2: 12000,
+          steadyFraction: 1,
+          shotHeadErrDeg: 0.4,
+          turnToMouseRatio: 2.5,
+          mouseDeg: 12
+        }
+      : {})
+  }));
+  const aim = makeAim({ players: { [P1]: facts } });
+  const flags = deriveReviewEvents({ baseline, demoId: 'demo-evidence', core, aim });
+  assert.equal(flags.length, 1);
+  const flag = flags[0];
+  assert.equal(flag.version, 2);
+  const keys = new Set(flag.signals.map(s => s.key));
+  for (const key of ['pre_aim', 'convergence', 'instant_landing', 'fast_ttd']) assert(keys.has(key), `${key} signal present`);
+  const conv = flag.signals.find(s => s.key === 'convergence');
+  assert.equal(conv.convergenceClass, 'strong');
+  assert.equal(conv.beforeErrDeg, 10);
+  assert.equal(conv.afterErrDeg, 0.2);
+  assert.equal(flag.preAimDeg, 0.5);
+  assert.equal(flag.convergenceClass, 'strong');
+  assert.equal(flag.landingInstant, true);
+  assert.equal(flag.ttdSub100, true);
+  assert.equal(flag.provenance.visibility, 'geometry');
+  assert.equal(flag.provenance.baselineVersion, 2);
+  assert.equal(flag.provenance.aimVersion, AIM_VERSION);
+  assert(flag.provenance.sampleCounts.preAim > 0);
+  assert(flag.provenance.sampleCounts.convergence > 0);
+  assert(flag.provenance.sampleCounts.ttdSub100 > 0);
+  assert.match(flag.summary, /snap convergence/i);
+  assert.match(flag.summary, /first-tick landed hit/i);
+  assert(!/cheater|ban/i.test(flag.summary));
+
+  // Single-engagement pre-aim with too few pre samples is ignored; no other combo fires.
+  const sparse = makePlayerFacts({ n: 5, reactionMs: 320, headErr: 8, hit: 0, ttdTicks: 20 });
+  sparse.pre = [0.5, 8, 9, 10, 11];
+  sparse.kin = sparse.kin.map(k => ({ ...k, snapJitterFlips: 1 }));
+  const sparseFlags = deriveReviewEvents({
+    baseline,
+    demoId: 'demo-sparse',
+    core: makeCore({ players: [P1, E1] }),
+    aim: makeAim({ players: { [P1]: sparse } })
+  });
+  assert.equal(sparseFlags.length, 0);
+});
+
 test('review flags merge into candidates without changing normal frag scoring and flow through recording/export', async () => {
   const baseline = buildBaseline({ demos: makeBaselineDemos(25) });
   const core = makeCore({
@@ -810,9 +951,78 @@ test('community baseline UI module renders comparison cards and flag evidence wi
         level: 'typical',
         confidence: 'low',
         baseline: { median: 1.2, p25: 1, p75: 1.5 }
+      },
+      preAim: {
+        key: 'preAim',
+        value: 4,
+        n: 20,
+        minSamples: 10,
+        poolN: 25,
+        low: true,
+        available: true,
+        percentile: 0.5,
+        directionPercentile: 0.5,
+        robustZ: 0,
+        level: 'typical',
+        confidence: 'low',
+        baseline: { median: 5, p25: 4, p75: 6 }
+      },
+      convergenceShare: {
+        key: 'convergenceShare',
+        value: 0.2,
+        n: 20,
+        minSamples: 10,
+        poolN: 25,
+        low: false,
+        available: true,
+        percentile: 0.5,
+        directionPercentile: 0.5,
+        robustZ: 0,
+        level: 'typical',
+        confidence: 'low',
+        baseline: { median: 0.2, p25: 0.1, p75: 0.25 }
+      },
+      landingInstantShare: {
+        key: 'landingInstantShare',
+        value: 0.1,
+        n: 20,
+        minSamples: 15,
+        poolN: 25,
+        low: false,
+        available: true,
+        percentile: 0.5,
+        directionPercentile: 0.5,
+        robustZ: 0,
+        level: 'typical',
+        confidence: 'low',
+        baseline: { median: 0.1, p25: 0.05, p75: 0.15 }
+      },
+      ttdSub100: {
+        key: 'ttdSub100',
+        value: 0.25,
+        n: 20,
+        minSamples: 10,
+        poolN: 25,
+        low: false,
+        available: true,
+        percentile: 0.5,
+        directionPercentile: 0.5,
+        robustZ: 0,
+        level: 'typical',
+        confidence: 'low',
+        baseline: { median: 0.25, p25: 0.2, p75: 0.3 }
       }
     },
-    sampleCounts: { reaction: 20, timeToDamage: 20, crosshair: 20, kinematics: 20 },
+    sampleCounts: {
+      reaction: 20,
+      timeToDamage: 20,
+      crosshair: 20,
+      preAim: 20,
+      convergence: 4,
+      landing: 20,
+      ttdSub100: 20,
+      kinematics: 20
+    },
     weaponContexts: {
       rifle: {
         metrics: {
@@ -838,6 +1048,8 @@ test('community baseline UI module renders comparison cards and flag evidence wi
     confidence: 'medium',
     signals: [
       { key: 'fast_reaction', tier: 'very', value: 47, unit: 'ms' },
+      { key: 'convergence', convergenceClass: 'strong', value: 8, unit: '°', beforeErrDeg: 10, afterErrDeg: 0.2 },
+      { key: 'pre_aim', value: 3.5, unit: '°' },
       { key: 'hit', value: 2, headshot: true }
     ],
     provenance: { baselineVersion: 1, aimVersion: 3 }
@@ -848,6 +1060,8 @@ test('community baseline UI module renders comparison cards and flag evidence wi
   const evidence = ui.flagEvidence(hl);
   assert.equal(evidence.attrs.class, 'cb-flag-evidence');
   assert(JSON.stringify(evidence).includes('communityBaseline.signal_very_fast_reaction'));
+  assert(JSON.stringify(evidence).includes('communityBaseline.signal_convergence_strong'));
+  assert(JSON.stringify(evidence).includes('communityBaseline.signal_pre_aim'));
   assert.equal(ui.flagClass(hl), 'flagged');
   assert.equal(ui.flagClass({}), '');
 });

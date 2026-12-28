@@ -109,7 +109,7 @@ const facts = () => {
     aliveTicks: 40000,
     kills: 5,
     hs: 2,
-    snaps: { list: [] },
+    snaps: { big: 0, list: [] },
     hidden: { on: 0, n: 0, tracks: [] },
     contact: { on: 0, n: 0, list: [] },
     wallHits: []
@@ -184,11 +184,84 @@ test('hidden tracking requires target motion and pre-aimed-from-cover is counted
   const scored = scoreIntegrity(f, core, A).players.find(p => p.steamid === A);
   const hp = scored.signals.find(s => s.key === 'hiddenPreaim');
   assert.equal(hp.value, 2);
-  assert.equal(hp.level, 'very');
+  assert.equal(hp.level, 'unusual');
+  assert.equal(hp.display, '2 of 25 cover appearances');
   assert.equal(scored.signals.find(s => s.key === 'tracking').value, 0);
   const m = scored.moments.find(x => x.kind === 'contact');
   assert.equal(m.strong, true);
   assert.match(m.text, /behind cover for 1\.4 s/);
+
+  // One contact stays normal even with enough appearances; too few appearances is unavailable.
+  const one = facts();
+  one.players[A].contact = { n: 25, on: 1, fromHidden: 1, list: [] };
+  const oneHp = scoreIntegrity(one, core, A)
+    .players.find(p => p.steamid === A)
+    .signals.find(s => s.key === 'hiddenPreaim');
+  assert.equal(oneHp.value, 1);
+  assert.equal(oneHp.level, 'normal');
+  const lowDenominator = facts();
+  lowDenominator.players[A].contact = { n: 19, on: 5, fromHidden: 3, list: [] };
+  const lowHp = scoreIntegrity(lowDenominator, core, A)
+    .players.find(p => p.steamid === A)
+    .signals.find(s => s.key === 'hiddenPreaim');
+  assert.equal(lowHp.value, null);
+  assert.equal(lowHp.level, 'normal');
+  assert.equal(lowHp.display, '—');
+  assert.equal(lowDenominator.players[A].contact.fromHidden, 3, 'raw count stays in facts');
+  const three = facts();
+  three.players[A].contact = { n: 25, on: 5, fromHidden: 3, list: [] };
+  const threeHp = scoreIntegrity(three, core, A)
+    .players.find(p => p.steamid === A)
+    .signals.find(s => s.key === 'hiddenPreaim');
+  assert.equal(threeHp.level, 'very');
+});
+
+test('isolated no-mouse snaps consume beforeErr/isolated, are sample-gated and enrich snap moments', () => {
+  const f = facts();
+  const snap = over => ({
+    tick: 1000,
+    deg: 12,
+    mouse: 0.4,
+    target: C,
+    err: 0.4,
+    beforeErr: 9,
+    isolated: true,
+    shot: true,
+    scoped: false,
+    ...over
+  });
+  f.players[A].snaps = {
+    big: 12,
+    list: [
+      snap({ tick: 1000 }), // clean isolated snap
+      snap({ tick: 1100, isolated: false }), // neighboring motion: not clean
+      snap({ tick: 1200, beforeErr: 0.5 }), // did not start off target
+      snap({ tick: 1300, err: 4 }) // did not land on target
+    ]
+  };
+  const scored = scoreIntegrity(f, core, A).players.find(p => p.steamid === A);
+  const iso = scored.signals.find(s => s.key === 'isolatedSnaps');
+  assert.equal(iso.value, 1);
+  assert.equal(iso.level, 'normal');
+  const moment = scored.moments.find(m => m.kind === 'snap' && m.tick === 1000);
+  assert.equal(moment.isolated, true);
+  assert.equal(moment.beforeErr, 9);
+  assert.match(moment.text, /9° → 0\.4° aim error/);
+  assert.match(moment.text, /on a quiet tick/);
+
+  f.players[A].snaps.list.push(snap({ tick: 1400 }));
+  const two = scoreIntegrity(f, core, A).players.find(p => p.steamid === A);
+  assert.equal(two.signals.find(s => s.key === 'isolatedSnaps').value, 2);
+  assert.equal(two.signals.find(s => s.key === 'isolatedSnaps').level, 'unusual');
+
+  const lowSample = facts();
+  lowSample.players[A].snaps = { big: 9, list: [snap({ tick: 1000 }), snap({ tick: 1400 })] };
+  const low = scoreIntegrity(lowSample, core, A)
+    .players.find(p => p.steamid === A)
+    .signals.find(s => s.key === 'isolatedSnaps');
+  assert.equal(low.value, null);
+  assert.equal(low.level, 'normal');
+  assert.equal(lowSample.players[A].snaps.list[0].isolated, true, 'raw snap facts stay untouched');
 });
 
 test('irregular kill context counts only risky enemy gun kills and needs a sample gate', () => {

@@ -14397,6 +14397,22 @@
       "en": "Turn / mouse ratio",
       "hu": "Fordulás / egér arány"
     },
+    "metric_pre_aim": {
+      "en": "Pre-visibility aim",
+      "hu": "Láthatóság előtti célzás"
+    },
+    "metric_convergence": {
+      "en": "Snap convergence share",
+      "hu": "Snap-konvergencia arány"
+    },
+    "metric_landing": {
+      "en": "First-tick landing share",
+      "hu": "Első tickes találat arány"
+    },
+    "metric_ttd_sub100": {
+      "en": "Sub-100 ms damage share",
+      "hu": "100 ms alatti sebzés arány"
+    },
     "dir_faster": {
       "en": "faster than {dir}% of local pool",
       "hu": "gyorsabb, mint a helyi pool {dir}%-a"
@@ -14468,6 +14484,10 @@
     "caveat_smoke_doors": {
       "en": "Smoke/door states and lag-compensated positions can shift appearance timing by a few ticks.",
       "hu": "A füst/ajtó állapotok és a lag-kompenzált pozíciók néhány tickkel eltolhatják a megjelenés időzítését."
+    },
+    "caveat_evidence_context": {
+      "en": "Pre-aim, snap convergence, first-tick landing and sub-100 ms damage can come from holding common angles, pre-firing, AWP/Scout aim or luck; they are provisional geometry-backed context, not proof.",
+      "hu": "A láthatóság előtti célzás, a snap-konvergencia, az első tickes találat és a 100 ms alatti sebzés jöhet szokásos szögek tartásából, prefire-ből, AWP/Scout célzásból vagy szerencséből; ezek ideiglenes, geometria-alapú kontextusok, nem bizonyítékok."
     },
     "caveat_not_proof": {
       "en": "Not proof: a review flag is a local-pool outlier worth inspecting, never an automatic accusation.",
@@ -14542,8 +14562,8 @@
       "hu": "Helyi pool összehasonlítás"
     },
     "card_samples": {
-      "en": "{reaction} reaction · {ttd} TTD · {crosshair} crosshair samples",
-      "hu": "{reaction} reakció · {ttd} TTD · {crosshair} crosshair minta"
+      "en": "{reaction} reaction · {ttd} TTD · {crosshair} crosshair · {preAim} pre-aim · {convergence} convergence · {landing} landing · {ttdSub100} sub-100 ms samples",
+      "hu": "{reaction} reakció · {ttd} TTD · {crosshair} crosshair · {preAim} pre-aim · {convergence} konvergencia · {landing} landolás · {ttdSub100} 100 ms alatti minta"
     },
     "outlier_count": {
       "en": "{n} outlier",
@@ -14557,6 +14577,10 @@
       "en": "Snap & aim-lock",
       "hu": "Snap és aim-lock"
     },
+    "evidence_geometry": {
+      "en": "Geometry-backed evidence (provisional)",
+      "hu": "Geometria-alapú bizonyítékok (ideiglenes)"
+    },
     "local_only_not_proof": {
       "en": "Local pool only · not proof",
       "hu": "Csak helyi pool · nem bizonyíték"
@@ -14566,8 +14590,8 @@
       "hu": "Baseline v{baseline} · AIM v{aim} · {demos} geometria demo"
     },
     "baseline_line": {
-      "en": "{geometry}/{total} geometry demos · {playerMatches} player-matches · {reaction} reaction, {ttd} TTD, {crosshair} crosshair samples",
-      "hu": "{geometry}/{total} geometria demo · {playerMatches} játékos-meccs · {reaction} reakció, {ttd} TTD, {crosshair} crosshair minta"
+      "en": "{geometry}/{total} geometry demos · {playerMatches} player-matches · {reaction} reaction, {ttd} TTD, {crosshair} crosshair, {preAim} pre-aim, {convergence} convergence, {landing} landing, {ttdSub100} sub-100 ms samples",
+      "hu": "{geometry}/{total} geometria demo · {playerMatches} játékos-meccs · {reaction} reakció, {ttd} TTD, {crosshair} crosshair, {preAim} pre-aim, {convergence} konvergencia, {landing} landolás, {ttdSub100} 100 ms alatti minta"
     },
     "no_aim": {
       "en": "No aim facts yet for these matches. Run Aim analysis on the matches to compare with the local pool.",
@@ -14669,6 +14693,26 @@
       "en": "Hit",
       "hu": "Találat"
     },
+    "signal_pre_aim": {
+      "en": "Low pre-aim {value}°",
+      "hu": "Alacsony pre-aim {value}°"
+    },
+    "signal_convergence_strong": {
+      "en": "Strong snap convergence {value}° ({before}° → {after}°)",
+      "hu": "Erős snap-konvergencia {value}° ({before}° → {after}°)"
+    },
+    "signal_convergence_subtle": {
+      "en": "Subtle snap convergence {value}° ({before}° → {after}°)",
+      "hu": "Finom snap-konvergencia {value}° ({before}° → {after}°)"
+    },
+    "signal_instant_landing": {
+      "en": "First-tick landed hit {ms} ms",
+      "hu": "Első tickes találat {ms} ms"
+    },
+    "signal_fast_ttd": {
+      "en": "Sub-100 ms damage {ms} ms",
+      "hu": "100 ms alatti sebzés {ms} ms"
+    },
     "signal_repeated": {
       "en": "Repeated pattern ({n} in match)",
       "hu": "Ismétlődő minta ({n} a meccsben)"
@@ -14705,6 +14749,22 @@
       "en": "Mouse mismatch flag",
       "hu": "Egér-eltérés flag"
     },
+    "tag_pre_aim_flag": {
+      "en": "Pre-aim flag",
+      "hu": "Pre-aim flag"
+    },
+    "tag_convergence_flag": {
+      "en": "Convergence flag",
+      "hu": "Konvergencia flag"
+    },
+    "tag_landing_flag": {
+      "en": "First-tick landing flag",
+      "hu": "Első tickes találat flag"
+    },
+    "tag_fast_ttd_flag": {
+      "en": "Instant damage flag",
+      "hu": "Azonnali sebzés flag"
+    },
     "tag_tip_review_flag": {
       "en": "Local-pool review flag: aligned timing/snap/aim-lock signals worth a look. Not proof.",
       "hu": "Helyi pool review flag: összehangolt timing/snap/aim-lock jelek, érdemes megnézni. Nem bizonyíték."
@@ -14724,6 +14784,22 @@
     "tag_tip_mouse_mismatch_flag": {
       "en": "Review flag with more view turn than recorded mouse movement.",
       "hu": "Review flag több nézetfordulással, mint a rögzített egérmozgás."
+    },
+    "tag_tip_pre_aim_flag": {
+      "en": "Review flag with unusually close pre-visibility aim for the local pool.",
+      "hu": "Review flag szokatlanul közeli láthatóság előtti célzással a helyi poolhoz képest."
+    },
+    "tag_tip_convergence_flag": {
+      "en": "Review flag with strong or subtle single-step snap convergence.",
+      "hu": "Review flag erős vagy finom egy lépéses snap-konvergenciával."
+    },
+    "tag_tip_landing_flag": {
+      "en": "Review flag with a landed first-tick reaction shot.",
+      "hu": "Review flag első tickes, találó reakció lövéssel."
+    },
+    "tag_tip_fast_ttd_flag": {
+      "en": "Review flag with sub-100 ms first damage in the local pool context.",
+      "hu": "Review flag 100 ms alatti első sebzéssel a helyi pool kontextusában."
     }
   },
   "aim_metrics": {
