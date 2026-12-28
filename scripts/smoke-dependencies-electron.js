@@ -74,7 +74,8 @@ function main() {
     ok: true,
     platform: process.platform,
     electron: (() => {
-      const r = spawnSync(electronBinary, ['--version'], { encoding: 'utf8' });
+      // --no-sandbox avoids the SUID-sandbox SIGTRAP/core dump on Linux version probes.
+      const r = spawnSync(electronBinary, ['--version', '--no-sandbox'], { encoding: 'utf8', timeout: 30000 });
       return (r.stdout || '').trim();
     })(),
     screenshots: {},
