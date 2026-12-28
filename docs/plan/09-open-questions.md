@@ -68,13 +68,10 @@ system OBS fallback; keep external-process isolation and version warnings.
 
 ## 6b. Economy companion UI/UX rework (deferred)
 
-The Economy companion/popout currently surfaces protocol/debug/machine-readable data intended for
-LLM/agent consumption rather than a human-facing product UI. Once the live economy engine protocol
-and companion feature set are finalized, treat this as one substantial UI/UX rework: define the
-human-facing information hierarchy and labels, replace raw agent-oriented dumps as the default view
-(keep raw protocol/debug data behind an explicit diagnostic/export path), and review visual polish
-in both the main Economy page and compact popout. Do not treat the present companion layout/content
-as final. Track as a follow-up to the live-economy stabilization work.
+Tracked as a TODO in [`../../GGSC_TODO.md`](../../GGSC_TODO.md): the current companion/popout shows
+machine/agent-oriented debug data and needs a human-facing UI/UX pass after the live economy
+protocol is finalized.
+
 
 ## 7. Archive policy
 

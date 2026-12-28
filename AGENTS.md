@@ -14,8 +14,9 @@
   - [`docs/plan/06-ci-packaging-release.md`](docs/plan/06-ci-packaging-release.md) — CI/release/pinning.
   - [`docs/plan/07-bootstrap-migration.md`](docs/plan/07-bootstrap-migration.md) — phased checklist.
   - [`docs/plan/09-open-questions.md`](docs/plan/09-open-questions.md) — remaining decisions.
-  - [`GGSC_TODO.md`](GGSC_TODO.md) — Steam GC recent-match downloads/task notes.
+  - [`GGSC_TODO.md`](GGSC_TODO.md) — TODO/task tracker (put TODOs here, not in this guide).
 - **Current phase:** fresh-repo bootstrap/reorganization and verification. We are moving/trimming files, not preserving old history. Static reading/editing is the default; run targeted verification for substantial changes.
+- **TODOs:** track follow-ups/tasks/TODOs in [`GGSC_TODO.md`](GGSC_TODO.md); keep this guide stable and do not add per-task/current-change notes here.
 - **Verification scripts are expensive:** do not run every test/smoke/build script all the time (especially `pnpm run smoke:local`, full screenshot sweeps, release dry runs, and Rust builds). Reserve them for substantial changes or when the user asks; select the smallest relevant script for the change (targeted `node --test` / `pnpm run test`, targeted screenshot pages, or the relevant smoke from `README.md`).
 - **Hard rules:**
   - No backwards compatibility, no schema/data migrations, no deprecation shims. Clean new install identity (`Gegenschlag`).
@@ -35,6 +36,5 @@
   - Compile-time deps: workspace dependency table + Cargo/pnpm lockfiles (target one version policy).
   - Runtime external tools/assets (HLAE, FFmpeg, geometry, OBS, OCR/MNN, optional ReShade): one embedded release manifest + one Electron-main downloader/verifier/atomic installer under a single userData dependencies root. Sidecars must not own downloads/updates. Do not bundle these in the installer unless a feature requires it.
   - OBS is managed as a pinned external release per platform (Windows + Ubuntu/Linux); invoked as an external GPL-2.0 process, never linked.
-  - Steam GC recent-match downloads (`steamGc`): see [`GGSC_TODO.md`](GGSC_TODO.md).
 - **Code organization:** Keep Electron `src/main.js` and `src/renderer/app.js` as thin composition roots; put new logic in focused modules with explicit responsibilities and focused regression/characterization tests. Prefer behavior-level tests over brittle source slicing. Keep `docs/plan` up to date for substantial architecture changes.
 - **Tooling:** pnpm only (`pnpm install`, `pnpm check`); exact pins where practical; lockfile committed. Current root `Cargo.toml` is a workspace skeleton with `crates/engine`, `crates/recording`, `replay`, and `tools/map-export`; path rewiring and manifest cleanup are in progress. Do not run toolchain/build commands during bootstrap unless asked.

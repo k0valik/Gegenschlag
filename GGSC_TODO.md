@@ -1,8 +1,8 @@
-# GGSC_TODO
+# Gegenschlag TODO tracker
 
-Task tracker for Game Coordinator / recent official match download behavior.
+Track tasks, follow-ups and TODO items here instead of editing `AGENTS.md`.
 
-## Current status
+## Steam GC recent-match downloads (pending decision)
 
 - **Re-evaluation (2026-12-28):** The owner is considering dropping the Steam DLL reuse / recent-GC
   automatic match download path because it may not be worth the security/maintenance risk.
@@ -12,9 +12,9 @@ Task tracker for Game Coordinator / recent official match download behavior.
   Coordinator for `RecentUserGames` and downloading the `.dem` + `.info` files into the local CS2
   replays folder.
 - If dropped: remove GC mode/`gcWorker.js`, `koffi`, `capabilities.steamGc`, related UI strings/tests,
-  and archive/remove this TODO.
+  and archive/remove this section.
 
-## TODO: Linux feasibility for recent official matches
+## Steam GC — Linux feasibility (only if retained)
 
 - [ ] Investigate whether the same recent-official-match flow can work on Linux.
   - Check whether Valve ships a Linux Steam API shared library usable by `koffi`/FFI (e.g.
@@ -31,3 +31,22 @@ Task tracker for Game Coordinator / recent official match download behavior.
       platforms once implemented.
 - [ ] Revisit after the monorepo dependency/parser pass; don't let this block the initial Windows
       path migration.
+
+## Economy companion UI/UX rework (deferred)
+
+The Economy companion/popout currently surfaces protocol/debug/machine-readable data intended for
+LLM/agent consumption rather than a human-facing product UI. Once the live economy engine protocol
+and companion feature set are finalized, treat this as one substantial UI/UX rework:
+
+- [ ] Define the human-facing information hierarchy and labels.
+- [ ] Replace raw agent-oriented dumps as the default view; keep raw protocol/debug data behind an
+      explicit diagnostic/export path.
+- [ ] Review visual polish in both the main Economy page and compact popout.
+- [ ] Do not treat the present companion layout/content as final.
+
+Track this as a follow-up to the live-economy stabilization work.
+
+## Migration / rebranding cleanup
+
+- [ ] Rebrand remaining visible `DemoLab` strings/titles (window title, top bar, onboarding, Windows
+      launcher filename) to `Gegenschlag`.
