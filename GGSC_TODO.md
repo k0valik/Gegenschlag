@@ -14,8 +14,11 @@ Track tasks, follow-ups and TODO items here instead of editing `AGENTS.md`.
 - Live roster use: use SteamID64 retrieval through a native Steam worker (attach to the running
   Steam client library for Coplay, or a live GC request if `9154` answers). Do **not** initialize a
   second AppID-730 session from CS2's `steam_api64.dll` while CS2 is active — use the Steam-client
-  library path for coexistence. Group Coplay candidates by map-start/timestamp proximity, subtract
-  known local-party IDs, and keep a confidence-rated match roster ledger.
+  library path for coexistence. Coplay remains useful for recovering SteamIDs for **all**
+  participants, including friends/teammates: GSI local-party confirmation is incomplete, so do not
+  assume GSI alone gives every teammate's ID. Resolve known friend/party IDs explicitly (Steam
+  friends list, saved IDs, GSI facts, Coplay) to subtract them, group Coplay candidates by
+  map-start/timestamp proximity, and keep a confidence-rated match roster ledger.
 - OCR/name-level matching is **not** an identity source: names cannot reliably join to SteamID64
   and the feature requires SteamIDs for profile lookups. Do not add OCR name-matching to this path.
 
@@ -31,7 +34,9 @@ Track tasks, follow-ups and TODO items here instead of editing `AGENTS.md`.
       provider adapters with explicit user action/opt-in, caching/TTL, provenance and timestamps,
       and clear unknown/error states. No hidden network calls or automatic uploads.
 - [ ] During-match Economy view: display enemy players from the native SteamID roster ledger
-      (Coplay/GC/GSI local party); derive `enemy = full roster - confirmed local team`. Reconcile
+      (Coplay/GC plus explicit local-party/friend IDs; GSI is authoritative for IDs it exposes but
+      may be incomplete). Once the full roster and local-party IDs are resolved, derive
+      `enemy = full roster - local party`; otherwise keep unresolved entries labeled. Reconcile
       live entries with post-match GC/demo identities.
 - [ ] Validate whether GC `reservation.account_ids` provides an exact post-match roster from a real
       `RecentUserGames` response.

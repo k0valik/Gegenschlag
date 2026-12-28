@@ -11,8 +11,10 @@ Coordinator for `RecentUserGames`, and download `.dem`/`.info` files, and it pro
 post-match roster/reconciliation path (validate `reservation.account_ids`).
 
 Live roster identity also comes from SteamID64 retrieval through a native Steam worker (Coplay via
-the running Steam client library, or GC live request if it works), not OCR/name matching. See
-[`../../GGSC_TODO.md`](../../GGSC_TODO.md).
+the running Steam client library, or GC live request if it works), not OCR/name matching. Coplay
+remains useful for recovering SteamIDs of all match participants, including friends/teammates,
+because GSI does not reliably expose the complete local party; friend/party IDs still need to be
+resolved explicitly to subtract them. See [`../../GGSC_TODO.md`](../../GGSC_TODO.md).
 
 ## 2. `steamStorage` / inventory/investments scope
 
