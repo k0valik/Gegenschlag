@@ -6802,6 +6802,18 @@ input[type='number'] {
   background: var(--panel-3);
   color: var(--muted);
 }
+.tag.integ-convergence {
+  background: #ff4d6326;
+  color: #ff9bab;
+}
+.tag.integ-landing {
+  background: #ff4d6326;
+  color: #ff9bab;
+}
+.tag.integ-irregular {
+  background: #f5c34426;
+  color: var(--warn);
+}
 .integ-note {
   margin: -4px 0 14px;
   padding: 10px 14px;

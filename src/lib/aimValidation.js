@@ -11,7 +11,9 @@ const RANGES = {
   firstBullet: [0, 1],
   spray: [0, 1],
   headHits: [0, 1],
-  fastReactions: [0, 1]
+  fastReactions: [0, 1],
+  preAim: [0, 180],
+  ttdSub100: [0, 1]
 };
 const KIN_RANGES = {
   flickDeg: [0, 180],
@@ -27,7 +29,13 @@ const KIN_RANGES = {
   turnToMouseRatio: [0, 100000],
   shotHeadErrDeg: [0, 180],
   aimErrDeltaDeg: [-180, 180],
-  reactionMs: [0, 1500]
+  reactionMs: [0, 1500],
+  snapStepDeg: [0, 180],
+  snapBeforeErrDeg: [0, 180],
+  snapAfterErrDeg: [0, 180],
+  snapFinalErrDeg: [0, 180],
+  snapJitterFlips: [0, 1000],
+  snapWindowTicks: [0, 64]
 };
 
 function finiteOrNull(v) {
@@ -36,6 +44,18 @@ function finiteOrNull(v) {
 
 function checkKinematics(facts, issues) {
   for (const [id, f] of Object.entries(facts.players || {})) {
+    if (f.pre !== undefined) {
+      if (!Array.isArray(f.pre) || f.pre.length !== (f.eng || []).length) {
+        issues.push(`${id}: pre must be an array aligned with eng`);
+      } else {
+        for (let i = 0; i < f.pre.length; i++) {
+          const v = f.pre[i];
+          if (v == null) continue;
+          if (!Number.isFinite(v)) issues.push(`${id}: pre[${i}] is not finite (${v})`);
+          else if (v < 0 || v > 180) issues.push(`${id}: pre[${i}] out of range [0, 180]: ${v}`);
+        }
+      }
+    }
     if (f.kin === undefined) continue;
     if (!Array.isArray(f.kin) || f.kin.length !== (f.eng || []).length) {
       issues.push(`${id}: kin must be an array aligned with eng`);
@@ -75,11 +95,16 @@ function checkPlayer(player, issues, los) {
     ['crosshair', 'crosshairN'],
     ['counterStrafe', 'counterStrafeN'],
     ['firstBullet', 'firstBulletN'],
-    ['spray', 'sprayN']
+    ['spray', 'sprayN'],
+    ['preAim', 'preAimN']
   ]) {
     if (player[key] != null && !(player[nKey] > 0)) issues.push(`${tag}: ${key} has a value without samples`);
     if (player[nKey] != null && (!Number.isInteger(player[nKey]) || player[nKey] < 0))
       issues.push(`${tag}: ${nKey} is not a non-negative integer: ${player[nKey]}`);
+  }
+  for (const key of ['convergenceN', 'landingInstantN', 'landingFastN']) {
+    const v = player[key];
+    if (v != null && (!Number.isInteger(v) || v < 0)) issues.push(`${tag}: ${key} is not a non-negative integer: ${v}`);
   }
   if (player.hits > player.shots) issues.push(`${tag}: hits (${player.hits}) > shots (${player.shots})`);
   if (!los && Object.keys(player.odd || {}).length) issues.push(`${tag}: radar fallback raised anomaly warnings`);
@@ -114,6 +139,11 @@ function validateAimFacts({ file = null, core, aim, mySteamId = null } = {}) {
     timeToDamageN: p.timeToDamageN,
     crosshair: p.crosshair,
     crosshairN: p.crosshairN,
+    preAim: p.preAim,
+    preAimN: p.preAimN,
+    ttdSub100: p.ttdSub100,
+    convergenceN: p.convergenceN,
+    landingInstantN: p.landingInstantN,
     odd: p.odd
   }));
   for (const p of players) checkPlayer(p, issues, los);

@@ -17,7 +17,11 @@
 //         (units), ticks until this player first damaged them with a gun (-1 = not within 2 s), who
 //         damaged the other first with a gun (0 nobody/tie, 1 this player, 2 the enemy), who killed
 //         the other within 5 s (0, 1, 2)]
-const AIM_VERSION = 3;
+//  pre:   aligned with eng: crosshair-to-head angle 200 ms before the enemy first came into view (or
+//         null when the view/target was unavailable)
+//  kin:   aligned with eng: shot kinematics plus raw single-step convergence fields (snapStepDeg,
+//         snapBeforeErrDeg, snapAfterErrDeg, snapFinalErrDeg, snapJitterFlips, snapWindowTicks)
+const AIM_VERSION = 4;
 const SPOT_GAP_SEC = 0.5; // an enemy "comes into view" after being out of view for at least half a second
 const FRESH_SEC = 0.5; // a first bullet comes after at least half a second without shooting
 const SPRAY_SEC = 0.1875; // 12 ticks at 64 tick: shots this close together belong to one spray
@@ -33,6 +37,19 @@ const SETTLE_DEG_S = 40; // angular speed below which the view counts as settled
 const STEADY_DEG_S = 40; // angular speed below which an interval counts as steady/holding
 const REVERSAL_MIN_DEG = 0.25; // ignore micro jitter below this yaw step when counting direction changes
 const SETTLE_MAX_SEC = 0.5; // bounded post-shot settle window
+// Geometry-backed pre-visibility aim and single-step snap convergence (post-match adaptation of
+// demo-anticheat's pre-FOV lookback and AegisAC's convergence rules; see prior-art notes).
+const PRE_AIM_SEC = 0.2; // look 200 ms before an enemy first comes into view
+const CONVERGENCE_MAX_SEC = 0.5; // only the last 0.5 s before the shot
+const CONVERGENCE = Object.freeze({
+  maxSec: CONVERGENCE_MAX_SEC,
+  minStepDeg: 1.5, // subtle low-FOV snap
+  strongStepDeg: 6, // strong snap
+  strongAfterRatio: 0.08, // landing error < 8% of the prior error
+  subtleAfterRatio: 0.5, // subtle convergence halves the aim error
+  minBeforeDeg: 1.5, // must start meaningfully off target
+  maxFinalErrDeg: 1.5 // and finish on the target
+});
 
 const wrap = d => ((d + 540) % 360) - 180;
 const deg = r => (r * 180) / Math.PI;
@@ -167,7 +184,13 @@ class AimCollector {
       mouseDeg: null,
       turnToMouseRatio: null,
       shotHeadErrDeg: shotAim,
-      aimErrDeltaDeg: shotAim != null && Number.isFinite(entry[2]) ? r1(entry[2] - shotAim) : null
+      aimErrDeltaDeg: shotAim != null && Number.isFinite(entry[2]) ? r1(entry[2] - shotAim) : null,
+      snapStepDeg: null,
+      snapBeforeErrDeg: null,
+      snapAfterErrDeg: null,
+      snapFinalErrDeg: null,
+      snapJitterFlips: null,
+      snapWindowTicks: null
     };
     if (!valid(t) || !valid(s)) return base;
     for (let k = t; k <= s; k++) if (!valid(k)) return base;
@@ -182,6 +205,52 @@ class AimCollector {
       path += degStep;
       const rawMouse = Number.isFinite(a.mouse?.[k]) ? a.mouse[k] : 0;
       mouse += rawMouse;
+    }
+    // Single-step convergence in the last 0.5 s before the shot: largest adjacent-tick angular
+    // step and the aim error to the target just before/after it. Read-time convergenceClass()
+    // applies the thresholds so stored facts stay raw.
+    const convWin = Math.max(1, Math.round(CONVERGENCE_MAX_SEC * tr));
+    const w0 = Math.max(t, s - convWin);
+    let convOk = s - w0 >= 2;
+    for (let k = w0; k <= s && convOk; k++) if (!valid(k)) convOk = false;
+    if (convOk) {
+      const errs = [];
+      const yawSteps = [];
+      let maxStep = 0,
+        maxAt = -1;
+      for (let k = w0; k <= s; k++) {
+        const head = this.aimAt(p, enemy, k, 'head');
+        const body = this.aimAt(p, enemy, k, 'body');
+        const err = Math.min(Number.isFinite(head.err) ? head.err : Infinity, Number.isFinite(body.err) ? body.err : Infinity);
+        errs.push(Number.isFinite(err) ? err : null);
+        if (k > w0) {
+          const step = angleBetweenViews(a.pitch[k - 1], a.yaw[k - 1], a.pitch[k], a.yaw[k]);
+          if (step > maxStep) {
+            maxStep = step;
+            maxAt = k - w0;
+          }
+          yawSteps.push(wrap(a.yaw[k] - a.yaw[k - 1]));
+        }
+      }
+      base.snapWindowTicks = s - w0;
+      base.snapStepDeg = r1(maxStep);
+      if (maxAt > 0 && maxAt < errs.length) {
+        const before = errs[maxAt - 1],
+          after = errs[maxAt];
+        base.snapBeforeErrDeg = before == null ? null : r1(before);
+        base.snapAfterErrDeg = after == null ? null : r1(after);
+      }
+      const last = errs[errs.length - 1];
+      base.snapFinalErrDeg = last == null ? null : r1(last);
+      let flips = 0,
+        sign = 0;
+      for (const d of yawSteps) {
+        if (Math.abs(d) < REVERSAL_MIN_DEG) continue;
+        const sg = d > 0 ? 1 : -1;
+        if (sign && sg !== sign) flips++;
+        sign = sg;
+      }
+      base.snapJitterFlips = flips;
     }
     base.pathDeg = r1(path);
     const velocities = steps.map(x => x.deg * tr);
@@ -329,14 +398,24 @@ class AimCollector {
       });
       const freshGap = freshTicks(tr),
         reactionWin = reactionWindowTicks(tr);
-      const kin = this.eng[p].map((entry, index) => {
+      const kin = this.eng[p].map(entry => {
         const enemyId = ids[entry[1]];
         const firstShot = shots.find(
           s => s[0] >= entry[0] && s[0] <= entry[0] + reactionWin && s[3] & 8 && s[4] >= freshGap && s[6] === enemyId
         );
         return this.kinematics(p, entry, firstShot);
       });
-      players[id] = { shots, eng, kin };
+      // Pre-visibility aim: where the crosshair pointed 200 ms before the enemy first came into
+      // view (geometry-backed appearance in this pass). Null when the view/target is unavailable.
+      const preWin = Math.max(1, Math.round(PRE_AIM_SEC * tr));
+      const pre = this.eng[p].map(([t, q]) => {
+        const pt = t - preWin;
+        if (pt < 0 || !this.alive(p, pt) || !this.alive(q, pt)) return null;
+        const e = this.aimAt(p, q, pt, 'head');
+        if (!Number.isFinite(e.err) || !Number.isFinite(e.dist) || e.dist > MAX_DIST) return null;
+        return r1(e.err);
+      });
+      players[id] = { shots, eng, kin, pre };
     });
     return { version: AIM_VERSION, tickrate: tr, weapons, players };
   }
@@ -409,10 +488,47 @@ const median = a => {
 };
 const ratio = (a, b) => (b ? a / b : null);
 
+// Read-time classification of the stored single-step convergence metrics. Jittery crosshairs and
+// shots that do not end on the target are rejected; thresholds keep raw values in the facts.
+function convergenceClass(k) {
+  if (!k || !k.valid) return null;
+  const snap = k.snapStepDeg,
+    before = k.snapBeforeErrDeg,
+    after = k.snapAfterErrDeg,
+    finalErr = k.snapFinalErrDeg;
+  if (![snap, before, after].every(v => typeof v === 'number' && Number.isFinite(v))) return null;
+  if (!(snap > 0) || !(before > 0)) return null;
+  if ((k.snapJitterFlips || 0) > 0) return null;
+  if (finalErr != null && !(finalErr <= CONVERGENCE.maxFinalErrDeg)) return null;
+  if (snap > CONVERGENCE.strongStepDeg && after < before * CONVERGENCE.strongAfterRatio) return 'strong';
+  if (
+    snap > CONVERGENCE.minStepDeg &&
+    before >= CONVERGENCE.minBeforeDeg &&
+    snap >= before * 0.35 &&
+    after < before * CONVERGENCE.subtleAfterRatio
+  )
+    return 'subtle';
+  return null;
+}
+
 // One player's numbers in one match (plus the raw counts, so matches can be added up). With roundOf
 // (tick -> round number), the same counts per round too: the Aim tab's progression over the match.
 function aimNumbers(f, weapons, tr, roundOf = null) {
-  const blank = () => ({ stop: [0, 0], first: [0, 0], spray: [0, 0], hits: 0, head: 0, shots: 0, ttd: [], reaction: [], xhair: [] });
+  const blank = () => ({
+    stop: [0, 0],
+    first: [0, 0],
+    spray: [0, 0],
+    hits: 0,
+    head: 0,
+    shots: 0,
+    ttd: [],
+    reaction: [],
+    xhair: [],
+    preAim: [],
+    convergence: [],
+    landingInstant: [],
+    landingFast: []
+  });
   const c = { ...blank(), byClass: {} };
   const cls = k => (c.byClass[k] ||= { stop: [0, 0], first: [0, 0], shots: 0, hits: 0 });
   const perRound = new Map();
@@ -464,18 +580,40 @@ function aimNumbers(f, weapons, tr, roundOf = null) {
     if (fresh && onTarget && k !== 'shotgun') tally('first', hit, x, r);
     if (sprayIdx >= 3 && onTarget && AUTOMATIC.has(k)) tally('spray', hit, r);
   }
-  for (const [tick, enemy, err, , ttd, first] of f.eng) {
+  for (let index = 0; index < f.eng.length; index++) {
+    const [tick, enemy, err, , ttd, first] = f.eng[index];
     const r = inRound(tick);
     if (Number.isFinite(err)) {
       c.xhair.push(err);
       r.xhair.push(err);
     }
+    const pre = Array.isArray(f.pre) ? f.pre[index] : null;
+    if (typeof pre === 'number' && Number.isFinite(pre)) c.preAim.push(pre);
     // Reaction: the first fresh shot within 1.5 s that was aimed at this enemy (not a different one).
     const shot = f.shots.find(s => s[0] >= tick && s[0] <= tick + reactionWin && s[3] & 8 && s[4] >= freshGap && s[6] === enemy);
     if (shot) {
-      const ms = Math.round(((shot[0] - tick) * 1000) / tr);
+      const deltaTicks = shot[0] - tick;
+      const ms = Math.round((deltaTicks * 1000) / tr);
       c.reaction.push(ms);
       r.reaction.push(ms);
+      const landed = shot[5] > 0;
+      const detail = { tick: shot[0], enemy, reactionMs: ms, weapon: weapons[shot[1]] || null };
+      if (landed && deltaTicks <= 1) c.landingInstant.push(detail);
+      if (landed && deltaTicks <= 3) c.landingFast.push(detail);
+    }
+    // Single-step snap convergence on a first aimed shot that landed (AegisAC-style post-shot check).
+    const kin = Array.isArray(f.kin) ? f.kin[index] : null;
+    const conv = shot && shot[5] > 0 ? convergenceClass(kin) : null;
+    if (conv) {
+      c.convergence.push({
+        tick: shot[0],
+        enemy,
+        class: conv,
+        snapDeg: kin.snapStepDeg,
+        beforeErrDeg: kin.snapBeforeErrDeg,
+        afterErrDeg: kin.snapAfterErrDeg,
+        finalErrDeg: kin.snapFinalErrDeg
+      });
     }
     // Time to damage: first gun damage on this enemy, within 1.5 s, and only when the player's gun
     // damage landed strictly before the enemy's gun damage (same-tick trades count as neither).
@@ -505,7 +643,13 @@ function finalNumbers(c) {
     crosshairN: c.xhair.length,
     reaction: median(c.reaction),
     reactionN: c.reaction.length,
-    fastReactions: ratio(c.reaction.filter(ms => ms <= FAST_REACTION).length, c.reaction.length)
+    fastReactions: ratio(c.reaction.filter(ms => ms <= FAST_REACTION).length, c.reaction.length),
+    preAim: median(c.preAim),
+    preAimN: c.preAim.length,
+    ttdSub100: ratio(c.ttd.filter(ms => ms <= 100).length, c.ttd.length),
+    convergenceN: c.convergence.length,
+    landingInstantN: c.landingInstant.length,
+    landingFastN: c.landingFast.length
   };
 }
 
@@ -617,6 +761,14 @@ function aimTotals(facts, steamid) {
     ttd: counts.ttd,
     reaction: counts.reaction,
     xhair: counts.xhair.map(v => Math.round(v * 10) / 10),
+    preAim: median(counts.preAim),
+    preAimN: counts.preAim.length,
+    ttdSub100: ratio(counts.ttd.filter(ms => ms <= 100).length, counts.ttd.length),
+    convergence: counts.convergence,
+    convergenceN: counts.convergence.length,
+    landingInstant: counts.landingInstant,
+    landingInstantN: counts.landingInstant.length,
+    landingFastN: counts.landingFast.length,
     los: !!facts.los
   };
 }
@@ -639,5 +791,8 @@ module.exports = {
   STEADY_DEG_S,
   REVERSAL_MIN_DEG,
   SETTLE_MAX_SEC,
+  PRE_AIM_SEC,
+  CONVERGENCE,
+  convergenceClass,
   angleBetweenViews
 };

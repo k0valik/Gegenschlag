@@ -164,3 +164,105 @@ test('scoreboard behaviour flags and integrity warnings', () => {
   assert.match(w.text, /Instant reactions: 40%/);
   assert.doesNotMatch(w.text, /Wall hits/);
 });
+
+test('hidden tracking requires target motion and pre-aimed-from-cover is counted separately', () => {
+  const { isTracking } = require('../src/lib/integrity');
+  const tr = 64;
+  assert.equal(isTracking({ tick: 0, end: 64, sweep: 10, move: 0 }, tr), false, 'static target is not tracked');
+  assert.equal(isTracking({ tick: 0, end: 64, sweep: 10, move: 25 }, tr), true, 'moving target is tracked');
+  assert.equal(isTracking({ tick: 0, end: 64, sweep: 1, move: 100 }, tr), false, 'slow view drift is not tracking');
+  assert.equal(isTracking({ tick: 0, end: 64, sweep: 10 }, tr), true, 'legacy track without move keeps old rule');
+
+  const f = facts();
+  f.players[A].contact = {
+    n: 25,
+    on: 6,
+    fromHidden: 2,
+    list: [{ tick: 1500, target: C, err: 0.8, dist: 500, fromHidden: true, hiddenSec: 1.4 }]
+  };
+  f.players[A].hidden.tracks = [{ tick: 1000, end: 1500, target: C, sweep: 12, move: 0 }]; // static: filtered out
+  const scored = scoreIntegrity(f, core, A).players.find(p => p.steamid === A);
+  const hp = scored.signals.find(s => s.key === 'hiddenPreaim');
+  assert.equal(hp.value, 2);
+  assert.equal(hp.level, 'very');
+  assert.equal(scored.signals.find(s => s.key === 'tracking').value, 0);
+  const m = scored.moments.find(x => x.kind === 'contact');
+  assert.equal(m.strong, true);
+  assert.match(m.text, /behind cover for 1\.4 s/);
+});
+
+test('irregular kill context counts only risky enemy gun kills and needs a sample gate', () => {
+  const { IRREGULAR, irregularKillEvidence, scoreIntegrity } = require('../src/lib/integrity');
+  const kill = (over = {}) => ({
+    tick: 1000,
+    round: 1,
+    attacker: A,
+    attackerTeam: 'T',
+    victim: C,
+    victimTeam: 'CT',
+    weapon: 'ak47',
+    headshot: true,
+    inAir: true,
+    distance: 25,
+    ...over
+  });
+  const three = {
+    ...core,
+    kills: [
+      kill({ tick: 1000 }),
+      kill({ tick: 1100 }),
+      kill({ tick: 1200 }),
+      kill({ tick: 1300, inAir: false, wallbang: true }), // plain wallbang is too common
+      kill({ tick: 1400, victimTeam: 'T' }) // team kill ignored
+    ]
+  };
+  const irr = irregularKillEvidence(three);
+  assert.equal(irr[A].count, 3);
+  assert.equal(irr[A].points, 3 * (IRREGULAR.basePoints + IRREGULAR.airPoints + IRREGULAR.headshotPoints + IRREGULAR.longPoints));
+  const f = facts();
+  const sig = scoreIntegrity(f, three, A).players.find(p => p.steamid === A);
+  const irrSig = sig.signals.find(s => s.key === 'irregular');
+  assert.equal(irrSig.value, 15);
+  assert.equal(irrSig.level, 'very');
+  assert.equal(sig.moments.filter(m => m.kind === 'irregular').length, 3);
+
+  const one = { ...core, kills: [kill({ tick: 1000 })] };
+  const oneSig = scoreIntegrity(f, one, A)
+    .players.find(p => p.steamid === A)
+    .signals.find(s => s.key === 'irregular');
+  assert.equal(oneSig.value, 0);
+  assert.equal(oneSig.level, 'normal');
+  assert.equal(oneSig.display, '1 kill · 5 pts');
+});
+
+test('integrity surfaces convergence and landing evidence from aim facts', () => {
+  const aim = {
+    version: 4,
+    los: true,
+    tickrate: 64,
+    weapons: ['ak47'],
+    players: {
+      [A]: {
+        eng: Array.from({ length: 16 }, (_, i) => [1000 + i * 200, C, 1, 500, -1, 0, 0]),
+        shots: Array.from({ length: 16 }, (_, i) => [1000 + i * 200, 0, 0, 8, 255, 1, C]),
+        kin: Array.from({ length: 16 }, () => ({
+          valid: true,
+          shotTick: 1000,
+          reactionMs: 0,
+          snapStepDeg: 8,
+          snapBeforeErrDeg: 10,
+          snapAfterErrDeg: 0.2,
+          snapFinalErrDeg: 0.2,
+          snapJitterFlips: 0,
+          snapWindowTicks: 10
+        }))
+      }
+    }
+  };
+  for (let i = 0; i < 16; i++) aim.players[A].kin[i].shotTick = aim.players[A].shots[i][0];
+  const sig = scoreIntegrity(facts(), core, A, aim).players.find(p => p.steamid === A);
+  assert.equal(sig.signals.find(s => s.key === 'convergence').value, 16);
+  assert.equal(sig.signals.find(s => s.key === 'landing').value, 16);
+  assert.equal(sig.moments.filter(m => m.kind === 'convergence').length, 16);
+  assert.equal(sig.moments.filter(m => m.kind === 'landing').length, 16);
+});

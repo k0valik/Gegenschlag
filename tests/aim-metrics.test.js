@@ -259,3 +259,95 @@ test('reactionsOf ignores radar-fallback aim facts and wrong-target shots', () =
   assert.deepEqual(reactionsOf(aim, core), [125]);
   assert.deepEqual(reactionsOf({ ...aim, los: false }, core), [null]);
 });
+
+test('AimCollector stores pre-visibility aim, snap convergence and validates new facts', () => {
+  const maxTick = 200;
+  const P = makeP([A, B], maxTick);
+  for (let t = 0; t < maxTick; t++) {
+    // Target B sits exactly at head height (+2 z means head z = 64 = eye z) 200 units along +x.
+    const yaw = t < 100 ? 10 : t <= 108 ? 20 : 0;
+    setP(P, 0, t, { x: 0, y: 0, z: 0, yaw, pitch: 0, flags: ALIVE | CT });
+    setP(P, 1, t, { x: 200, y: 0, z: 2, yaw: 180, pitch: 0, flags: ALIVE | T });
+  }
+  const collector = new AimCollector({
+    ids: [A, B],
+    P,
+    tr: 64,
+    los: (p, q, t) => t !== 99, // do not refine the appearance back one tick
+    F: { ALIVE, CT, T, SCOPED: 16, DUCK: 32, AIR: 128, NOCMD }
+  });
+  collector.sight(0, 1, 100, true);
+  const hurt = { event_name: 'player_hurt', tick: 110, attacker_steamid: A, user_steamid: B, weapon: 'ak47', hitgroup: 'head' };
+  const fire = { event_name: 'weapon_fire', tick: 110, user_steamid: A, weapon: 'weapon_ak47' };
+  const facts = { ...collector.finish([hurt, fire], maxTick), los: true };
+  const f = facts.players[A];
+  assert.equal(f.pre.length, f.eng.length);
+  assert.ok(Math.abs(f.pre[0] - 10) < 0.6, `pre-visibility aim ~10°, got ${f.pre[0]}`);
+  const k = f.kin[0];
+  assert.equal(k.valid, true);
+  assert.ok(k.snapStepDeg > 15, `snap step ~20°, got ${k.snapStepDeg}`);
+  assert.ok(k.snapBeforeErrDeg > 15);
+  assert.ok(k.snapAfterErrDeg < 0.5);
+  assert.ok(k.snapFinalErrDeg < 0.5);
+  assert.equal(k.snapJitterFlips, 0);
+  const { convergenceClass } = require('../src/lib/aim');
+  assert.equal(convergenceClass(k), 'strong');
+  assert.equal(convergenceClass({ ...k, snapJitterFlips: 1 }), null);
+
+  const core = {
+    tickrate: 64,
+    map: 'de_test',
+    players: [
+      { steamid: A, name: 'Alpha' },
+      { steamid: B, name: 'Bravo' }
+    ],
+    rounds: [
+      {
+        num: 1,
+        startTick: 0,
+        freezeEndTick: 1,
+        endTick: 190,
+        winner: 'CT',
+        roster: { [A]: { team: 'CT', alive: true }, [B]: { team: 'T', alive: true } }
+      }
+    ],
+    kills: []
+  };
+  const summary = summarizeAim(facts, core, A);
+  const alpha = summary.players.find(p => p.steamid === A);
+  assert.ok(Math.abs(alpha.preAim - 10) < 0.6);
+  assert.equal(alpha.preAimN, 1);
+  assert.equal(alpha.convergenceN, 1);
+  const totals = aimTotals(facts, A);
+  assert.equal(totals.convergenceN, 1);
+  assert.equal(totals.convergence[0].class, 'strong');
+  const result = validateAimFacts({ core, aim: facts });
+  assert.equal(result.ok, true, result.issues.join('\n'));
+});
+
+test('AimCollector marks first-tick landed shots and 100 ms TTD share', () => {
+  const maxTick = 200;
+  const P = makeP([A, B], maxTick);
+  for (let t = 0; t < maxTick; t++) {
+    setP(P, 0, t, { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, flags: ALIVE | CT });
+    setP(P, 1, t, { x: 200, y: 0, z: 2, yaw: 180, pitch: 0, flags: ALIVE | T });
+  }
+  const collector = new AimCollector({
+    ids: [A, B],
+    P,
+    tr: 64,
+    los: (p, q, t) => t !== 99,
+    F: { ALIVE, CT, T, SCOPED: 16, DUCK: 32, AIR: 128, NOCMD }
+  });
+  collector.sight(0, 1, 100, true);
+  const events = [
+    { event_name: 'weapon_fire', tick: 100, user_steamid: A, weapon: 'weapon_ak47' },
+    { event_name: 'player_hurt', tick: 100, attacker_steamid: A, user_steamid: B, weapon: 'ak47', hitgroup: 'chest' }
+  ];
+  const facts = { ...collector.finish(events, maxTick), los: true };
+  const totals = aimTotals(facts, A);
+  assert.equal(totals.landingInstantN, 1);
+  assert.equal(totals.landingInstant[0].reactionMs, 0);
+  assert.equal(totals.landingFastN, 1);
+  assert.equal(totals.ttdSub100, 1); // first damage on the same tick as the appearance
+});

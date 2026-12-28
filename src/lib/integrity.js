@@ -15,7 +15,7 @@ const path = require('path');
 const os = require('os');
 const { Worker } = require('worker_threads');
 const parser = require('./parserAdapter');
-const { AimCollector, aimTotals, FAST_REACTION } = require('./aim');
+const { AimCollector, aimTotals, FAST_REACTION, angleBetweenViews } = require('./aim');
 const {
   ALIVE,
   CT,
@@ -35,9 +35,10 @@ const {
   startSight
 } = require('./sight');
 
-const INTEGRITY_VERSION = 2;
+const INTEGRITY_VERSION = 3;
 const SPOT_MEMORY = 128; // an enemy the team saw (or had on the radar) in the last 2 s counts as known
 const HIDDEN_STEP = 4; // crosshair-on-hidden-enemy sampling, every 4 ticks
+const PREAIM_LINK_TICKS = 12; // a hidden crosshair hold counts as pre-aim if contact follows this soon
 const MAX_DIST = 3000; // ignore enemies further away than this
 const SNAP_MIN = 8; // degrees the view turns within 2 ticks to count as a snap
 const STEP_RANGE = 1300; // footsteps tell where an enemy is within this distance…
@@ -195,7 +196,7 @@ function measure(file, core, { geometry = null, lowEnd = false, onProgress = () 
     aliveTicks: 0,
     snaps: { big: 0, list: [] }, // view turned >= SNAP_MIN° in 2 ticks with (almost) no mouse movement
     hidden: { samples: 0, on: 0, tracks: [] }, // crosshair on enemies behind walls whom the team knows nothing about and who are silent
-    contact: { n: 0, on: 0, list: [] }, // such an enemy comes into view: was the crosshair already on them?
+    contact: { n: 0, on: 0, fromHidden: 0, list: [] }, // such an enemy comes into view: was the crosshair already on them?
     wallHits: [], // hits through walls on such enemies
     kills: 0,
     hs: 0,
@@ -265,16 +266,26 @@ function measure(file, core, { geometry = null, lowEnd = false, onProgress = () 
                 }
               const onEnemy = best && best.err < best.thr;
               const shot = shotTicks[p].find(s => s >= t - 1 && s <= t + 8);
-              if (o.snaps.list.length < LIST_MAX * 2)
+              if (o.snaps.list.length < LIST_MAX * 2) {
+                const prevDeg = angleBetweenViews(a.pitch[t - 2], a.yaw[t - 2], a.pitch[t - 1], a.yaw[t - 1]);
+                const nextDeg = angleBetweenViews(a.pitch[t + 1], a.yaw[t + 1], a.pitch[t + 2], a.yaw[t + 2]);
+                let beforeErr = null;
+                if (onEnemy && alive(best.q, t - 1) && enemies(p, best.q, t - 1)) {
+                  const e0 = aim(p, best.q, t - 1);
+                  if (Number.isFinite(e0.err) && e0.dist <= MAX_DIST) beforeErr = r1(e0.err);
+                }
                 o.snaps.list.push({
                   tick: t,
                   deg: r1(mag),
                   mouse: r1(m * 0.022 * ratio[p]),
                   target: onEnemy ? ids[best.q] : null,
                   err: onEnemy ? r1(best.err) : null,
+                  beforeErr,
+                  isolated: prevDeg <= mag * 0.25 && nextDeg <= mag * 0.25,
                   shot: shot != null,
                   scoped: !!(a.flags[t] & SCOPED)
                 });
+              }
             }
           }
         }
@@ -300,8 +311,18 @@ function measure(file, core, { geometry = null, lowEnd = false, onProgress = () 
             o.contact.n++;
             if (e.err < e.thr) {
               o.contact.on++;
+              const open = tracks[p].get(q);
+              const fromHidden = !!open && open.n >= 2 && t - open.end <= PREAIM_LINK_TICKS;
+              if (fromHidden) o.contact.fromHidden++;
               if (o.contact.list.length < LIST_MAX)
-                o.contact.list.push({ tick: t, target: ids[q], err: r1(e.err), dist: Math.round(e.dist) });
+                o.contact.list.push({
+                  tick: t,
+                  target: ids[q],
+                  err: r1(e.err),
+                  dist: Math.round(e.dist),
+                  fromHidden,
+                  hiddenSec: fromHidden ? r1((t - open.start) / tr) : null
+                });
             }
           }
         }
@@ -319,9 +340,24 @@ function measure(file, core, { geometry = null, lowEnd = false, onProgress = () 
         o.hidden.samples++;
         if (e.err < e.thr) {
           o.hidden.on++;
-          if (!tk) tracks[p].set(q, { start: t, end: t, sweep: 0, yaw: e.yawTo, pitch: e.pitchTo, n: 1, dist: e.dist });
+          if (!tk)
+            tracks[p].set(q, {
+              start: t,
+              end: t,
+              sweep: 0,
+              yaw: e.yawTo,
+              pitch: e.pitchTo,
+              n: 1,
+              dist: e.dist,
+              px: P[q].x[t],
+              py: P[q].y[t],
+              move: 0
+            });
           else {
             tk.sweep += Math.hypot(wrap(e.yawTo - tk.yaw), e.pitchTo - tk.pitch);
+            tk.move += Math.hypot(P[q].x[t] - tk.px, P[q].y[t] - tk.py);
+            tk.px = P[q].x[t];
+            tk.py = P[q].y[t];
             tk.yaw = e.yawTo;
             tk.pitch = e.pitchTo;
             tk.end = t;
@@ -458,10 +494,36 @@ function tickHelper({ file, ids, ticks, maxTick, buffers, ready, k }) {
 
 function closeTrack(o, tk, target) {
   // Followed for at least half a second while the enemy moved across at least 10° of the view.
+  // move/samples keep the raw target travel and sample count so tracking gates stay read-time.
   if (tk.n >= 8 && tk.sweep >= 10 && o.hidden.tracks.length < LIST_MAX) {
-    o.hidden.tracks.push({ tick: tk.start, end: tk.end, target, sweep: Math.round(tk.sweep) });
+    o.hidden.tracks.push({
+      tick: tk.start,
+      end: tk.end,
+      target,
+      sweep: Math.round(tk.sweep),
+      move: Math.round(tk.move || 0),
+      samples: tk.n
+    });
   }
 }
+
+// Kill-context heuristic adapted from AegisAC/CS2AC irregular behavior (clean-room): only kills
+// with a risky context (airborne, no-scope, or wall+smoke+headshot) are scored; plain wallbangs and
+// smoke kills are too common to count on their own. Reads core.kills so no facts change is needed.
+const IRREGULAR = Object.freeze({
+  minKills: 3,
+  unusual: 8,
+  very: 14,
+  longMeters: 20,
+  basePoints: 2,
+  airPoints: 1,
+  noscopePoints: 1,
+  bothPoints: 2,
+  headshotPoints: 1,
+  wallPoints: 1,
+  smokePoints: 1,
+  longPoints: 1
+});
 
 // ---------- Scoring (at read time, from the stored facts) ----------
 // Thresholds from 532 player-matches in 61 Premier, matchmaking and Rush demos: "unusual" is past
@@ -537,6 +599,59 @@ const SIGNALS = [
     normal: 'up to 15%',
     unusual: 0.18,
     very: 0.23
+  },
+  // The signals below are post-match adaptations of ideas from the prior-art survey (AegisAC,
+  // demo-anticheat, CS2AC); thresholds are provisional until calibrated on a local corpus, and all
+  // raw counts/samples stay in the facts and tooltips.
+  {
+    key: 'hiddenPreaim',
+    label: 'Pre-aimed from cover',
+    tip: 'Times the crosshair tracked an unknown, silent enemy behind a wall and was already on them the moment they came into view. Holding a common angle can look like this; seeing through walls makes it repeat.',
+    value: p => p.contact.fromHidden || 0,
+    show: v => String(v),
+    normal: '0',
+    unusual: 1,
+    very: 2
+  },
+  {
+    key: 'convergence',
+    label: 'Smooth snap convergence',
+    tip: 'Landed first aimed shots where one adjacent-tick turn reduced the aim error sharply (a 6°+ snap landing inside 8% of the prior error, or a 1.5°+ turn halving it) with no crosshair jitter and the shot finishing on target. Only measured with map geometry; needs 10+ shots.',
+    value: (p, tr, lobby, a) => (a && a.los !== false && a.shots >= 10 ? a.convergenceN || 0 : null),
+    show: (v, p, a) => `${v} of ${a.hits} hit${a.hits === 1 ? '' : 's'}`,
+    normal: '0 – 2',
+    unusual: 3,
+    very: 5
+  },
+  {
+    key: 'landing',
+    label: 'First-tick hits',
+    tip: `Times the first fresh aimed shot at an enemy who had just come into view (geometry) was fired within one tick (~${Math.round(1000 / 64)} ms) and hit. One can be a pre-fire or luck; repeats are quicker than human reaction. Needs 15+ geometry-backed reactions.`,
+    value: (p, tr, lobby, a) => (a && a.los !== false && a.reaction.length >= 15 ? a.landingInstantN || 0 : null),
+    show: (v, p, a) => `${v} of ${a.reaction.length} reactions`,
+    normal: '0 – 1',
+    unusual: 2,
+    very: 3
+  },
+  {
+    key: 'fastTtd',
+    label: 'Instant damage',
+    tip: 'Share of first-damage samples (enemy came into view, your gun damage landed strictly before theirs) that landed within 100 ms. Needs 10+ samples and map geometry; pre-firing known angles gives some.',
+    value: (p, tr, lobby, a) => (a && a.los !== false && a.ttd.length >= 10 && a.ttdSub100 != null ? a.ttdSub100 : null),
+    show: (v, p, a) => `${Math.round(v * 100)}% · median ${median(a.ttd)} ms`,
+    normal: 'up to 15%',
+    unusual: 0.2,
+    very: 0.3
+  },
+  {
+    key: 'irregular',
+    label: 'Irregular kills',
+    tip: 'Airborne, no-scope or through-cover kills scored by context (headshot, wall penetration, smoke, 20 m+ distance). Needs at least 3 qualifying kills in the match; rare plays can be luck or skill, so this is context, not proof.',
+    value: (p, tr, lobby, a, irr) => (irr && irr.count >= IRREGULAR.minKills ? irr.points : 0),
+    show: (v, p, a, irr) => (irr && irr.count ? `${irr.count} kill${irr.count === 1 ? '' : 's'} · ${irr.points} pts` : '0'),
+    normal: '0 – 2 kills',
+    unusual: IRREGULAR.unusual,
+    very: IRREGULAR.very
   }
 ];
 
@@ -549,7 +664,71 @@ const median = a => {
 };
 
 // Slow drifts (an enemy walking roughly along the line of a held angle) are not following anyone.
-const isTracking = (t, tr) => t.sweep / Math.max(0.5, (t.end - t.tick) / tr) >= 3;
+// Newer facts also store target travel (move): tracking requires the target itself to be moving
+// (>20 units/s), so a stationary enemy behind a wall does not count.
+const isTracking = (t, tr) => {
+  const sec = (t.end - t.tick) / tr;
+  if (t.sweep / Math.max(0.5, sec) < 3) return false;
+  if (typeof t.move === 'number' && Number.isFinite(t.move)) {
+    const moveSec = Math.max(1 / tr, sec);
+    if (t.move / moveSec < 20) return false;
+  }
+  return true;
+};
+
+function irregularKillEvidence(core) {
+  const out = {};
+  for (const k of core?.kills || []) {
+    if (!k || !k.attacker || k.attacker === k.victim || !k.attackerTeam || !k.victimTeam) continue;
+    if (k.attackerTeam === k.victimTeam || NOT_GUNS.test(k.weapon || '') || k.round == null) continue;
+    const hard = k.inAir || k.noscope || (k.wallbang && k.smoke && k.headshot);
+    if (!hard) continue;
+    let pts = IRREGULAR.basePoints;
+    const reasons = [];
+    if (k.inAir) {
+      pts += IRREGULAR.airPoints;
+      reasons.push('airborne');
+    }
+    if (k.noscope) {
+      pts += IRREGULAR.noscopePoints;
+      reasons.push('no-scope');
+    }
+    if (k.inAir && k.noscope) {
+      pts += IRREGULAR.bothPoints;
+      reasons.push('air + no-scope');
+    }
+    if (k.headshot) {
+      pts += IRREGULAR.headshotPoints;
+      reasons.push('headshot');
+    }
+    if (k.wallbang) {
+      pts += IRREGULAR.wallPoints;
+      reasons.push('wallbang');
+    }
+    if (k.smoke) {
+      pts += IRREGULAR.smokePoints;
+      reasons.push('through smoke');
+    }
+    if (Number.isFinite(k.distance) && k.distance >= IRREGULAR.longMeters) {
+      pts += IRREGULAR.longPoints;
+      reasons.push(`${Math.round(k.distance)} m`);
+    }
+    const row = out[k.attacker] || (out[k.attacker] = { count: 0, points: 0, kills: [] });
+    row.count++;
+    row.points += pts;
+    row.kills.push({
+      tick: k.tick,
+      round: k.round,
+      victim: k.victim,
+      weapon: k.weapon,
+      distance: k.distance,
+      headshot: !!k.headshot,
+      reasons,
+      points: pts
+    });
+  }
+  return out;
+}
 
 function roundAt(rounds, tick) {
   for (let i = rounds.length - 1; i >= 0; i--) if (tick >= rounds[i].startTick) return rounds[i];
@@ -572,12 +751,14 @@ function scoreIntegrity(facts, core, mySteamId, aim = null) {
   const entries = Object.entries(facts.players).filter(([id, p]) => names[id] && p.aliveTicks > 0);
   // Lobby reference: the other players who were alive for at least 4 minutes.
   const regulars = entries.filter(([, p]) => p.aliveTicks >= 4 * 60 * tr);
+  const irregularByPlayer = irregularKillEvidence(core);
   const players = entries.map(([id, p]) => {
     const others = regulars.filter(([o]) => o !== id).map(([, o]) => o);
     const lobby = { hidden: median(others.map(o => rate(o.hidden))), contact: median(others.map(o => rate(o.contact, 20))) };
     const a = aim ? aimTotals(aim, id) : null;
+    const irr = irregularByPlayer[id] || null;
     const signals = SIGNALS.map(s => {
-      const v = s.value(p, tr, lobby, a);
+      const v = s.value(p, tr, lobby, a, irr);
       const level = v == null ? 0 : v >= s.very ? 2 : v >= s.unusual ? 1 : 0;
       return {
         key: s.key,
@@ -585,7 +766,7 @@ function scoreIntegrity(facts, core, mySteamId, aim = null) {
         tip: s.tip,
         normal: s.normal,
         value: v,
-        display: v == null ? '—' : s.show(v, p, a),
+        display: v == null ? '—' : s.show(v, p, a, irr),
         level: LEVELS[level],
         rank: level
       };
@@ -636,9 +817,43 @@ function scoreIntegrity(facts, core, mySteamId, aim = null) {
         ...when(c.tick),
         target: c.target,
         targetName: name(c.target),
-        strong: false,
-        minor: true,
-        text: `Crosshair was already on ${name(c.target)} (${c.err}° off, ${c.dist} units away) the moment they came into view`
+        strong: !!c.fromHidden,
+        minor: !c.fromHidden,
+        text: `Crosshair was already on ${name(c.target)} (${c.err}° off, ${c.dist} units away) the moment they came into view${
+          c.fromHidden ? `, after holding them behind cover for ${c.hiddenSec} s` : ''
+        }`
+      });
+    for (const c of Array.isArray(a?.convergence) ? a.convergence : [])
+      moments.push({
+        kind: 'convergence',
+        tick: c.tick,
+        ...when(c.tick),
+        target: c.enemy,
+        targetName: name(c.enemy),
+        strong: c.class === 'strong',
+        text: `View turned ${c.snapDeg}° to land on ${name(c.enemy)} (${c.beforeErrDeg}° → ${c.afterErrDeg}° aim error) on a shot that hit`
+      });
+    for (const l of Array.isArray(a?.landingInstant) ? a.landingInstant : [])
+      moments.push({
+        kind: 'landing',
+        tick: l.tick,
+        ...when(l.tick),
+        target: l.enemy,
+        targetName: name(l.enemy),
+        strong: true,
+        text: `First fresh shot at ${name(l.enemy)} came ${l.reactionMs} ms after they came into view and hit${
+          l.weapon ? ` (${weaponName(l.weapon)})` : ''
+        }`
+      });
+    for (const k of irr?.kills || [])
+      moments.push({
+        kind: 'irregular',
+        tick: k.tick,
+        ...when(k.tick),
+        target: k.victim,
+        targetName: name(k.victim),
+        strong: k.points >= 5,
+        text: `Irregular kill on ${name(k.victim)} with the ${weaponName((k.weapon || '').replace(/^weapon_/, ''))}: ${k.reasons.join(', ')} (${k.points} context points)`
       });
     moments.sort((a, b) => a.tick - b.tick);
 
@@ -663,4 +878,13 @@ function scoreIntegrity(facts, core, mySteamId, aim = null) {
   return { players, tickrate: tr, myTeam: team[mySteamId] || null, lineOfSight: !!facts.los };
 }
 
-module.exports = { extractIntegrity, scoreIntegrity, tickHelper, INTEGRITY_VERSION };
+module.exports = {
+  extractIntegrity,
+  scoreIntegrity,
+  tickHelper,
+  INTEGRITY_VERSION,
+  IRREGULAR,
+  irregularKillEvidence,
+  isTracking,
+  SIGNALS
+};

@@ -45,7 +45,10 @@ const MOMENT_KIND = {
   snap: 'Aim without mouse',
   track: 'Followed through a wall',
   wallhit: 'Hit through a wall',
-  contact: 'Aimed where they appeared'
+  contact: 'Aimed where they appeared',
+  convergence: 'Snap convergence',
+  landing: 'First-tick hit',
+  irregular: 'Irregular kill'
 };
 
 function integrityView() {
@@ -181,12 +184,12 @@ function integrityMoments(p) {
           () => ({
             tick: m.kind === 'snap' ? m.tick + 2 : m.tick,
             lead: 3,
-            pause: m.kind === 'snap',
+            pause: m.kind === 'snap' || m.kind === 'convergence' || m.kind === 'landing',
             name: p.name,
             steamid: p.steamid
           }),
-          m.kind === 'snap'
-            ? 'Paused right after the snap in CS2. Use the demo controls (Shift+F2) to step back and forth.'
+          m.kind === 'snap' || m.kind === 'convergence' || m.kind === 'landing'
+            ? 'Paused right after the shot in CS2. Use the demo controls (Shift+F2) to step back and forth.'
             : 'The demo is playing in the CS2 window.'
         )
       )
