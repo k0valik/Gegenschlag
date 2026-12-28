@@ -5,7 +5,7 @@
 //
 // Usage:
 //   DEMOLAB_GEGENSCHLAG_ENGINE=/path/to/gegenschlag-engine \
-//   GEGENSCHLAG_GSI_FIXTURES=/path/to/Gegenschlag/fixtures/gsi \
+//   GEGENSCHLAG_GSI_FIXTURES=/path/to/gsi-fixtures \
 //   node scripts/smoke-gegenschlag.js
 //
 // Never prints tokens/credentials; temp data/cfg dirs are removed on exit.
@@ -18,13 +18,14 @@ const path = require('path');
 const { createGegenschlagService } = require('../src/lib/gegenschlagService');
 const EconomyShape = require('../src/renderer/economy-shape');
 
-const DEFAULT_ENGINE = path.join(__dirname, '..', '..', 'Gegenschlag', 'target', 'release', 'gegenschlag-engine');
-const SIBLING_FIXTURES = path.join(__dirname, '..', '..', 'Gegenschlag', 'fixtures', 'gsi');
+const ENGINE_CANDIDATES = [
+  path.join(__dirname, '..', 'target', 'release', 'gegenschlag-engine'),
+  path.join(__dirname, '..', 'target', 'debug', 'gegenschlag-engine')
+];
+const DEFAULT_ENGINE = ENGINE_CANDIDATES.find(file => fs.existsSync(file)) || ENGINE_CANDIDATES[0];
 const MIRROR_FIXTURES = path.join(__dirname, '..', 'tests', 'fixtures', 'gegenschlag-gsi');
 const enginePath = process.env.DEMOLAB_GEGENSCHLAG_ENGINE || DEFAULT_ENGINE;
-const fixturesDir =
-  process.env.GEGENSCHLAG_GSI_FIXTURES ||
-  (fs.existsSync(path.join(SIBLING_FIXTURES, 'live_player.json')) ? SIBLING_FIXTURES : MIRROR_FIXTURES);
+const fixturesDir = process.env.GEGENSCHLAG_GSI_FIXTURES || MIRROR_FIXTURES;
 // Strict default requires the pinned slice-6 engine (session.smooth + economy-smoothing). Set
 // DEMOLAB_SMOKE_ALLOW_PRE_SLICE6=1 only for an older local binary (explicit skip below).
 const allowPreSlice6 = process.env.DEMOLAB_SMOKE_ALLOW_PRE_SLICE6 === '1';

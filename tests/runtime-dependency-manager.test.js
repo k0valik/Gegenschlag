@@ -14,7 +14,7 @@ const tempDir = prefix => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 
 function readyProbes({ installedAssets = false, geometryReady = false } = {}) {
   return {
-    demoparser2: { ok: true, version: '0.42.0' },
+    demoparser2: { ok: true, version: '0.42.3' },
     'fraglight-engine': {
       ok: true,
       version: '0.28.0',

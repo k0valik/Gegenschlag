@@ -28,6 +28,13 @@ const PAGE_DEFS = [
     timeout: 60000,
     wait: 1200
   },
+  {
+    name: 'demos-ready',
+    eval: "showView('overview')",
+    waitFor: 'Array.isArray(state.demos) && state.demos.length > 0 && state.demos.every(d => d.summary || d.failed)',
+    timeout: 600000,
+    wait: 500
+  },
   { name: 'matches', eval: "showView('matches')", wait: 1200 },
   {
     name: 'highlights',
@@ -309,6 +316,7 @@ if (hasFlag('--help') || hasFlag('-h')) {
     .filter(n => !DEFAULT_PAGE_NAMES.includes(n))
     .join(', ')})
   --demos <folder>    demo folder (default: project demos/ if present, else DEMOLAB_DEMO_DIR)
+  --cs2-dir <dir>     override detected CS2 folder (use an empty fake folder for deterministic shots)
   --steamid <id>      SteamID64 to show as the active player (default: most frequent player in demos)
   --lang <en|hu|system> interface language (default: system; system locale is en-US unless --system-locale is set)
   --system-locale <locale> simulate the OS locale for first-run language detection (e.g. hu-HU)
@@ -1104,6 +1112,7 @@ if (!hasFlag('--no-prefs-seed')) {
 }
 
 const demosDir = path.resolve(argValue('--demos') || process.env.DEMOLAB_DEMO_DIR || path.join(root, 'demos'));
+const cs2DirArg = argValue('--cs2-dir');
 const steamid = argValue('--steamid') || discoverSteamId(demosDir);
 const langArg = argValue('--lang');
 if (langArg && !['en', 'hu', 'system'].includes(langArg)) {
@@ -1115,6 +1124,7 @@ const systemLocale = argValue('--system-locale') || '';
 const settings = {
   steamId: steamid,
   language,
+  cs2Dir: cs2DirArg ? path.resolve(cs2DirArg) : '',
   demoFolders: fs.existsSync(demosDir) ? [demosDir] : [],
   autoProcess: { enabled: false, measure: false, notify: false, lastScan: Date.now() },
   downloads: { auto: false },

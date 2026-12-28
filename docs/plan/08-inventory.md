@@ -54,8 +54,8 @@ release.
 
 `demo_lab/vendor/runtime-dependencies/PIN.json` currently tracks:
 
-- `demoparser2`: bundled N-API parser, version 0.42.0 / upstream commit `857808f`, Windows+Linux
-  binaries, MIT. Target: upstream published package via pnpm/package; adapter.
+- `demoparser2`: bundled N-API parser, version 0.42.3 (upstream source contract commit `857808f`),
+  Windows+Linux binaries, MIT. Target: upstream published package via pnpm/package; adapter.
 - `fraglight-engine`: bundled sidecar, version 0.28.0 / commit `8de9990`, Windows target, MIT.
   Target: built from local recording crate; Windows bundle; protocol changes after trimming.
 - `pov-hook`: patched HLAE POV DLL, SHA `3f4bbbef…`, Windows; used only `hud:"game"`. Target:

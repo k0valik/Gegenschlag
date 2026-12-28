@@ -31,7 +31,7 @@ function makeProbeFixture() {
   const cs2Dir = path.join(temp, 'cs2');
   const manifest = clone(realManifest);
 
-  writeFile(path.join(appRoot, 'package.json'), JSON.stringify({ dependencies: { '@laihoe/demoparser2': '0.42.0' } }));
+  writeFile(path.join(appRoot, 'package.json'), JSON.stringify({ dependencies: { '@laihoe/demoparser2': '0.42.3' } }));
   const parserBytes = Buffer.from('fake demoparser binary');
   const parserFile = writeFile(
     path.join(appRoot, 'node_modules', '@laihoe', 'demoparser2-win32-x64-msvc', 'demoparser2.win32-x64-msvc.node'),
@@ -39,7 +39,7 @@ function makeProbeFixture() {
   );
   writeFile(
     path.join(appRoot, 'node_modules', '@laihoe', 'demoparser2', 'package.json'),
-    JSON.stringify({ name: '@laihoe/demoparser2', version: '0.42.0', main: 'index.js' })
+    JSON.stringify({ name: '@laihoe/demoparser2', version: '0.42.3', main: 'index.js' })
   );
   writeFile(path.join(appRoot, 'node_modules', '@laihoe', 'demoparser2', 'index.js'), 'module.exports = {};');
 
@@ -61,12 +61,12 @@ function makeProbeFixture() {
   writeFile(path.join(helperDir, 'node_modules', '@laihoe', 'demoparser2', 'index.js'), 'module.exports = {};');
   writeFile(
     path.join(helperDir, 'node_modules', '@laihoe', 'demoparser2', 'package.json'),
-    '{"name":"@laihoe/demoparser2","version":"0.42.0","main":"index.js"}'
+    '{"name":"@laihoe/demoparser2","version":"0.42.3","main":"index.js"}'
   );
   writeFile(path.join(helperDir, 'node_modules', '@laihoe', 'demoparser2-win32-x64-msvc', 'demoparser2.win32-x64-msvc.node'), parserBytes);
   writeFile(
     path.join(helperDir, 'node_modules', '@laihoe', 'demoparser2-win32-x64-msvc', 'package.json'),
-    '{"name":"@laihoe/demoparser2-win32-x64-msvc","version":"0.42.0"}'
+    '{"name":"@laihoe/demoparser2-win32-x64-msvc","version":"0.42.3"}'
   );
   const helper = manifest.dependencies.find(dep => dep.id === 'recording-helper');
   helper.pin.hudSha256 = sha(hudBytes);
@@ -174,7 +174,7 @@ test('local probes report all manifest components with pinned hashes, versions a
     const results = await fixture.probe.probeAll(fixture.manifest, 'win32-x64', { includeHello: true });
     assert.deepEqual(Object.keys(results).sort(), fixture.manifest.dependencies.map(dep => dep.id).sort());
     assert.equal(results.demoparser2.ok, true);
-    assert.equal(results.demoparser2.version, '0.42.0');
+    assert.equal(results.demoparser2.version, '0.42.3');
     assert.equal(results.demoparser2.sha256, sha(fs.readFileSync(fixture.files.parserFile)));
     assert.equal(results['fraglight-engine'].ok, true);
     assert.equal(results['fraglight-engine'].version, '0.28.0');
@@ -254,7 +254,7 @@ test('probes surface missing files, hash/size drift and hello failures locally',
       fs.writeFileSync(fresh.files.parserFile, 'tampered parser binary bytes');
       results = await fresh.probe.probeAll(fresh.manifest, 'win32-x64', { includeHello: false });
       assert.equal(results.demoparser2.ok, true);
-      assert.equal(results.demoparser2.version, '0.42.0');
+      assert.equal(results.demoparser2.version, '0.42.3');
       assert.ok(results.demoparser2.sha256);
 
       const badHello = createRuntimeDependencyProbe({

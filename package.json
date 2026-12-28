@@ -18,10 +18,13 @@
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
     "prepare": "simple-git-hooks",
-    "check": "pnpm run lint && pnpm run format:check && pnpm run test"
+    "check": "pnpm run lint && pnpm run format:check && pnpm run test",
+    "smoke:ui": "node scripts/smoke-ui.js",
+    "smoke:local": "node scripts/smoke-local.js",
+    "smoke:engine": "node scripts/smoke-gegenschlag.js"
   },
   "dependencies": {
-    "@laihoe/demoparser2": "0.42.0",
+    "@laihoe/demoparser2": "0.42.3",
     "globaloffensive": "3.3.0",
     "i18next": "27.2.12",
     "koffi": "3.3.3",

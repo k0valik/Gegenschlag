@@ -53,24 +53,24 @@ function createFakeRepo(repoRoot, { winParser = 'fake win parser', linuxParser =
     fs.writeFileSync(file, content);
     return file;
   };
-  write('package.json', JSON.stringify({ dependencies: { '@laihoe/demoparser2': '0.42.0' } }));
+  write('package.json', JSON.stringify({ dependencies: { '@laihoe/demoparser2': '0.42.3' } }));
   write('licenses/Node-LICENSE', 'Node.js license');
   write('licenses/demoparser2-LICENSE', 'demoparser license');
   write('licenses/FragLight-LICENSE', 'FragLight license');
   write('crates/recording/scripts/hud.cjs', '// fake hud script\n');
   write(
     'node_modules/@laihoe/demoparser2/package.json',
-    JSON.stringify({ name: '@laihoe/demoparser2', version: '0.42.0', main: 'index.js' })
+    JSON.stringify({ name: '@laihoe/demoparser2', version: '0.42.3', main: 'index.js' })
   );
   write('node_modules/@laihoe/demoparser2/index.js', "module.exports = require('@laihoe/demoparser2-win32-x64-msvc');\n");
   write(
     'node_modules/@laihoe/demoparser2-win32-x64-msvc/package.json',
-    JSON.stringify({ name: '@laihoe/demoparser2-win32-x64-msvc', version: '0.42.0', main: 'demoparser2.win32-x64-msvc.node' })
+    JSON.stringify({ name: '@laihoe/demoparser2-win32-x64-msvc', version: '0.42.3', main: 'demoparser2.win32-x64-msvc.node' })
   );
   write('node_modules/@laihoe/demoparser2-win32-x64-msvc/demoparser2.win32-x64-msvc.node', winParser);
   write(
     'node_modules/@laihoe/demoparser2-linux-x64-gnu/package.json',
-    JSON.stringify({ name: '@laihoe/demoparser2-linux-x64-gnu', version: '0.42.0', main: 'demoparser2.linux-x64-gnu.node' })
+    JSON.stringify({ name: '@laihoe/demoparser2-linux-x64-gnu', version: '0.42.3', main: 'demoparser2.linux-x64-gnu.node' })
   );
   write('node_modules/@laihoe/demoparser2-linux-x64-gnu/demoparser2.linux-x64-gnu.node', linuxParser);
   return { repoRoot, winParser, linuxParser };
@@ -315,7 +315,7 @@ test('stageRecordingHelper stages local hud.cjs, upstream parser packages, Node,
     );
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'node_modules', '@laihoe', 'demoparser2', 'package.json'), 'utf8')), {
       name: '@laihoe/demoparser2',
-      version: '0.42.0',
+      version: '0.42.3',
       main: 'index.js'
     });
     assert.equal(
@@ -336,7 +336,7 @@ test('stageRecordingHelper stages local hud.cjs, upstream parser packages, Node,
     assert.equal(manifest.node.pinned, true);
     assert.equal(manifest.hud.sha256, opts.helperPin.hudSha256);
     assert.equal(manifest.hud.pinnedSha256, opts.helperPin.hudSha256);
-    assert.equal(manifest.parser.version, '0.42.0');
+    assert.equal(manifest.parser.version, '0.42.3');
     assert.equal(manifest.parser.sha256, hash('fake win parser'));
     assert.equal(manifest.files['scripts/hud.cjs'].sha256, opts.helperPin.hudSha256);
     for (const rel of [
@@ -470,24 +470,24 @@ test('stageRecordingHelper resolves platform parser packages from pnpm virtual s
       fs.writeFileSync(file, content);
       return file;
     };
-    write('package.json', JSON.stringify({ dependencies: { '@laihoe/demoparser2': '0.42.0' } }));
+    write('package.json', JSON.stringify({ dependencies: { '@laihoe/demoparser2': '0.42.3' } }));
     write('licenses/Node-LICENSE', 'Node.js license');
     write('licenses/demoparser2-LICENSE', 'demoparser license');
     write('licenses/FragLight-LICENSE', 'FragLight license');
     write('crates/recording/scripts/hud.cjs', '// fake hud script\n');
-    const shimRoot = 'node_modules/.pnpm/@laihoe+demoparser2@0.42.0/node_modules/@laihoe/demoparser2';
-    write(`${shimRoot}/package.json`, JSON.stringify({ name: '@laihoe/demoparser2', version: '0.42.0', main: 'index.js' }));
+    const shimRoot = 'node_modules/.pnpm/@laihoe+demoparser2@0.42.3/node_modules/@laihoe/demoparser2';
+    write(`${shimRoot}/package.json`, JSON.stringify({ name: '@laihoe/demoparser2', version: '0.42.3', main: 'index.js' }));
     write(`${shimRoot}/index.js`, "module.exports = require('@laihoe/demoparser2-win32-x64-msvc');\n");
-    const winRoot = 'node_modules/.pnpm/@laihoe+demoparser2-win32-x64-msvc@0.42.0/node_modules/@laihoe/demoparser2-win32-x64-msvc';
+    const winRoot = 'node_modules/.pnpm/@laihoe+demoparser2-win32-x64-msvc@0.42.3/node_modules/@laihoe/demoparser2-win32-x64-msvc';
     write(
       `${winRoot}/package.json`,
-      JSON.stringify({ name: '@laihoe/demoparser2-win32-x64-msvc', version: '0.42.0', main: 'demoparser2.win32-x64-msvc.node' })
+      JSON.stringify({ name: '@laihoe/demoparser2-win32-x64-msvc', version: '0.42.3', main: 'demoparser2.win32-x64-msvc.node' })
     );
     write(`${winRoot}/demoparser2.win32-x64-msvc.node`, 'pnpm win parser');
-    const linuxRoot = 'node_modules/.pnpm/@laihoe+demoparser2-linux-x64-gnu@0.42.0/node_modules/@laihoe/demoparser2-linux-x64-gnu';
+    const linuxRoot = 'node_modules/.pnpm/@laihoe+demoparser2-linux-x64-gnu@0.42.3/node_modules/@laihoe/demoparser2-linux-x64-gnu';
     write(
       `${linuxRoot}/package.json`,
-      JSON.stringify({ name: '@laihoe/demoparser2-linux-x64-gnu', version: '0.42.0', main: 'demoparser2.linux-x64-gnu.node' })
+      JSON.stringify({ name: '@laihoe/demoparser2-linux-x64-gnu', version: '0.42.3', main: 'demoparser2.linux-x64-gnu.node' })
     );
     write(`${linuxRoot}/demoparser2.linux-x64-gnu.node`, 'pnpm linux parser');
     const pins = fakePins({ node: 'fake node executable' });

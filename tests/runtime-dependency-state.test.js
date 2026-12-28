@@ -230,7 +230,7 @@ test('external and prerequisite dependencies report ready/missing/incompatible w
 
 test('deriveAllStates and summary aggregate readiness, attention, updates and operation status', () => {
   const probes = {
-    demoparser2: { ok: true, version: '0.42.0' },
+    demoparser2: { ok: true, version: '0.42.3' },
     'fraglight-engine': {
       ok: true,
       version: '0.28.0',
@@ -288,7 +288,7 @@ test('deriveAllStates and summary aggregate readiness, attention, updates and op
     manifest,
     platformKey: 'linux-x64',
     probes: {
-      demoparser2: { ok: true, version: '0.42.0' },
+      demoparser2: { ok: true, version: '0.42.3' },
       ffmpeg: { ok: true, version: 'N-130505-g065ec55e1d' },
       geometry: { ok: false },
       replay3d: { ok: true },

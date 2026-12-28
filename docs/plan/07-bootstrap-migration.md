@@ -23,8 +23,16 @@ leave a buildable/testable checkpoint where practical. Delete/archive before upg
   migration, recording trim, and the centralized runtime dependency manager/manifest.
 - Local verification passed: workspace `cargo fmt --check`, `cargo clippy --workspace --all-targets
   --locked -- -D warnings`, `cargo test --workspace --locked`, JS `pnpm run lint`,
-  `pnpm run format:check`, and `pnpm run test` (751 pass, 0 fail). Root CI workflows added
+  `pnpm run format:check`, and `pnpm run test`. Root CI workflows added
   (`.github/workflows/ci-js.yml`, `ci-rust.yml`). Push/GitHub Actions verification is next.
+- Migration UI/runtime verification harness added: `pnpm run smoke:ui` (isolated headless Electron
+  dependency/onboarding dialogs, economy fixture/popout, main pages), `pnpm run smoke:local`
+  (full local CS2 replay corpus validation + real Electron parse/UI check), and
+  `pnpm run smoke:engine` (live GSI/economy engine smoke). `scripts/smoke-gegenschlag.js` paths
+  rewired to the workspace binary/fixture layout.
+- Parser pin bumped `@laihoe/demoparser2` 0.42.0 → 0.42.3 after UI verification showed the
+  published 0.42.0 npm binary rejecting current CS2 (patch 14202) GOTV demos; 0.42.3 parses the full
+  17-demo local corpus healthy. Rebranding cleanup (visible DemoLab naming/title strings) remains.
 
 ## Phase 0 — Decisions and reference inventory (current)
 

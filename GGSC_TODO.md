@@ -2,13 +2,17 @@
 
 Task tracker for Game Coordinator / recent official match download behavior.
 
-## Current decision
+## Current status
 
-- Keep `steamGc` on the Windows path. It is a required feature.
-- It currently lives in `src/lib/matches.js` (GC mode) and `src/lib/gcWorker.js`, using `koffi` to
-  load CS2's `steam_api64.dll`, speaking to the CS2 Game Coordinator for `RecentUserGames` and
-  downloading the `.dem` + `.info` files into the local CS2 replays folder.
-- Do not remove `koffi`/GC while this feature is retained on Windows.
+- **Re-evaluation (2026-12-28):** The owner is considering dropping the Steam DLL reuse / recent-GC
+  automatic match download path because it may not be worth the security/maintenance risk.
+  Decision is pending; do not start new Linux GC feasibility work until this is settled.
+- Previous decision: keep `steamGc` on the Windows path. It lives in `src/lib/matches.js` (GC mode)
+  and `src/lib/gcWorker.js`, using `koffi` to load CS2's `steam_api64.dll`, speaking to the CS2 Game
+  Coordinator for `RecentUserGames` and downloading the `.dem` + `.info` files into the local CS2
+  replays folder.
+- If dropped: remove GC mode/`gcWorker.js`, `koffi`, `capabilities.steamGc`, related UI strings/tests,
+  and archive/remove this TODO.
 
 ## TODO: Linux feasibility for recent official matches
 

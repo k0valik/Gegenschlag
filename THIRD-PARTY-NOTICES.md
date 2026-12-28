@@ -105,7 +105,7 @@ per-platform layouts live in one place: `resources/runtime-dependencies/manifest
 
 ## demoparser
 
-- **Component:** `@laihoe/demoparser2` `0.42.0` upstream N-API package (Windows/Linux platform
+- **Component:** `@laihoe/demoparser2` `0.42.3` upstream N-API package (Windows/Linux platform
   packages pinned in the root pnpm lockfile)
 - **Source:** https://github.com/LaihoE/demoparser
 - **License:** MIT (see `licenses/demoparser2-LICENSE`)

@@ -65,7 +65,7 @@ function sampleData(overrides = {}) {
       version: '14160',
       state: 'ready'
     }),
-    makeState('demoparser2', { delivery: 'bundled', executor: 'bundled-verify', provenance: 'bundled', version: '0.42.0' }),
+    makeState('demoparser2', { delivery: 'bundled', executor: 'bundled-verify', provenance: 'bundled', version: '0.42.3' }),
     makeState('fraglight-engine', { delivery: 'bundled', executor: 'bundled-verify', provenance: 'bundled', version: '0.28.0' }),
     makeState('hlae', {
       state: 'missing',

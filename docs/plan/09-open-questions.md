@@ -5,10 +5,16 @@ are made.
 
 ## 1. `steamGc` / `koffi` — Windows path required; Linux tracked
 
-**Decision:** Keep `steamGc` on the Windows path. It is the inherited `matches.js` GC mode +
-`gcWorker.js` feature that loads CS2's `steam_api64.dll` via `koffi`, asks Valve's CS2 Game
+**Decision (previous):** Keep `steamGc` on the Windows path. It is the inherited `matches.js` GC
+mode + `gcWorker.js` feature that loads CS2's `steam_api64.dll` via `koffi`, asks Valve's CS2 Game
 Coordinator for recent official matches, and downloads their `.dem`/`.info` files. Keep `koffi`.
-Linux feasibility for the same flow is now tracked in [`../../GGSC_TODO.md`](../../GGSC_TODO.md).
+Linux feasibility for the same flow is tracked in [`../../GGSC_TODO.md`](../../GGSC_TODO.md).
+
+**Re-evaluation (2026-12-28):** The owner is considering dropping the Steam DLL reuse / recent-GC
+match download feature because reusing CS2's `steam_api64.dll` via FFI may not be worth the
+security/maintenance risk. Decision is pending after UI/migration verification; if dropped, remove
+`matches.js` GC mode + `gcWorker.js`, the `koffi` dependency, `capabilities.steamGc`, related UI
+strings/tests, and do not invest in Linux GC feasibility work.
 
 ## 2. `steamStorage` / inventory/investments scope
 
@@ -59,6 +65,16 @@ OBS 33.0.3 Linux artifact was Ubuntu 26.04 `.deb` only (no official AppImage/tar
 validation used apt OBS 32.1.0. Verify which pinned upstream release/packaging can be downloaded and
 launched portably on target Ubuntu/Linux systems, or decide manager supports extracting `.deb`/using
 system OBS fallback; keep external-process isolation and version warnings.
+
+## 6b. Economy companion UI/UX rework (deferred)
+
+The Economy companion/popout currently surfaces protocol/debug/machine-readable data intended for
+LLM/agent consumption rather than a human-facing product UI. Once the live economy engine protocol
+and companion feature set are finalized, treat this as one substantial UI/UX rework: define the
+human-facing information hierarchy and labels, replace raw agent-oriented dumps as the default view
+(keep raw protocol/debug data behind an explicit diagnostic/export path), and review visual polish
+in both the main Economy page and compact popout. Do not treat the present companion layout/content
+as final. Track as a follow-up to the live-economy stabilization work.
 
 ## 7. Archive policy
 

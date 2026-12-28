@@ -66,6 +66,9 @@ function copyManifest(file) {
 
 function main() {
   fs.mkdirSync(outDir, { recursive: true });
+  // Isolate the screenshots from a real local CS2 install so smoke runs stay fast and deterministic.
+  const emptyCs2Dir = path.join(outDir, '.empty-cs2');
+  fs.mkdirSync(path.join(emptyCs2Dir, 'game', 'csgo'), { recursive: true });
   const manifest = copyManifest(path.join(root, 'resources', 'runtime-dependencies', 'manifest.json'));
   const summary = {
     ok: true,
@@ -101,6 +104,8 @@ function main() {
       [
         path.join(root, 'scripts', 'screenshots.js'),
         '--direct',
+        '--cs2-dir',
+        emptyCs2Dir,
         '--pages',
         fixturePages.join(','),
         '--out',
@@ -132,6 +137,8 @@ function main() {
       [
         path.join(root, 'scripts', 'screenshots.js'),
         '--direct',
+        '--cs2-dir',
+        emptyCs2Dir,
         '--fresh',
         '--no-prefs-seed',
         '--userdata',
@@ -186,6 +193,8 @@ function main() {
       [
         path.join(root, 'scripts', 'screenshots.js'),
         '--direct',
+        '--cs2-dir',
+        emptyCs2Dir,
         '--no-prefs-seed',
         '--userdata',
         releaseUserData,
@@ -223,6 +232,8 @@ function main() {
       [
         path.join(root, 'scripts', 'screenshots.js'),
         '--direct',
+        '--cs2-dir',
+        emptyCs2Dir,
         '--fresh',
         '--no-prefs-seed',
         '--userdata',

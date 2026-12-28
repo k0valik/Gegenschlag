@@ -4,7 +4,7 @@
   "generatedAt": "2026-12-26",
   "parser": {
     "repo": "https://github.com/LaihoE/demoparser",
-    "npmPackage": "@laihoe/demoparser2@0.42.0",
+    "npmPackage": "@laihoe/demoparser2@0.42.3",
     "pinnedCommit": "857808f32a57e5d4b3ecc9e2ff3fa308cfdc3a17",
     "baseCommitFile": "tests/fixtures/parser-contract/upstream-commit.txt",
     "sourceReferences": [

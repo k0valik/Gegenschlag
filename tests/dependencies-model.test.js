@@ -68,7 +68,7 @@ function sampleData() {
       pinned: { version: 'installed', sha256: '', size: 0, url: '', path: '', source: '', license: 'Valve' },
       state: 'ready'
     }),
-    makeState('demoparser2', { delivery: 'bundled', executor: 'bundled-verify', provenance: 'bundled', version: '0.42.0' }),
+    makeState('demoparser2', { delivery: 'bundled', executor: 'bundled-verify', provenance: 'bundled', version: '0.42.3' }),
     makeState('fraglight-engine', {
       delivery: 'bundled',
       executor: 'bundled-verify',

@@ -303,7 +303,7 @@ test('3D replay, parser, OBS and geometry use the shared resolver and agree with
     assert.equal(parserInfo.source, 'npm');
     assert.equal(parserInfo.parserSource, 'npm');
     assert.equal(parserInfo.exists, false);
-    const parserPkgFile = write(path.join(dir, 'repo', 'node_modules', '@laihoe', 'demoparser2', 'package.json'), '{"version":"0.42.0"}');
+    const parserPkgFile = write(path.join(dir, 'repo', 'node_modules', '@laihoe', 'demoparser2', 'package.json'), '{"version":"0.42.3"}');
     parserInfo = resolveParser({ repoRoot: opts.repoRoot, platform: 'linux', arch: 'x64', env: {} });
     assert.equal(parserInfo.source, 'npm');
     assert.equal(parserInfo.tier, 'bundled');

@@ -12,7 +12,7 @@
       "delivery": "bundled",
       "executor": "bundled-verify",
       "pin": {
-        "version": "0.42.0"
+        "version": "0.42.3"
       },
       "source": "https://github.com/LaihoE/demoparser",
       "license": "MIT",

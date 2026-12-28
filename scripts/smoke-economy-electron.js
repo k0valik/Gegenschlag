@@ -44,6 +44,9 @@ function run(command, commandArgs, { env = {}, label = command } = {}) {
 
 function main() {
   fs.mkdirSync(outDir, { recursive: true });
+  // Isolate the screenshots from a real local CS2 install so smoke runs stay fast and deterministic.
+  const emptyCs2Dir = path.join(outDir, '.empty-cs2');
+  fs.mkdirSync(path.join(emptyCs2Dir, 'game', 'csgo'), { recursive: true });
   const summary = {
     ok: true,
     platform: process.platform,
@@ -63,6 +66,8 @@ function main() {
       [
         path.join(root, 'scripts', 'screenshots.js'),
         '--direct',
+        '--cs2-dir',
+        emptyCs2Dir,
         '--pages',
         'economy,economy-detail,economy-replay,economy-capture,economy-foundation,economy-foundation-forecast,economy-foundation-smooth,economy-session-smooth,economy-adaptive',
         '--economy-fixture',
@@ -96,6 +101,8 @@ function main() {
     [
       path.join(root, 'scripts', 'screenshots.js'),
       '--direct',
+      '--cs2-dir',
+      emptyCs2Dir,
       '--pages',
       'economy-replay,economy-session-smooth',
       '--economy-fixture',

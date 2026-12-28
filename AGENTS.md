@@ -1,7 +1,5 @@
 # Gegenschlag agent guide
 
-Read this first, then open only the docs relevant to the task.
-
 - **Project:** **Gegenschlag**, a private/friend-group desktop app (owner `k0valik`). Fresh consolidated monorepo replacing three old repos:
   - `legacy/demo_lab` — Electron app base (now copied to repo root `src/`, `tests/`, `scripts/`, `package.json`).
   - `legacy/FragLight` — source of the trimmed Windows recording engine (`crates/recording`); native UI removed.
@@ -16,8 +14,9 @@ Read this first, then open only the docs relevant to the task.
   - [`docs/plan/06-ci-packaging-release.md`](docs/plan/06-ci-packaging-release.md) — CI/release/pinning.
   - [`docs/plan/07-bootstrap-migration.md`](docs/plan/07-bootstrap-migration.md) — phased checklist.
   - [`docs/plan/09-open-questions.md`](docs/plan/09-open-questions.md) — remaining decisions.
-  - [`GGSC_TODO.md`](GGSC_TODO.md) — Steam GC recent-match downloads (Windows path kept; Linux feasibility task).
-- **Current phase:** fresh-repo bootstrap/reorganization. We are moving/trimming files, not preserving old history. Do not build/compile/run/publish unless the user explicitly asks; static reading/editing is the default for bootstrap tasks.
+  - [`GGSC_TODO.md`](GGSC_TODO.md) — Steam GC recent-match download notes/task (see pointer below).
+- **Current phase:** fresh-repo bootstrap/reorganization and verification. We are moving/trimming files, not preserving old history. Static reading/editing is the default; run targeted verification for substantial changes.
+- **Verification scripts are expensive:** do not run every test/smoke/build script all the time (especially `pnpm run smoke:local`, full screenshot sweeps, release dry runs, and Rust builds). Reserve them for substantial changes or when the user asks; select the smallest relevant script for the change (targeted `node --test` / `pnpm run test`, targeted screenshot pages, or the relevant smoke from `README.md`).
 - **Hard rules:**
   - No backwards compatibility, no schema/data migrations, no deprecation shims. Clean new install identity (`Gegenschlag`).
   - Keep the build graph unified: one root Cargo workspace (`Cargo.toml`, one lockfile eventually), one root pnpm package/lockfile. Remove nested workspaces/lockfiles for workspace members.
@@ -36,6 +35,6 @@ Read this first, then open only the docs relevant to the task.
   - Compile-time deps: workspace dependency table + Cargo/pnpm lockfiles (target one version policy).
   - Runtime external tools/assets (HLAE, FFmpeg, geometry, OBS, OCR/MNN, optional ReShade): one embedded release manifest + one Electron-main downloader/verifier/atomic installer under a single userData dependencies root. Sidecars must not own downloads/updates. Do not bundle these in the installer unless a feature requires it.
   - OBS is managed as a pinned external release per platform (Windows + Ubuntu/Linux); invoked as an external GPL-2.0 process, never linked.
-  - Steam GC recent-match downloads (`steamGc`, `koffi` + `steam_api64.dll`) stay on the Windows path for now; Linux feasibility is tracked in `GGSC_TODO.md`.
+  - Steam GC recent-match downloads (`steamGc`): see [`GGSC_TODO.md`](GGSC_TODO.md) for current status/notes (feature is under re-evaluation and may be dropped).
 - **Code organization:** Keep Electron `src/main.js` and `src/renderer/app.js` as thin composition roots; put new logic in focused modules with explicit responsibilities and focused regression/characterization tests. Prefer behavior-level tests over brittle source slicing. Keep `docs/plan` up to date for substantial architecture changes.
 - **Tooling:** pnpm only (`pnpm install`, `pnpm check`); exact pins where practical; lockfile committed. Current root `Cargo.toml` is a workspace skeleton with `crates/engine`, `crates/recording`, `replay`, and `tools/map-export`; path rewiring and manifest cleanup are in progress. Do not run toolchain/build commands during bootstrap unless asked.
