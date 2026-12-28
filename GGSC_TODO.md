@@ -4,9 +4,12 @@ Track tasks, follow-ups and TODO items here instead of editing `AGENTS.md`.
 
 ## Steam GC recent-match downloads (pending decision)
 
-- **Re-evaluation (2026-12-28):** The owner is considering dropping the Steam DLL reuse / recent-GC
-  automatic match download path because it may not be worth the security/maintenance risk.
-  Decision is pending; do not start new Linux GC feasibility work until this is settled.
+- **Re-evaluation (2026-12-28):** Decision pending. The owner was considering dropping the Steam
+  DLL reuse / recent-GC automatic match download path because of security/maintenance risk, but
+  `docs/detecting-active-players.md` also identifies GC recent-match data as a strong post-match
+  roster/reconciliation source (potential `reservation.account_ids`) for the player-identity and
+  behavior-analysis plans below. Validate that roster path and settle the native Steam FFI policy
+  before keeping or dropping GC; do not start new Linux GC feasibility work until then.
 - Previous decision: keep `steamGc` on the Windows path. It lives in `src/lib/matches.js` (GC mode)
   and `src/lib/gcWorker.js`, using `koffi` to load CS2's `steam_api64.dll`, speaking to the CS2 Game
   Coordinator for `RecentUserGames` and downloading the `.dem` + `.info` files into the local CS2
@@ -31,6 +34,24 @@ Track tasks, follow-ups and TODO items here instead of editing `AGENTS.md`.
       platforms once implemented.
 - [ ] Revisit after the monorepo dependency/parser pass; don't let this block the initial Windows
       path migration.
+
+## Player behavior / roster enrichment (planned)
+
+- [ ] Promote post-match behavior analysis into a more visible Matches view: unify the existing
+      Integrity facts (snaps without mouse, hidden wall tracking, wall hits, pre-aim/contact),
+      Aim mechanics, the scoreboard Behaviour lens, and local-pool baseline into a per-player
+      behavior dossier. Keep the non-punitive “evidence/moments, not proof” framing; tune and
+      validate heuristics against the local corpus before making thresholds prominent.
+- [ ] Optional external player metadata enrichment once a SteamID64 is known (Leetify, CSstats,
+      Steam profile): verify acceptable public endpoints/ToS/rate limits first; add Electron-main
+      provider adapters with explicit user action/opt-in, caching/TTL, provenance and timestamps,
+      and clear unknown/error states. No hidden network calls or automatic uploads.
+- [ ] During-match Economy view: display enemy players only from a confidence-rated roster ledger
+      as described in `docs/detecting-active-players.md` (GSI facts + Coplay/OCR/manual evidence);
+      derive `enemy = full roster - confirmed local team` only at high confidence. Reconcile
+      live entries with post-match GC/demo identities.
+- [ ] Validate whether GC `reservation.account_ids` provides an exact post-match roster from a real
+      `RecentUserGames` response; use the result in the steamGc keep/drop decision.
 
 ## Economy companion UI/UX rework (deferred)
 
