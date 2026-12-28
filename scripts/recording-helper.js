@@ -177,10 +177,40 @@ function readJsonFile(file, label) {
   }
 }
 
+function isDirectory(dir) {
+  try {
+    return fs.statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function packageDirCandidates(nodeModulesDir, packageName) {
+  const parts = packageName.split('/');
+  const direct = path.join(nodeModulesDir, ...parts);
+  const candidates = [direct];
+  // pnpm keeps transitive optional dependencies (demoparser2's platform N-API package)
+  // inside the virtual store instead of hoisting them into root node_modules.
+  const virtualStore = path.join(nodeModulesDir, '.pnpm');
+  if (isDirectory(virtualStore)) {
+    const entries = fs
+      .readdirSync(virtualStore, { withFileTypes: true })
+      .filter(entry => entry.isDirectory())
+      .sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      candidates.push(path.join(virtualStore, entry.name, 'node_modules', ...parts));
+    }
+  }
+  return candidates;
+}
+
 function requirePackageDir(nodeModulesDir, packageName, label) {
-  const dir = path.join(nodeModulesDir, ...packageName.split('/'));
-  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
-    throw new Error(`${label} is not installed in node_modules (${dir}). Run pnpm install first.`);
+  const candidates = packageDirCandidates(nodeModulesDir, packageName);
+  const dir = candidates.find(isDirectory);
+  if (!dir) {
+    throw new Error(
+      `${label} is not installed in node_modules (${candidates[0]} not found, including pnpm virtual store). Run pnpm install first.`
+    );
   }
   return dir;
 }

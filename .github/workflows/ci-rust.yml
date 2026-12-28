@@ -13,9 +13,9 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
-      run-release-build:
+      skip-release-build:
         type: boolean
-        default: true
+        default: false
 permissions:
   contents: read
 
@@ -67,6 +67,6 @@ jobs:
         shell: bash
         run: cargo test --workspace --locked
       - name: Build release
-        if: ${{ github.event_name != 'workflow_call' || inputs.run-release-build }}
+        if: ${{ inputs.skip-release-build != true }}
         shell: bash
         run: cargo build --workspace --locked --release

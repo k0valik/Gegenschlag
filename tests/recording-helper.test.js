@@ -460,6 +460,62 @@ test('stageRecordingHelper supports optional Linux staging with the Linux parser
   }
 });
 
+test('stageRecordingHelper resolves platform parser packages from pnpm virtual store layout', async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'gg-recording-helper-pnpm-'));
+  try {
+    const repoRoot = path.join(temp, 'repo');
+    const write = (rel, content) => {
+      const file = path.join(repoRoot, ...rel.split('/'));
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, content);
+      return file;
+    };
+    write('package.json', JSON.stringify({ dependencies: { '@laihoe/demoparser2': '0.42.0' } }));
+    write('licenses/Node-LICENSE', 'Node.js license');
+    write('licenses/demoparser2-LICENSE', 'demoparser license');
+    write('licenses/FragLight-LICENSE', 'FragLight license');
+    write('crates/recording/scripts/hud.cjs', '// fake hud script\n');
+    const shimRoot = 'node_modules/.pnpm/@laihoe+demoparser2@0.42.0/node_modules/@laihoe/demoparser2';
+    write(`${shimRoot}/package.json`, JSON.stringify({ name: '@laihoe/demoparser2', version: '0.42.0', main: 'index.js' }));
+    write(`${shimRoot}/index.js`, "module.exports = require('@laihoe/demoparser2-win32-x64-msvc');\n");
+    const winRoot = 'node_modules/.pnpm/@laihoe+demoparser2-win32-x64-msvc@0.42.0/node_modules/@laihoe/demoparser2-win32-x64-msvc';
+    write(
+      `${winRoot}/package.json`,
+      JSON.stringify({ name: '@laihoe/demoparser2-win32-x64-msvc', version: '0.42.0', main: 'demoparser2.win32-x64-msvc.node' })
+    );
+    write(`${winRoot}/demoparser2.win32-x64-msvc.node`, 'pnpm win parser');
+    const linuxRoot = 'node_modules/.pnpm/@laihoe+demoparser2-linux-x64-gnu@0.42.0/node_modules/@laihoe/demoparser2-linux-x64-gnu';
+    write(
+      `${linuxRoot}/package.json`,
+      JSON.stringify({ name: '@laihoe/demoparser2-linux-x64-gnu', version: '0.42.0', main: 'demoparser2.linux-x64-gnu.node' })
+    );
+    write(`${linuxRoot}/demoparser2.linux-x64-gnu.node`, 'pnpm linux parser');
+    const pins = fakePins({ node: 'fake node executable' });
+    const nodeExe = writeFakeNode(temp, 'fake node executable');
+    const options = {
+      repoRoot,
+      stageDir: path.join(repoRoot, 'build', 'recording-helper'),
+      platform: 'win32',
+      helperPin: pins.helperPin,
+      nodePin: pins.nodePin,
+      env: {},
+      nodeExe,
+      nodeModulesDir: path.join(repoRoot, 'node_modules')
+    };
+    const result = await stageRecordingHelper(options);
+    assert.equal(
+      fs.readFileSync(
+        path.join(result.stageDir, 'node_modules', '@laihoe', 'demoparser2-win32-x64-msvc', 'demoparser2.win32-x64-msvc.node'),
+        'utf8'
+      ),
+      'pnpm win parser'
+    );
+    assert.equal(result.parser.platformPackage, '@laihoe/demoparser2-win32-x64-msvc');
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test('ensureStagedRecordingHelper reuses valid output, stages when available and honors requireHelper', async () => {
   const temp = tempDir('gegenschlag-helper-ensure-');
   try {

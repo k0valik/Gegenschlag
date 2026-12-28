@@ -25,7 +25,7 @@ jobs:
   validate-rust:
     uses: ./.github/workflows/ci-rust.yml
     with:
-      run-release-build: false
+      skip-release-build: true
     permissions:
       contents: read
 

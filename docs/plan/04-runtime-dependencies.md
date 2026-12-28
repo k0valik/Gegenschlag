@@ -27,7 +27,10 @@ dependency manager:
   sidecar stays network-free for runtime assets.
 - The current implementation extracts FFmpeg Linux `tar.xz` via system/injected `xz` and OBS Linux
   `.deb` via system/injected `zstd`/`dpkg-deb`-style tooling; these are platform-tooling
-  requirements of the manager, not network downloads. The recording helper still stages pinned
+  requirements of the manager, not network downloads. `scripts/recording-helper.js` resolves the
+  upstream parser package and its platform-specific optional dependency from pnpm's virtual store
+  (`node_modules/.pnpm`) when pnpm does not hoist the optional package into root `node_modules`.
+  The recording helper still stages pinned
   Windows `node.exe` `26.15.1` (from the manifest) because the sidecar invokes `node.path` directly;
   Electron-as-Node remains a future simplification.
 
