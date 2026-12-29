@@ -217,13 +217,37 @@ migration work until the MVP and the canonical fact inventory exist.** Pre-MVP h
 extraction passes separable/versioned, record newly collected facts, avoid new JSON artifact
 families, don't build Interesting Facts on hardcoded precomputed stats.
 
+- [ ] **Persistence inventory prerequisite** (ADR-S14): list every persistent/cache/staged location
+      (settings.json, matches.json, match-stacks.json, avatars, inventory, hltv, theme-art,
+      training, dependencies, engine sessions, demo-data artifacts/tracks, geometry/maps3d caches,
+      gallery/clips, perf logs, site captures, ...) with owner, kind, rebuildable-from, retention
+      and candidate home (SQLite/JSON/file/remove); write `docs/plan/11-persistence-inventory.md`.
+      Do not design tables before this exists.
+- [ ] **Parser capability map prerequisite** (ADR-S15): rerun/extend
+      `scripts/audit-parser-contract.js` and `tests/fixtures/parser-contract/demoparser-contract.json`
+      against the current local corpus and `@laihoe/demoparser2@0.42.3`; document both parser stacks
+      (JS adapter API incl. `listGameEvents`/`listUpdatedFields`; Rust `awpy` in `replay/` and
+      `crates/recording/scripts/hud.cjs`) and produce a machine-readable event/prop capability map +
+      fact-source table. Known fixture drift: fixture says `player_blind` absent-local/0 rows, but
+      `parseEvent(demo,'player_blind')` returns 115 rows on a local demo and cached `events.json`
+      has 63–202 blinds/match; `listGameEvents` reports 49 events. Fix the probe/fixture and make
+      the map reproducible.
 - [ ] Build the **fact inventory** at MVP: list every fact/field extraction produces per pass
       (core/events/rounds/moves/snapshots/integrity/aim) and what future cross-match statistics
       could need from them; use it to derive the canonical fact set (the irreversible commitment
-      once demos are deleted).
-- [ ] Write the canonical fact schema + numbered migration scaffolding (Electron-main-owned SQLite
-      via `node:sqlite`, WAL, single writer; JSON for config/manifests/query defs; binaries stay
-      files; no Protobuf; keep `crates/engine/src/store.rs` on NDJSON/JSON).
+      once demos are deleted). Account for self-blinds (`victim == thrower`) in flash facts.
+- [ ] Write the canonical fact schema in one home (`src/lib/db/`, Electron-main-owned SQLite via
+      `node:sqlite`, WAL, single writer, foreign_keys on; JSON for config/manifests/query defs;
+      binaries stay files; no Protobuf; keep `crates/engine/src/store.rs` on NDJSON/JSON). Include
+      `src/lib/db/README.md` (how to change storage, change matrix), `fact-inventory.md`,
+      `baseline.sql`, `passes.js` registry, ingest/repos/queries layout, and the schema-ownership
+      rules (metrics/analysis never touch schema; no DDL or SQL outside the db layer; renderer
+      never sees SQL).
+- [ ] Implement the pre-release schema lifecycle: `SCHEMA_PHASE = 'pre-release'` (schema mismatch
+      = delete/recreate DB from `baseline.sql`, no migration files kept); flip to `'frozen'` at
+      first release with `migrations/0001_init.sql`, append-only numbered migrations, schema
+      snapshot test and previous-schema upgrade test. Add CI guardrails (no DDL/SQL outside
+      `src/lib/db/`, snapshot match, every pass registered, guard max 1 reset path).
 - [ ] First vertical slice: `demos`/`players`/`rounds`/`flash_events` (one row per flash×blinded
       player) with transactional idempotent ingest keyed on content fingerprint, read path
       replacing the JSON flash read, and a demo-delete gate with per-pass extraction-version
@@ -235,7 +259,9 @@ families, don't build Interesting Facts on hardcoded precomputed stats.
       JSON query definitions compiled to parameterized SQL in main; no raw SQL from renderer).
 - [ ] Decide open questions in `10-storage-persistence.md`: canonical fact set, snapshots storage,
       auto vs user-confirmed demo deletion, shareable/exportable `.sqlite` bundle for the friend
-      group, where cached aggregations live.
+      group, where cached aggregations live, mixed-version corpus display/query behavior, team
+      convention ('T'/'CT' vs 2/3), position/column conventions, demo retention default/UX (keep
+      demos unless user deletes) and self-blind/team_relation handling.
 - [ ] When implementing, update the `AGENTS.md` no-migrations hard rule (allow numbered DB schema
       migrations from first release; no pre-release-format migration).
 
