@@ -1,6 +1,8 @@
 # Gegenschlag TODO tracker
 
 Track tasks, follow-ups and TODO items here instead of editing `AGENTS.md`.
+The old `legacy/demo_lab/fork_docs/TODO.md` is historical reference; its still-relevant open items
+are consolidated here so the current backlog lives in one place.
 
 ## Steam GC / recent-match downloads
 
@@ -38,6 +40,8 @@ Track tasks, follow-ups and TODO items here instead of editing `AGENTS.md`.
       Steam profile): verify acceptable public endpoints/ToS/rate limits first; add Electron-main
       provider adapters with explicit user action/opt-in, caching/TTL, provenance and timestamps,
       and clear unknown/error states. No hidden network calls or automatic uploads.
+- [ ] Optional community/pro aggregator extractor to augment known/pro baseline values: keep the
+      local pooled-demo baseline as default, explicit/local-only, and never use hidden network calls.
 - [ ] During-match Economy view: display enemy players from the native SteamID roster ledger
       (Coplay/GC plus explicit local-party/friend IDs; GSI is authoritative for IDs it exposes but
       may be incomplete). Once the full roster and local-party IDs are resolved, derive
@@ -45,6 +49,16 @@ Track tasks, follow-ups and TODO items here instead of editing `AGENTS.md`.
       live entries with post-match GC/demo identities.
 - [ ] Validate whether GC `reservation.account_ids` provides an exact post-match roster from a real
       `RecentUserGames` response.
+
+## Economy engine / foundation follow-ups
+
+- [ ] Wire real vision/OCR observation bridge/provider into `economy.observe` runtime (interfaces
+      and stub payloads exist today).
+- [ ] Feed saved-session replay/ledger into post-match smoothing automatically (currently only
+      sample/custom JSON preview is wired).
+- [ ] Add an explicit scenario/horizon editor for caller-supplied branches.
+- [ ] Verify strict real-engine smoke coverage (calibrated `horizonSteps`, planted branches,
+      player-aware `economy.smooth`) against the pinned release binary and Windows/CS2 runtime.
 
 ## Economy companion UI/UX rework (deferred)
 
@@ -60,7 +74,97 @@ and companion feature set are finalized, treat this as one substantial UI/UX rew
 
 Track this as a follow-up to the live-economy stabilization work.
 
-## Migration / rebranding cleanup
+## Highlights / review calibration (deferred)
+
+- [ ] Add configurable highlight scoring weights/thresholds (`highlightRanking.js` `CONFIG`),
+      preserving existing signals and adding high-value missing ones. Do not retune without real
+      review feedback.
+- [ ] Build a local review/false-positive feedback loop (`keep` / `maybe` / `skip` / `duplicate` /
+      `bad_detection` + missed) and calibrate defaults on real friendly demos when review access is
+      available. Current scoring is useful enough to leave unchanged meanwhile.
+
+## Runtime dependency manager remaining
+
+- [ ] Finalize component runtime artifacts/pins/consumption for OBS (Windows portable + usable
+      Linux artifact/fallback), FFmpeg-Linux, and OCR models/MNN. Verify which pinned Linux OBS
+      package is portable or support `.deb`/system fallback; keep external-process isolation.
+- [ ] Complete real geometry download/Windows validation and packaged Windows hello/binary
+      validation for the engine/replay/recording helper stack.
+- [ ] Add an explicit external OBS path chooser/preflight path.
+- [ ] Retire duplicated authoring sub-pin files and complete the generic-downloader threat review
+      plus manual Windows validation (update/tamper/offline/busy/rollback/OBS/engine).
+- [ ] When OCR/vision goes live: pinned small/medium OCR model-pack release assets, Windows MNN
+      build pin, and optional consent download/status UI.
+- [ ] Optional simplification: evaluate Electron-as-Node for the recording helper instead of
+      staging a separate pinned Node executable.
+
+## Migration / release closeout
 
 - [x] Rebrand remaining visible `DemoLab` strings/titles (window title, top bar, onboarding, Windows
       launcher filename) to `Gegenschlag`.
+- [ ] Verify current GitHub Actions CI/CodeQL/OSV/Dependabot runs are green and resolve open
+      findings (including the current moderate Dependabot alert).
+- [ ] Run the single compile-time dependency/toolchain bump pass (Rust crates/toolchain, npm,
+      Electron/electron-builder, runtime manifest pins) and lock; verify `cargo tree -d` /
+      `pnpm why`.
+- [ ] Finalize the Linux release package + Windows/Linux parity audit, and run a fresh packaging
+      dry-run/smoke for Windows NSIS + Linux AppImage after the parser/rebranding/UI changes.
+- [ ] Validate the Windows installer and Linux package runtime behavior; archive old repos and
+      publish the new `k0valik/Gegenschlag` release.
+- [ ] Decide retained `steamStorage`/inventory/investments scope (Windows guards vs Linux storage
+      scan support); archive/remove the stack if it is no longer in scope.
+
+## Retained features (keep working)
+
+- [ ] Regression-check retained inherited features during migration/cleanup: Steam storage login,
+      inventory/investments/marketplaces, player comparison, Steam GC/Community download,
+      training/scenarios, gallery/sharing, HLTV, 3D viewer, and themes. Do not iterate/redesign them
+      unless they block core work or have a security issue.
+
+## Windows / real-runtime validation
+
+- [ ] Validate the real Steam login/storage flow on Windows (and Linux-guarded storage behavior)
+      with current dependencies; keep tests/mocks green in the meantime.
+- [ ] Build/run a Windows validation harness (real Windows host or container) that parses local
+      demos and outputs inspectable normalized `demo-data`/analysis facts.
+- [ ] Real Windows + CS2 validation: Electron app, real GSI/Economy engine, OBS capture, HLAE/CS2 +
+      FFmpeg recording, clip library/optional metadata export workflow.
+- [ ] Verify packaged Windows parser/recording-helper/HUD flows and friendly demo corpus parsing on
+      Windows, including the upstream parser package and recording-helper layout.
+- [ ] Verify 4D camera presets / post-kill cinematics on Windows/HLAE: orbit/pan/zoom/chase, seek
+      behavior, geometry clearance, HUD/spec-lock restore.
+- [ ] Complete-install 3D replay validation on Windows/GPU: textured playback, radar/HUD/sky-cube
+      assets, per-map lighting/effects calibration, and packaged binary launch.
+
+## Recording / replay / optional features (deferred)
+
+- [ ] Additional optional `mirv_*`/look options via sidecar: night/sky, dolly-zoom, baked shake,
+      tail path, and job-level `stretch`. SourceMVM-level follow/attach and render-pass/lens/event
+      FX remain do-not-build-now.
+- [ ] Decide the single central demoparser endpoint: keep `crates/recording/scripts/hud.cjs` as a
+      Node helper vs port HUD/keys to Rust/precompute frames in Electron. Long-term goal: one parser
+      implementation/endpoint.
+- [ ] Focused spike: replace replay `awpy` with demoparser Rust/shared pre-parsed data; align
+      map/geometry/clip-preview formats and keep Linux replay features/build working.
+- [ ] Optional later: evaluate ReShade, bodycam/UE, and the experimental `hud:"game"` POV artifact.
+- [ ] Optional headless-core + browser-UI split only if Linux/Docker/LAN review remains worth it.
+- [ ] Optional further composition-root cleanup (registrar wiring/service factory split) and page
+      render-skip only with explicit invalidation tests.
+
+## Performance validation
+
+- [ ] Validate remaining Theme gallery live SVG pattern/logo-filter paint/recalc spikes on real
+      GPU/Windows before changing visuals; check offscreen intrinsic-size estimates/scrollbar
+      adjustments and optional `tasklist`/env idle impact.
+- [ ] Windows performance validation: startup/first paint/theme switch, idle env polling/`tasklist`
+      spawns, and RSS on a real Windows desktop host (current measurements are Linux/Xvfb).
+- [ ] Revisit fonts only if desired (explicitly deferred by user direction).
+
+## Maintenance / security
+
+- [ ] Let Renovate/Dependabot handle routine bumps; verify dependency PRs pass `pnpm run check` +
+      audit before merging.
+- [ ] Re-scan the repository/security posture after major changes (the original repo-vet
+      assessment expired 2026-12-29).
+- [ ] Optional if the repo becomes public: add an explicit security policy (`SECURITY.md`) and
+      confirm whether any public-facing policy beyond the existing MIT license is needed.
