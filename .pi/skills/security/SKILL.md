@@ -26,11 +26,11 @@ compliance ceremony.
 
 ## Pick a branch
 
-1. **Network/egress/credentials change** → follow *Egress branch*.
+1. **Network/egress/credentials change** → follow _Egress branch_.
 2. **Pin bump** (runtime tool, npm, Cargo, Action SHA) → read
    [`references/vetting-checklist.md`](references/vetting-checklist.md) before editing anything;
    execute that checklist.
-3. **Release/workflow change** → follow *Release branch*.
+3. **Release/workflow change** → follow _Release branch_.
 4. **Orientation / posture question** → read [`references/posture.md`](references/posture.md).
 
 ## Non-negotiables (all branches)
@@ -62,7 +62,7 @@ compliance ceremony.
    Steam auth requires cookies for that exact origin; validate redirects.
 3. Add regression tests: default-settings assertion, no-network behavior for background/page-open
    paths, and explicit action still works. Update `docs/plan/14-egress-audit.md` if posture changes.
-**Done:** `pnpm run check` passes; no default-on background/login-required egress; audit/tests reflect change.
+   **Done:** `pnpm run check` passes; no default-on background/login-required egress; audit/tests reflect change.
 
 ## Release branch
 
@@ -73,7 +73,7 @@ compliance ceremony.
   licenses/notices, runtime manifest, production deps, engine/replay/recording sidecars/helper;
   runtime-download items (HLAE/FFmpeg/OBS/OCR/geometry) must stay out. Linux basic build sanity only.
 - `upstream-watch.yml` is notification-only; its issue requires manual pin vetting.
-**Done:** `gh run` target workflow green; artifact contents/checksums verified before publish.
+  **Done:** `gh run` target workflow green; artifact contents/checksums verified before publish.
 
 ## When stuck
 
