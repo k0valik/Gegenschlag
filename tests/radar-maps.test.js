@@ -48,12 +48,27 @@ test('radar map resolution uses exact entries, strips night/version variants and
   assert.equal(RadarMaps.resolveInfo(maps, 'de_ancient_night'), maps.de_ancient_night);
   assert.equal(RadarMaps.resolveInfo(maps, 'de_mirage_night'), maps.de_mirage);
   assert.equal(RadarMaps.resolveInfo(maps, 'de_ancient_v7'), maps.de_ancient);
-  assert.equal(RadarMaps.resolveInfo(maps, 'de_cbble'), null);
+  assert.equal(RadarMaps.resolveInfo(maps, 'de_unknown'), null);
   assert.equal(RadarMaps.resolveInfo(null, 'de_mirage'), null);
   assert.equal(RadarMaps.resolveInfo(maps, ''), null);
   assert.equal(RadarMaps.keyFor(maps, maps.de_ancient_night, 'de_ancient_night'), 'de_ancient_night');
   assert.equal(RadarMaps.keyFor(maps, maps.de_mirage, 'de_mirage_night'), 'de_mirage');
   assert.equal(RadarMaps.keyFor(maps, null, 'de_unknown_night'), 'de_unknown_night');
+});
+
+test('bundled de_cbble radar metadata and image match the CS2 overview', () => {
+  assert.deepEqual(mapsJson.de_cbble, { x: -3615, y: 2712, scale: 4.724792 });
+  assert.equal(RadarMaps.resolveInfo(mapsJson, 'DE_CBBLE'), mapsJson.de_cbble);
+  assert.equal(RadarMaps.keyFor(mapsJson, mapsJson.de_cbble, 'de_cbble'), 'de_cbble');
+  assert.equal(RadarMaps.frame(mapsJson.de_cbble, 'de_cbble').src, 'radar/de_cbble.png');
+  const report = audit.auditRadarAssets({ radarDir });
+  const entry = report.entries.find(e => e.name === 'de_cbble');
+  assert.ok(entry, 'de_cbble is audited with the bundled maps');
+  assert.equal(entry.errors.length, 0);
+  assert.equal(entry.scale, 4.724792);
+  const consistency = audit.auditReplayConsistency({ radarMaps: mapsJson });
+  assert.ok(consistency.genericMaps.includes('de_cbble'));
+  assert.deepEqual(consistency.warnings, []);
 });
 
 test('radar overview transforms map world coordinates to pixels and detect lower levels', () => {
@@ -164,7 +179,7 @@ test('renderer radar helpers stay in sync with the shared pure module (VM smoke)
 test('bundled radar assets match maps.json with all referenced images present', () => {
   const report = audit.auditRadarAssets({ radarDir });
   assert.equal(report.assets.ok, true, JSON.stringify(report.errors));
-  assert.equal(report.entries.length, 18);
+  assert.equal(report.entries.length, 19);
   assert.equal(report.assets.missing.length, 0);
   assert.equal(report.assets.unreferenced.length, 0);
   for (const entry of report.entries) {
@@ -256,13 +271,13 @@ test('audit script reports demo map resolution, fallbacks and sampled position b
   };
   const report = audit.auditRadars({
     radarDir: dir,
-    files: ['de_mirage', 'de_ancient_night', 'de_nuke', 'de_cbble'],
+    files: ['de_mirage', 'de_ancient_night', 'de_nuke', 'de_unknown'],
     positions: true,
     sampleStep: 2000,
     parser: fakeParser
   });
   assert.equal(report.ok, false);
-  assert.ok(report.errors.some(e => e.code === 'demo_map_missing_radar' && e.map === 'de_cbble'));
+  assert.ok(report.errors.some(e => e.code === 'demo_map_missing_radar' && e.map === 'de_unknown'));
   const mirage = report.demos.find(d => d.map === 'de_mirage');
   assert.equal(mirage.resolved, true);
   assert.equal(mirage.key, 'de_mirage');
@@ -292,7 +307,7 @@ test('audit script CLI supports help, JSON output and rejects bad flags', t => {
   const parsed = JSON.parse(cli.stdout);
   assert.equal(parsed.audit, 'radar-map-coverage');
   assert.equal(parsed.ok, true);
-  assert.equal(JSON.parse(fs.readFileSync(out, 'utf8')).mapCount, 18);
+  assert.equal(JSON.parse(fs.readFileSync(out, 'utf8')).mapCount, 19);
   const bad = spawnSync(process.execPath, [script, '--nope'], { encoding: 'utf8' });
   assert.equal(bad.status, 2);
   const badValue = spawnSync(process.execPath, [script, '--radar-dir'], { encoding: 'utf8' });

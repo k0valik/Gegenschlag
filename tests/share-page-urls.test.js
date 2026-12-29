@@ -197,6 +197,7 @@ test('share page assets are bundled under docs/share and use local references', 
   // Radar overview thumbnails are copied from the app's radar set and referenced relatively.
   assert.match(html, /const RADAR = 'radar\/';/);
   const maps = JSON.parse(fs.readFileSync(path.join(root, 'src', 'renderer', 'radar', 'maps.json'), 'utf8'));
+  assert.match(html, /de_cbble: \['Cobblestone', '#b99b7a'\]/);
   for (const map of Object.keys(maps)) {
     const bundled = path.join(root, 'docs', 'share', 'radar', `${map}.png`);
     const source = path.join(root, 'src', 'renderer', 'radar', `${map}.png`);

@@ -237,6 +237,7 @@ function auditReplayConsistency({ radarMaps, root = ROOT } = {}) {
   }
   const rustPath = path.join(root, 'replay', 'src', 'map.rs');
   const rust = new Map();
+  const genericMaps = [];
   if (fs.existsSync(rustPath)) {
     const source = fs.readFileSync(rustPath, 'utf8');
     const descriptor = /MapDescriptor\s*\{\s*name:\s*"([^"]+)",\s*title:\s*"[^"]*",\s*radar:\s*radar(_lower)?\(([^)]*)\),/g;
@@ -249,9 +250,17 @@ function auditReplayConsistency({ radarMaps, root = ROOT } = {}) {
         ...(match[2] ? { lowerBelow: args[3] } : {})
       });
     }
+    // The viewer resolves maps outside the embedded table generically from
+    // `resource/overviews/<map>.txt` in pak01_dir.vpk, so a radar map without
+    // an embedded descriptor is expected when that fallback is present.
+    const genericSupported = /fn descriptor_for\(/.test(source) && /resource\/overviews\//.test(source);
     for (const [name, entry] of Object.entries(radarMaps || {})) {
       const desc = rust.get(name);
       if (!desc) {
+        if (genericSupported) {
+          genericMaps.push(name);
+          continue;
+        }
         warnings.push({ code: 'replay_descriptor_missing', map: name, message: `replay/src/map.rs has no descriptor for ${name}` });
         continue;
       }
@@ -284,7 +293,7 @@ function auditReplayConsistency({ radarMaps, root = ROOT } = {}) {
   } else {
     warnings.push({ code: 'replay_descriptor_unreadable', message: 'replay/src/map.rs is not present' });
   }
-  return { launcherMaps, rustDescriptorCount: rust.size, warnings, errors };
+  return { launcherMaps, rustDescriptorCount: rust.size, genericMaps, warnings, errors };
 }
 
 function auditDemoMaps({
@@ -414,7 +423,11 @@ function auditRadars({ radarDir = DEFAULT_RADAR_DIR, files = [], positions = fal
     assets: assets.assets,
     demoMaps: demos.demoMaps,
     demos: demos.demos,
-    consistency: { launcherMaps: consistency.launcherMaps, rustDescriptorCount: consistency.rustDescriptorCount },
+    consistency: {
+      launcherMaps: consistency.launcherMaps,
+      rustDescriptorCount: consistency.rustDescriptorCount,
+      genericMaps: consistency.genericMaps
+    },
     warnings,
     errors,
     ok: errors.length === 0

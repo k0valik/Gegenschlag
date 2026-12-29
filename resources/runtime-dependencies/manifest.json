@@ -258,14 +258,14 @@
           "size": 47446596,
           "sha256": "d24bb0ec592bf188eaedbe8d6d370f034a0bf489b4648e3d4f597c5263659db1",
           "archive": "zip",
-          "files": ["de_dust2.mesh", "de_mirage.mesh", "de_inferno.mesh"]
+          "files": ["de_dust2.mesh", "de_mirage.mesh", "de_inferno.mesh", "de_cbble.mesh"]
         },
         "linux-x64": {
           "url": "https://github.com/pnxenopoulos/awpy-data/releases/download/2000955/geometry.zip",
           "size": 47446596,
           "sha256": "d24bb0ec592bf188eaedbe8d6d370f034a0bf489b4648e3d4f597c5263659db1",
           "archive": "zip",
-          "files": ["de_dust2.mesh", "de_mirage.mesh", "de_inferno.mesh"]
+          "files": ["de_dust2.mesh", "de_mirage.mesh", "de_inferno.mesh", "de_cbble.mesh"]
         }
       }
     },

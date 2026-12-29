@@ -112,6 +112,7 @@ test('roles, acts and suggested order are deterministic and evidence-based', () 
   ];
   const model = E.buildEditorHandoff(clips);
   const byId = Object.fromEntries(model.clips.map(c => [c.id, c]));
+  assert.equal(E.mapLabel('de_cbble'), 'Cobblestone');
   assert.equal(byId.opener.role, 'opener');
   assert.equal(byId.build.role, 'build_up');
   assert.equal(byId.climax.role, 'climax');

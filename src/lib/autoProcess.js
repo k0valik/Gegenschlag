@@ -49,7 +49,7 @@ function createAutoProcess(ctx) {
   const auto = { known: new Set(), watchers: [], timers: new Map(), queue: Promise.resolve(), running: null, icon: null, waiting: 0 };
   const autoKey = file => file.toLowerCase();
   const prettyMap = m =>
-    ({ de_dust2: 'Dust II', cs_office: 'Office', cs_italy: 'Italy' })[m] ||
+    ({ de_dust2: 'Dust II', de_cbble: 'Cobblestone', cs_office: 'Office', cs_italy: 'Italy' })[m] ||
     (m || '?')
       .replace(/^(de|cs|ar)_/, '')
       .replace(/_/g, ' ')

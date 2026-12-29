@@ -20,6 +20,7 @@ const MAPS = [
   'de_ancient_v1',
   'de_anubis',
   'de_cache',
+  'de_cbble',
   'de_dust2',
   'de_inferno',
   'de_mirage',

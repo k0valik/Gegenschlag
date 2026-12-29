@@ -238,6 +238,12 @@ debug capture remains separate and opt-in.
       parses `resource/overviews/<map>.txt` from `pak01` (radar transform/lower threshold/bombsites)
       and degrades missing radar transforms without markers; verified on `de_cbble` (still not
       supported: community-addon/workshop VPK locations).
+- [x] App-level `de_cbble` support: bundled 1024 px radar image + overview transform (`maps.json`),
+      `Cobblestone` labels in renderer/handoff/auto-process, map theme, share-page radar/label,
+      `replay3d` launcher map entry, and geometry manifest required `de_cbble.mesh`; verified
+      against real CS2 files and a local `de_cbble` demo (positions inside overview bounds).
+      Remaining: launcher still gates maps outside the table, native viewer generic title still
+      derives `Cbble`, and community/workshop map packages still need explicit location support.
 - [ ] Optional later: evaluate ReShade, bodycam/UE, and the experimental `hud:"game"` POV artifact.
 - [ ] Optional headless-core + browser-UI split only if Linux/Docker/LAN review remains worth it.
 - [ ] Optional further composition-root cleanup (registrar wiring/service factory split) and page

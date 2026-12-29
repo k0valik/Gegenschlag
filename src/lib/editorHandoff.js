@@ -24,6 +24,7 @@ const MAP_LABELS = Object.freeze({
   cs_office: 'Office',
   cs_italy: 'Italy',
   de_cache: 'Cache',
+  de_cbble: 'Cobblestone',
   rush_001: 'Rush'
 });
 

@@ -337,3 +337,18 @@ test('notifyMatch respects focus, capability and notification support and opens 
   unsupported.service.notifyMatch(result);
   assert.equal(unsupported.win.flashed, 1);
 });
+
+test('notifyMatch labels de_cbble as Cobblestone', () => {
+  const env = makeAuto();
+  env.service.notifyMatch({
+    id: 'c',
+    path: '/demos/c.dem',
+    map: 'de_cbble',
+    summary: { kills: 10, deaths: 5, rating: 1.25, score: [13, 9], result: 'W', damage: 1200, rounds: 22 },
+    highlights: 1,
+    measured: true,
+    deaths: { n: 0, tags: {} }
+  });
+  assert.equal(env.notifications.length, 1);
+  assert.match(env.notifications[0].options.title, /Cobblestone 13:9 · Win/);
+});

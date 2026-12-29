@@ -50,6 +50,8 @@ test('fixture runtime-dependency manifest validates and preserves exact pins', (
   });
   assert.ok(findDependency(manifest, 'obs'));
   assert.ok(findDependency(manifest, 'ocr-small'));
+  assert.ok(findDependency(manifest, 'geometry').targets['win32-x64'].files.includes('de_cbble.mesh'));
+  assert.ok(findDependency(manifest, 'geometry').targets['linux-x64'].files.includes('de_cbble.mesh'));
   assert.equal(findDependency(manifest, 'pov-hook'), null, 'experimental POV hook is not in the production manifest');
 });
 

@@ -25,6 +25,7 @@ const MAPS = {
   cs_office: ['Office', '#9aa6b5'],
   cs_italy: ['Italy', '#c98c5a'],
   de_cache: ['Cache', '#7fa36b'],
+  de_cbble: ['Cobblestone', '#b99b7a'],
   rush_001: ['Rush', '#c45b8a'],
   pg_training: ['Procedural map', '#7c8cff']
 };

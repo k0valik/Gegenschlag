@@ -18,6 +18,7 @@ const EXPECTED_MAPS = [
   'de_ancient_v1',
   'de_anubis',
   'de_cache',
+  'de_cbble',
   'de_dust2',
   'de_inferno',
   'de_mirage',
@@ -88,6 +89,9 @@ test('status resolves packaged and source viewer paths per platform', t => {
       running: false
     });
     assert.equal(viewer.status('de_inferno').supported, true);
+    assert.equal(viewer.status('de_cbble').supported, true);
+    assert.equal(viewer.status('DE_CBBLE').supported, true);
+    assert.equal(viewer.status('de_cbble').maps.includes('de_cbble'), true);
     assert.equal(viewer.status('DE_MIRAGE').supported, true);
     assert.equal(viewer.status('de_unknown').supported, false);
     assert.equal(viewer.status('de_mirage').platformSupported, true);
@@ -155,6 +159,23 @@ test('open validates input and starts the viewer with tick, player and optional 
   children[1].exitCode = 0;
   children[1].emit('exit', 0);
   assert.equal(viewer.status('de_dust2').running, false);
+});
+
+test('open accepts de_cbble through the launcher map gate', t => {
+  const f = fixture(t, { platform: 'linux' });
+  const calls = [];
+  const viewer = new Replay3d({
+    root: f.project,
+    resources: null,
+    platform: 'linux',
+    spawn: (exe, args, options) => {
+      calls.push({ exe, args, options });
+      return fakeChild();
+    }
+  });
+  assert.deepEqual(viewer.open({ demo: f.demo, map: 'DE_CBBLE', tick: 123 }), { started: true });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].args, [f.demo, '--tick', '123']);
 });
 
 test('open forwards highlight window and round options in normalized tick order', t => {

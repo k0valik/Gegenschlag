@@ -579,6 +579,14 @@ test('map loader prefers map.bin, falls back to cached AWMH geometry and stays b
   assert.equal(fallback.blockout.stats.vertices, 3);
   assert.equal(fallback.blockout.stats.renderedTriangles, 1);
 
+  // Current-map names (not only the legacy embedded cache list) use the same generic AWMH fallback.
+  fs.writeFileSync(path.join(geometryRoot, 'de_cbble.mesh'), floor);
+  const cbble = ClipPreviewMap.loadLocalMapBlockout({ mapName: 'de_cbble', mapsRoot, geometryRoot });
+  assert.equal(cbble.ok, true);
+  assert.equal(cbble.mapName, 'de_cbble');
+  assert.equal(cbble.stats.source, 'geometry-cache');
+  assert.equal(ClipPreviewMap.resolveGeometryFile('de_cbble', { root: geometryRoot }).ok, true);
+
   writeCachedMap(dir, 'de_nuke', standardMapBuffer());
   const preferred = ClipPreviewMap.loadLocalMapBlockout({ mapName: 'de_nuke', mapsRoot, geometryRoot });
   assert.equal(preferred.ok, true);

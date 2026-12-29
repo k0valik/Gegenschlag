@@ -87,7 +87,9 @@ Cobble skybox decodes 72,748 triangles.
    and radar texture candidates `_radar_psd`/`_radar_tga`. Community addon packages
    (`game/csgo_community_addons/<map>/<map>_dir.vpk`) and workshop packages are not found by
    `locate()`; `--check-map`/`--list-maps` only list the embedded table. Generic titles are derived
-   from identifiers (`de_cbble` -> `Cbble`, not localized).
+   from identifiers (`de_cbble` -> `Cbble`, not localized). App-level `de_cbble` metadata/radar/labels
+   and asset wiring were added separately after this prepass; the viewer's generic title fallback is
+   unchanged.
 4. **Still-untested surfaces:** headless llvmpipe screenshots verified Dust II, Inferno and Cobble
    at one tick; real GPU/Windows, per-map lighting/effects, audio quality, Cinema exit affordance
    and packaged binary launch remain open TODOs.

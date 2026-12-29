@@ -365,8 +365,10 @@ test('format helpers keep durations, sizes, map labels and stars identical', () 
   assert.equal(fmt.resultOf(10, 10), 'd');
   assert.equal(fmt.mapName('de_dust2'), 'Dust II');
   assert.equal(fmt.mapName('de_cache'), 'Cache');
+  assert.equal(fmt.mapName('de_cbble'), 'Cobblestone');
   assert.equal(fmt.mapName('de_unknown'), 'Unknown');
   assert.equal(fmt.mapColor('de_dust2'), '#c9a36b');
+  assert.equal(fmt.mapColor('de_cbble'), '#b99b7a');
   assert.equal(fmt.mapColor('de_unknown'), '#7a8494');
   assert.equal(fmt.tagLabel({ type: 'multikill', label: 'ACE' }, 3), 'ACE 3/3');
   assert.equal(fmt.tagLabel({ type: 'multikill', label: 'ACE' }, 5), 'ACE');

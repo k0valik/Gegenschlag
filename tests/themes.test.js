@@ -63,6 +63,10 @@ test('themes.js loads after app.js and exposes the theme globals', () => {
   assert.equal(themes.themeById('demolab').name, 'Gegenschlag');
   assert.equal(themes.themeById('demolab').group, 'Gegenschlag');
   assert.ok(themes.THEMES.some(t => t.id === 'dust2' && t.map === 'de_dust2'));
+  const cbble = themes.THEMES.find(t => t.id === 'cbble');
+  assert.equal(cbble?.map, 'de_cbble');
+  assert.equal(cbble?.name, 'Cobblestone');
+  assert.equal(cbble?.group, 'Maps');
 });
 
 test('themeById resolves built-in, map and custom themes into scene descriptors', () => {

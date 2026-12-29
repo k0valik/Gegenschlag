@@ -54,6 +54,7 @@ const THEMES = [
   { id: 'vertigo', group: 'Maps', name: 'Vertigo', map: 'de_vertigo', base: '#0a0e14', accent: '#8ec5ff' },
   { id: 'train', group: 'Maps', name: 'Train', map: 'de_train', base: '#0d0e10', accent: '#e2683b', data: '#b8c0cc' },
   { id: 'cache', group: 'Maps', name: 'Cache', map: 'de_cache', base: '#0b0f0b', accent: '#b5d65a' },
+  { id: 'cbble', group: 'Maps', name: 'Cobblestone', map: 'de_cbble', base: '#120f0c', accent: '#c8a26e' },
   { id: 'office', group: 'Maps', name: 'Office', map: 'cs_office', base: '#0b0e12', accent: '#bfe3ff' },
   { id: 'italy', group: 'Maps', name: 'Italy', map: 'cs_italy', base: '#120d0a', accent: '#e9895a' }
 ];
