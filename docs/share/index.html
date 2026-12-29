@@ -8,7 +8,8 @@
 <meta property="og:type" content="website">
 <meta property="og:title" content="CS2 highlights">
 <meta property="og:description" content="Watch my best CS2 plays and see my stats, made with Gegenschlag.">
-<meta property="og:image" content="https://k0valik.github.io/demo_lab/share/og.jpg">
+<meta property="og:url" content="https://k0valik.github.io/Gegenschlag/share/">
+<meta property="og:image" content="https://k0valik.github.io/Gegenschlag/share/og.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
@@ -24,7 +25,9 @@
   ID, a Steam avatar hash, colours and numbers are taken from the link, never whole URLs, so a link can't
   make this page show or point to anything else.
   Looks like the app: the backdrop is a trimmed port of src/renderer/scene.js, the cards use the
-  Overview's styles (src/renderer/styles.css).
+  Overview's styles (src/renderer/styles.css). Fonts are the OS system UI stack only (no webfont
+  fetched), and the map overview pictures are bundled locally in radar/ (copied from
+  src/renderer/radar/) so the page needs no repository/CDN asset host.
 -->
 <style>
   :root {
@@ -396,9 +399,9 @@
   // The same file for Discord, which sends no Referer: qu.ax serves it to anyone from /dc/.
   const discordUrl = f => resolveFileUrl(f, { base: FILES, discord: true });
   const MEDIA = ext => new RegExp(`^(?:[a-z0-9]{6}|q/[A-Za-z0-9]{3,16})\\.${ext}$`);
-  const GITHUB = 'https://github.com/k0valik/demo_lab';
-  // The app's radar pictures, for the map thumbnails (src/renderer/radar in the repository).
-  const RADAR = 'https://raw.githubusercontent.com/k0valik/demo_lab/main/src/renderer/radar/';
+  const GITHUB = 'https://github.com/k0valik/Gegenschlag';
+  // The app's radar pictures, bundled next to this page (copied from src/renderer/radar/).
+  const RADAR = 'radar/';
   // Same names and colours as the app (src/renderer/app.js MAPS).
   const MAPS = {
     de_dust2: ['Dust II', '#c9a36b'], de_mirage: ['Mirage', '#d9a35f'], de_inferno: ['Inferno', '#c8693f'], de_nuke: ['Nuke', '#6b9ac9'],
@@ -683,7 +686,7 @@
     ].filter(Boolean);
     return parts.length ? h('div', { class: 'ctx' }, ...parts) : null;
   }
-  // The link to share: the short one (…/demo_lab/#id) when the page was opened from a short code.
+  // The link to share: the short one (…/Gegenschlag/#id) when the page was opened from a short code.
   const pageLink = (pick) => sharePageLink(location, code, pick);
   const mapThumb = m => h('div', { class: 'map-thumb', style: { '--c': mapColor(m), backgroundImage: MAPNAME.test(m) ? `url("${RADAR}${m}.png")` : null } });
 

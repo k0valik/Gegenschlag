@@ -177,6 +177,9 @@ debug capture remains separate and opt-in.
       launch on both platforms.
 - [ ] Validate the Windows installer and Linux package runtime behavior; archive old repos and
       publish the new `k0valik/Gegenschlag` release.
+- [ ] Configure GitHub Pages on `k0valik/Gegenschlag` from `main` `/docs` so
+      `https://k0valik.github.io/Gegenschlag/` and `.../Gegenschlag/share/` serve the share pages;
+      decide whether old `demo_lab` share links need a redirect.
 - [ ] Decide retained `steamStorage`/inventory/investments scope (Windows guards vs Linux storage
       scan support); archive/remove the stack if it is no longer in scope.
 

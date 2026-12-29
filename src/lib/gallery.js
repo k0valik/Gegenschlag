@@ -9,7 +9,7 @@
 //  - The page's data goes to catbox: qu.ax refuses .json and sends no CORS header (the page could not read
 //    it), catbox does.
 //  - The page is static (docs/share on GitHub Pages). What it shows is a small JSON file on catbox too, so
-//    the link is just that file's name (…/demo_lab/#a1b2c3); until it is uploaded, the data travels in the
+//    the link is just that file's name (…/Gegenschlag/#a1b2c3); until it is uploaded, the data travels in the
 //    link itself, deflated and base64url'd after the #. Either way the link changes whenever the gallery
 //    does, and the part after the # never reaches GitHub.
 //  - The short one is shared as is. The long one (catbox could not be reached) goes through a free link
@@ -41,8 +41,8 @@ const QUAX_FILE = /^[A-Za-z0-9]{3,16}$/;
 const MAX_UPLOAD = 250e6; // qu.ax takes up to 256 MB: bigger web copies are encoded again to fit
 const DISCORD_MAX = 50e6; // bigger web copies get a Discord copy of about 45 MB (fitToSize may land 4% over)
 const MAX_ITEMS = 20; // keeps the link under Discord's 2000 characters, with the stats and theme
-const PAGE_URL = 'https://k0valik.github.io/demo_lab/share/';
-const SHORT_URL = 'https://k0valik.github.io/demo_lab/'; // docs/index.html sends #<id> on to the page
+const PAGE_URL = 'https://k0valik.github.io/Gegenschlag/share/';
+const SHORT_URL = 'https://k0valik.github.io/Gegenschlag/'; // docs/index.html sends #<id> on to the page
 const CODE_VERSION = 1;
 // Link shorteners without an account or key, tried in order: the page link (# part included) goes in,
 // a short link that redirects to it comes out. Only ones that send browsers straight on (da.gd shows

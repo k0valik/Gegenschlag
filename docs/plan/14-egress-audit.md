@@ -8,8 +8,13 @@ replay, live economy/GSI, and local highlight generation.
 
 ## Implementation status (2026-12-29)
 
-The privacy/egress hardening and defaults workstream has been implemented (uncommitted in the main
-checkout; the audit below is kept as the original baseline/evidence):
+The privacy/egress hardening and defaults workstream has been implemented (audit below is kept as
+the original baseline/evidence).
+
+> **Post-audit update:** the static share page and app share-link constants now target
+> `https://k0valik.github.io/Gegenschlag/`, link to `https://github.com/k0valik/Gegenschlag`, and
+> bundle radar/OG assets locally under `docs/share/`. References below to `k0valik/demo_lab`
+> describe the audited commit `6b6ccf8`.
 
 - **No global offline mode** (explicitly skipped; per-feature opt-out/explicit actions used instead).
 - **Auto-update defaults split:** `updates.autoCheck: true` keeps the startup/6-hour GitHub release
@@ -47,8 +52,8 @@ checkout; the audit below is kept as the original baseline/evidence):
   offline renderer/CSP, no network on utility save / gallery page-open / cached inventory-investments
   paths, explicit upload/share still working, encrypted userhash, and avatar host validation.
 - **Still open follow-ups:** old `k0vaclanker/*` runtime-manifest origins / OCR source metadata and
-  PGP signature verification; static share page old-repo references (separate workstream); optional
-  UI to clear site-capture/HLTV partitions; HLTV/Steam session cookie retention controls.
+  PGP signature verification; optional UI to clear site-capture/HLTV partitions; HLTV/Steam
+  session cookie retention controls; configure GitHub Pages for the new repo path.
 
 ## Executive summary
 
