@@ -31,6 +31,8 @@ __pycache__/
 /legacy/
 /archive/
 
-# Local agent/runtime state
-.pi/
+# Local agent/runtime state (project-local skills are committed)
+.pi/*
+!.pi/skills/
+!.pi/skills/**
 .ai-jail

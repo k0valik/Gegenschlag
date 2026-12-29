@@ -23,7 +23,7 @@
   - Keep the build graph unified: one root Cargo workspace (`Cargo.toml`, one lockfile eventually), one root pnpm package/lockfile. Remove nested workspaces/lockfiles for workspace members.
   - Keep third-party licenses/notices (`LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.md`, `licenses/`, GSI MIT/Apache notices).
   - No hidden network calls, credential exfiltration, or upstream auto-updates. Do not print/log tokens or credentials.
-  - Do not commit local/sandbox artifacts: `/demos/`, `*.dem`, `eval/`, `upstream/`, `prior-art/`, `.pi/`, `legacy/`, `node_modules/`, `target/`.
+  - Do not commit local/sandbox artifacts: `/demos/`, `*.dem`, `eval/`, `upstream/`, `prior-art/`, `.pi/` (except committed project-local `.pi/skills/`), `legacy/`, `node_modules/`, `target/`.
 - **Platform target:** Windows and Linux parity everywhere except HLAE/CS2 recording (Windows-only; Linux package gates it). Highlight viewing, analysis, 2D/3D replay, preview, economy/GSI, OBS capture where feasible, and parser features must work on Linux. New Linux release package is required.
 - **Feature scope (recording / FragLight):**
   - Keep: POV targeting, camera planner/inserts, preset effects, HUD modes, HLAE/CS2 orchestration, FFmpeg assembly.

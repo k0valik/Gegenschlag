@@ -67,6 +67,12 @@ dependency manager:
 ```
 
 Rules:
+- **Manual security vetting is REQUIRED before every dependency/pin bump** (runtime manifest releases,
+  npm/Cargo lockfiles, GitHub Action SHAs): review upstream release/source diffs, check for
+  unexpected network/telemetry/install behavior, verify checksums/signatures/licenses, update
+  manifest URLs/sizes/SHA-256/layout/notices, run security checks/CI, and document the vetting.
+  Upstream-watch reports are notification-only — never auto-bump pins from them. See
+  [`.pi/skills/security/SKILL.md`](../../.pi/skills/security/SKILL.md) for the full posture and checklist.
 - Pin exact version/tag/commit/release asset; never query `latest` at runtime.
 - Download only from the pinned official upstream URL/allowlist; verify size + SHA-256 before
   extraction; extract safely; install atomically with staging/rollback; record provenance.
