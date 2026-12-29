@@ -202,3 +202,23 @@ assumptions.
 - **Vision:** trait/type/stub only (`vision.status` false); reserved
   `vision.observation` shape documented in `docs/protocol.md` §8, no model/
   capture/OCR dependencies.
+
+## Team economy reconstruction and deterministic buy planner (Stage 1/2)
+
+`core/team_economy.rs` and `core/buy_planner.rs` reuse this versioned
+`RuleTable`/`PriceTable` and add per-player cash/inventory reconstruction with
+three-state confidence (`confirmed`/`inferred`/`unknown`), weapon origin
+(`bought`/`saved`/`donated`/`picked_up`/`unknown`), round-end/half/OT resets and
+deterministic candidate team buy plans (`eco`, full/half/force, hero rifle,
+one-drop, two-drop) with conservative-loss/expected-loss/win projections.
+See [`team-economy-planner.md`](team-economy-planner.md).
+
+Rule notes/flags:
+
+- Kill awards use the validated table above (`XM1014` = $300). Some public 2026
+  guides list $600; this is flagged as version-dependent until revalidated.
+- Overtime starting money is configurable in `RuleTable` (`$12,500` default)
+  because platform/tournament rules vary.
+- The planner's scenario kill/plant/retention assumptions and scoring weights
+  are transparent deterministic defaults, not calibrated probabilities; Stage
+  4 calibration is a documented follow-up.

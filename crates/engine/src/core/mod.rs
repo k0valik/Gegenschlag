@@ -8,6 +8,7 @@
 #![warn(missing_docs)]
 #![warn(rust_2018_idioms)]
 
+pub mod buy_planner;
 pub mod calibration;
 pub mod capture;
 pub mod economy;
@@ -21,4 +22,5 @@ pub mod overrides;
 pub mod provenance;
 pub mod rules;
 pub mod suggestions;
+pub mod team_economy;
 pub mod vision;

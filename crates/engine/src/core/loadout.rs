@@ -40,6 +40,27 @@ pub enum WeaponClass {
 
 /// Classify a raw GSI/demo weapon name.
 pub fn weapon_class(raw: &str) -> WeaponClass {
+    if let Some(canonical) = canonical_item_name(raw) {
+        return match canonical {
+            "Glock-18" | "USP-S" | "Dual Berettas" | "P250" | "Tec-9" | "Five-SeveN"
+            | "CZ75-Auto" | "Desert Eagle" | "R8 Revolver" => WeaponClass::Pistol,
+            "MP9" | "MAC-10" | "MP7" | "MP5-SD" | "UMP-45" | "P90" | "PP-Bizon" => WeaponClass::Smg,
+            "Galil AR" | "FAMAS" | "AK-47" | "M4A1-S" | "M4A4" | "SG 553" | "AUG" => {
+                WeaponClass::Rifle
+            }
+            "SSG 08" | "AWP" | "G3SG1" | "SCAR-20" => WeaponClass::Sniper,
+            "Nova" | "XM1014" | "MAG-7" | "Sawed-Off" => WeaponClass::Shotgun,
+            "Negev" | "M249" => WeaponClass::Lmg,
+            "High Explosive Grenade"
+            | "Flashbang"
+            | "Smoke Grenade"
+            | "Molotov"
+            | "Incendiary Grenade"
+            | "Decoy Grenade" => WeaponClass::Grenade,
+            "Zeus x27" | "Kevlar" | "Helmet" | "Defuse Kit" => WeaponClass::Gear,
+            _ => WeaponClass::Unknown,
+        };
+    }
     let key = canonical_weapon_key(raw);
     match key.as_str() {
         "knife" | "knife_t" | "knife_ct" => WeaponClass::Knife,
@@ -732,6 +753,12 @@ mod tests {
         assert_eq!(weapon_class("weapon_hegrenade"), WeaponClass::Grenade);
         assert_eq!(weapon_class("weapon_knife"), WeaponClass::Knife);
         assert_eq!(weapon_class("weapon_unknown"), WeaponClass::Unknown);
+        assert_eq!(weapon_class("AK-47"), WeaponClass::Rifle);
+        assert_eq!(weapon_class("M4A1-S"), WeaponClass::Rifle);
+        assert_eq!(weapon_class("USP-S"), WeaponClass::Pistol);
+        assert_eq!(weapon_class("Smoke Grenade"), WeaponClass::Grenade);
+        assert_eq!(weapon_class("Defuse Kit"), WeaponClass::Gear);
+        assert_eq!(weapon_class("weapon_kpfe"), WeaponClass::Unknown);
         let set = owned_items(
             &["weapon_ak47".to_string(), "weapon_smokegrenade".to_string()],
             Some(100),

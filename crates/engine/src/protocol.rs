@@ -220,6 +220,7 @@ async fn handle_line(engine: &mut Engine, line: &str) -> bool {
             Err(err) => Err(err),
         },
         "economy.smooth" => engine.economy_smooth(&params),
+        "economy.plan" => engine.economy_plan(&params),
         "economy.strategy" => Ok(engine.economy_strategy()),
         "vision.status" => Ok(engine.vision_status_result()),
         "vision.configure" => engine.vision_configure(params),

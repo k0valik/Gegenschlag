@@ -164,7 +164,8 @@ pub fn loss_bonus_for(
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
 struct SideLossState {
     last_paid: Option<i32>,
     consecutive_wins: u32,
@@ -200,7 +201,8 @@ impl SideLossState {
 }
 
 /// Per-side loss-bonus tracker that resets at half starts.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
 pub struct LossBonusTracker {
     ct: SideLossState,
     t: SideLossState,
@@ -372,6 +374,64 @@ pub fn kill_award(weapon: &str, is_teamkill: bool) -> i32 {
         // World / bomb deaths
         "planted_c4" | "world" | "worldent" | "" => 0,
         _ => 0,
+    }
+}
+
+/// Individual kill award for a canonical item/display name or raw weapon
+/// key. Unlike [`kill_award`], this accepts canonical display names from the
+/// price table (e.g. `AK-47`, `M4A1-S`, `Smoke Grenade`) as well as raw
+/// `weapon_*`/demo keys. Unknown items still yield $0.
+pub fn kill_award_for_item(item: &str, is_teamkill: bool) -> i32 {
+    if is_teamkill {
+        return TEAMKILL_PENALTY;
+    }
+    if let Some(canonical) = canonical_item_name(item) {
+        let alias = match canonical {
+            "Glock-18" => "glock",
+            "USP-S" => "usp_silencer",
+            "Dual Berettas" => "elite",
+            "P250" => "p250",
+            "Tec-9" => "tec9",
+            "Five-SeveN" => "fiveseven",
+            "CZ75-Auto" => "cz75a",
+            "Desert Eagle" => "deagle",
+            "R8 Revolver" => "revolver",
+            "MP9" => "mp9",
+            "MAC-10" => "mac10",
+            "MP7" => "mp7",
+            "MP5-SD" => "mp5sd",
+            "UMP-45" => "ump45",
+            "P90" => "p90",
+            "PP-Bizon" => "bizon",
+            "Galil AR" => "galilar",
+            "FAMAS" => "famas",
+            "AK-47" => "ak47",
+            "M4A1-S" => "m4a1_silencer",
+            "M4A4" => "m4a1",
+            "SSG 08" => "ssg08",
+            "SG 553" => "sg556",
+            "AUG" => "aug",
+            "AWP" => "awp",
+            "G3SG1" => "g3sg1",
+            "SCAR-20" => "scar20",
+            "Nova" => "nova",
+            "XM1014" => "xm1014",
+            "MAG-7" => "mag7",
+            "Sawed-Off" => "sawedoff",
+            "Negev" => "negev",
+            "M249" => "m249",
+            "High Explosive Grenade" => "hegrenade",
+            "Flashbang" => "flashbang",
+            "Smoke Grenade" => "smokegrenade",
+            "Molotov" => "molotov",
+            "Incendiary Grenade" => "incgrenade",
+            "Decoy Grenade" => "decoy",
+            "Zeus x27" => "zeus",
+            _ => return 0,
+        };
+        kill_award(alias, false)
+    } else {
+        kill_award(item, is_teamkill)
     }
 }
 
@@ -568,6 +628,13 @@ pub const ITEM_PRICES: &[(&str, i32)] = &[
 
 /// Canonicalize a GSI/demo/display item name to canonical display name.
 pub fn canonical_item_name(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    if let Some((name, _)) = ITEM_PRICES
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(trimmed))
+    {
+        return Some(name);
+    }
     let key = canonical_weapon_key(raw);
     let canonical = match key.as_str() {
         "glock" | "glock18" | "glock_18" => "Glock-18",
@@ -1178,6 +1245,15 @@ mod tests {
         assert_eq!(kill_award("worldent", false), 0);
         assert_eq!(kill_award("weapon_unknown_future", false), 0);
         assert_eq!(kill_award("ak47", true), -300);
+        // Canonical display names resolve to the same validated awards.
+        assert_eq!(kill_award_for_item("AK-47", false), 300);
+        assert_eq!(kill_award_for_item("M4A1-S", false), 300);
+        assert_eq!(kill_award_for_item("MP9", false), 600);
+        assert_eq!(kill_award_for_item("Nova", false), 900);
+        assert_eq!(kill_award_for_item("XM1014", false), 300);
+        assert_eq!(kill_award_for_item("AWP", false), 100);
+        assert_eq!(kill_award_for_item("Knife", false), 1500);
+        assert_eq!(kill_award_for_item("M4A1-S", true), -300);
     }
 
     #[test]

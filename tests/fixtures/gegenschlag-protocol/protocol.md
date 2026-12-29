@@ -66,6 +66,8 @@ Failure:
 | `SESSION_ID_INVALID`              | `sessionId` failed safe-ID validation                                                            |
 | `INTERNAL_ERROR`                  | Unexpected engine failure                                                                        |
 | `NOT_SUPPORTED`                   | Method/feature intentionally unavailable in this slice                                           |
+| `PLANNER_CONFIG_INVALID`          | Invalid planner config/template/rate/scoring weight                                              |
+| `PLANNER_ERROR`                   | Deterministic team buy planner failed                                                            |
 | `CAPTURE_CONFIG_INVALID`          | Invalid capture configuration/params                                                             |
 | `CAPTURE_ALREADY_RUNNING`         | `capture.start`/`capture.configure` requested while capture is running/connected                 |
 | `CAPTURE_HLAE_DETECTED`           | Clean-game preflight detected known HLAE markers and `requireCleanGame` is true                  |
@@ -143,7 +145,8 @@ Result:
     "economy-forecast",
     "economy-observations",
     "economy-adaptive",
-    "economy-smoothing"
+    "economy-smoothing",
+    "economy-buy-planner"
   ],
   "modes": ["live"]
 }
@@ -874,6 +877,135 @@ session/model/params always returns byte-identical JSON; `session.replay`
 additionally includes `postMatchSmoothing` summary (below) computed by the
 same path. Live Windows/CS2 accuracy is not claimed; offline synthetic-session
 validation is in `docs/economy-estimation-iteration5.md`.
+
+### `economy.plan` (additive team economy buy planner)
+
+Params (all optional; see [`team-economy-planner.md`](team-economy-planner.md)):
+
+- `state`: explicit `TeamEconomyState` (reconstructed per-player cash,
+  inventory/weapon origins/confidence, loss bonus/tracker state);
+- `teamEconomy`: explicit `TeamEconomyObservation` reconstructed with the
+  active ruleset (`PlayerEconomyObservation` rows with `source`
+  `gsi|vision|manual|inferred|rules|unknown`, optional `confidence`
+  `confirmed|inferred|unknown`, cash/weapons/armor/helmet/defuseKit/alive);
+- `config`: partial/full `PlannerConfig` override (rules, prices, loadout
+  templates, strength/scoring weights, deterministic scenario assumptions);
+- if no `state`/`teamEconomy` is supplied, the observation is derived from the
+  active session tracker (`local`/`allplayers`/manual overrides + loss tracker);
+  no active session returns `INVALID_REQUEST`.
+
+The result is a `TeamBuyPlanResult`:
+
+```json
+{
+  "version": "team-buy-planner-2025.12.1",
+  "rulesetVersion": "cs2-2025.12",
+  "priceTableVersion": "cs2-prices-2025.12",
+  "side": "T",
+  "round": 4,
+  "nextRound": 5,
+  "nextRoundIsHalfStart": false,
+  "recommendedPlanId": "full_buy",
+  "recommendedPlanKind": "full_buy",
+  "recommendationConfidence": "inferred",
+  "coverage": {
+    "teamSize": 5,
+    "knownPlayers": 5,
+    "knownCashPlayers": 5,
+    "unknownSlots": 0,
+    "partial": false,
+    "sideKnown": true
+  },
+  "plans": [
+    {
+      "planId": "full_buy",
+      "kind": "full_buy",
+      "title": "Full buy",
+      "selected": true,
+      "feasibility": { "status": "feasible", "shortfall": 0, "reasons": [] },
+      "players": [
+        {
+          "playerKey": "p1",
+          "cashBefore": 5000,
+          "cashConfidence": "confirmed",
+          "purchases": [{ "item": "AK-47", "price": 2700, "purpose": { "kind": "personal" } }],
+          "personalSpend": 4800,
+          "donationSpend": 0,
+          "totalSpend": 4800,
+          "cashAfter": 200,
+          "finalLoadout": { "primary": { "item": "AK-47", "origin": "bought", "confidence": "inferred" }, "...": "..." },
+          "currentStrength": 1.0
+        }
+      ],
+      "donations": [],
+      "totalSpend": 24000,
+      "currentStrength": 5.0,
+      "projections": [
+        {
+          "scenario": "conservative_loss",
+          "outcome": "loss",
+          "players": [
+            {
+              "nextRoundCash": 2600,
+              "retainedEquipmentValue": 0,
+              "nextRoundReadiness": 2600,
+              "fullBuyShortfall": 2200,
+              "fullBuyReady": false
+            }
+          ],
+          "totalNextCash": 13000,
+          "totalReadiness": 13000,
+          "fullBuyReadyPlayers": 0
+        },
+        { "scenario": "expected_loss", "...": "..." },
+        { "scenario": "win", "...": "..." }
+      ],
+      "score": { "currentStrengthTotal": 5.0, "futureReadinessTotal": 2.7, "currentComponent": 7.5, "futureComponent": 2.7, "total": 10.2 },
+      "explanations": ["..."],
+      "caveats": ["..."]
+    }
+  ],
+  "secondDropMarginal": {
+    "secondDropFeasible": true,
+    "secondDonation": { "from": "p1", "to": "p3", "item": "AK-47", "cost": 2700, "origin": "donated" },
+    "scoreDelta": -0.4,
+    "conservativeLossReadinessDelta": -2700,
+    "expectedLossReadinessDelta": -2100,
+    "donorNextCashDelta": -2700,
+    "recipientStrengthDelta": 0.55,
+    "explanation": "Second drop ..."
+  },
+  "explanations": ["Recommended ...", "Rejected ..."],
+  "caveats": ["partial team coverage: ..."],
+  "assumptions": ["..."],
+  "ruleNotes": ["..."]
+}
+```
+
+Semantics/details:
+
+- Candidate kinds: `eco`, `full_buy`, `half_buy`, `force_buy`, `hero_rifle`,
+  `one_drop`, `two_drop`. Feasibility is explicit; infeasible candidates are
+  retained with shortfalls/reasons and comparison explanations.
+- Donations charge the donor full weapon price; recipient receives the weapon
+  with origin `donated` and spends own cash on support gear; donor's remaining
+  budget selects their own self-affordable loadout.
+- Projections use versioned rules plus explicit deterministic scenario
+  assumptions (`expectedLossKillsPerPlayer`, `expectedWinKillsPerPlayer`,
+  `expectedTDeathsOnLossCt`, `expectedTDeathsOnWinCt`,
+  `expectedLossTPlanted`, `expectedWinObjective`,
+  `conservativeLossTTimeoutNoPlant`, retention rates and optional
+  planter/defuser indices). Missing loss bonus remains `null`/unknown with
+  caveats rather than fabricated.
+- Scoring is a transparent uncalibrated baseline (`currentRoundStrength` ×
+  normalized loadout strength + `futureReadiness` × normalized
+  conservative-loss readiness; future weight suppressed to 0 at half/OT
+  reset). It is not a calibrated win-probability model; Stage 3 adds a
+  `PlayerPriorityModel`, Stage 4 calibrates assumptions/weights.
+- Incomplete data stays explicit: partial coverage/unknown cash/inventory
+  caveats, unknown items not assumed owned, and rule version notes including
+  the flagged XM1014 kill-award discrepancy.
+- Deterministic: identical input state/config returns identical result.
 
 ### `vision.status`
 
