@@ -109,7 +109,7 @@ then use the resulting corpus to check economy estimation logic and drive the co
   large synthetic payloads. Reusable generator/correlation scripts and focused tests belong in the
   repo after coordinator review.
 
-- [ ] Agent 1: build a demo→synthetic-GSI generator/correlation script using the canonical
+- [x] Agent 1: build a demo→synthetic-GSI generator/correlation script using the canonical
       `src/lib/parserAdapter.js`/`demoparser2` seam and the real captured payload schema. Reconstruct
       map/round/team/round_wins/phase/bomb/player fields and event transitions possible from demo
       events/ticks; label synthetic output clearly. Run it against the archived dust2 match and
@@ -117,6 +117,13 @@ then use the resulting corpus to check economy estimation logic and drive the co
       winners, bomb events, player/side/activity, fidelity limits such as live timing/deltas).
       Generate similar fixture directories for the available real demos in the Steam replay folder,
       without modifying or copying the original demos.
+      Done: `src/lib/syntheticGsi.js`, `src/lib/gsiCorrelation.js`,
+      `scripts/generate-gsi-corpus.js`, `scripts/correlate-gsi.js`, `tests/synthetic-gsi.test.js`;
+      generated 18/18 demos under gitignored `eval/gsi-corpus/` (18,551 payloads / 361 rounds, maps
+      dust2/inferno/nuke/ancient/cobblestone/anubis/overpass/cache). Archived dust2 real-capture
+      correlation: 274/279 facts matched; mismatches are final-gameover loss-streak counter and
+      live-only chat/menu activity not reconstructible from demos. Cadence configurable
+      (`--sample-seconds`, default 2s); synthetic provenance/limitations recorded in `synthetic.json`.
 - [ ] Agent 2: run economy estimate/forecast/observe/smooth/replay logic against the synthetic
       corpus and the real captured session; identify wrong assumptions, calibration/threshold
       problems, missing data paths, and edge cases; propose/implement targeted fixes with regression
