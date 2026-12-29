@@ -332,8 +332,8 @@
           "size": 159285850,
           "sha256": "5056f517efafcf720047fb3848e5c04398ddbd9caea548f5e2024ed32c97689a",
           "archive": "deb",
-          "executable": "usr/bin/obs",
-          "files": ["usr/bin/obs"]
+          "executable": "usr/local/bin/obs",
+          "files": ["usr/local/bin/obs"]
         }
       },
       "probe": {

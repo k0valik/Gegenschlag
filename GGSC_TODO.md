@@ -88,13 +88,19 @@ Track this as a follow-up to the live-economy stabilization work.
 - [ ] Finalize component runtime artifacts/pins/consumption for OBS (Windows portable + usable
       Linux artifact/fallback), FFmpeg-Linux, and OCR models/MNN. Verify which pinned Linux OBS
       package is portable or support `.deb`/system fallback; keep external-process isolation.
+      Managed `.deb` extraction places regular files under `dependencies/obs/usr/local/...`, but the
+      official Ubuntu 26.04 OBS `.deb` still depends on Ubuntu system libraries (Qt6, FFmpeg,
+      mbedtls, etc.); add preflight detection/guidance or a self-contained Linux artifact.
 - [ ] Complete real geometry download/Windows validation and packaged Windows hello/binary
       validation for the engine/replay/recording helper stack.
 - [ ] Add an explicit external OBS path chooser/preflight path.
 - [ ] Retire duplicated authoring sub-pin files and complete the generic-downloader threat review
       plus manual Windows validation (update/tamper/offline/busy/rollback/OBS/engine).
-- [ ] When OCR/vision goes live: pinned small/medium OCR model-pack release assets, Windows MNN
-      build pin, and optional consent download/status UI.
+- [ ] When wiring the economy engine / OCR vision runtime: move OCR models and MNN into the managed
+      runtime-download manifest—pin Hugging Face model repos/revisions/files with exact size/SHA-256
+      and licenses, pin platform-specific MNN engine runtime artifacts (Windows + Linux), replace the
+      external/stub entries with consent-gated managed downloads/status/preflight, and update
+      probe/version/configuration paths.
 - [ ] Optional simplification: evaluate Electron-as-Node for the recording helper instead of
       staging a separate pinned Node executable.
 

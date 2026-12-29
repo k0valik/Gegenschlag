@@ -108,7 +108,7 @@ Downloaded targets may include optional verification metadata in the manifest (v
 | FFmpeg | Runtime download of pinned FFmpeg-Builds per-platform asset (Windows + Linux); central manager installs; GPLv3 notices retained. |
 | awpy-data geometry (`geometry.zip`) | Runtime download (both platforms) pinned tag/size/SHA; optional/consent-driven; central manager installs. |
 | OBS Studio | Central manager manages pinned release per platform (Windows + Linux/Ubuntu); OBS invoked as external GPL-2.0 process, never linked/bundled in app internals; see caveat below. |
-| OCR small/medium models + MNN runtime | Optional/external feature tooling; if vision/OCR becomes runtime-supported, central manager pins/downloads with size/SHA and feature preflight. Keep out of default engine binary. |
+| OCR small/medium models (Hugging Face) + MNN runtime | Optional feature tooling; when economy engine/OCR runtime is wired, central manager pins Hugging Face model revisions/files and platform MNN artifacts for managed download with size/SHA, license metadata and feature preflight. Keep out of default engine binary. |
 | ReShade (if revived) | Optional later: pin upstream release artifact; Windows-only injection; central manager entry if revived. |
 | POV patched `AfxHookSource2.dll` (`hud:"game"`) | Experimental artifact only; not in production manifest/path; official HLAE used in production. Revisit later. |
 | CS2 installation | External prerequisite probe (Windows/Linux Steam/CS2 discovery); never downloaded. |

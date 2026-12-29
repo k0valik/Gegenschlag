@@ -75,7 +75,7 @@ function makeZip(entries, { comment = '' } = {}) {
   return Buffer.concat([...chunks, cdBuf, end, Buffer.from(comment)]);
 }
 
-function tarHeader({ name, size, type = '0', mode = 0o644 }) {
+function tarHeader({ name, size, type = '0', mode = 0o644, linkname = '' }) {
   const header = Buffer.alloc(512);
   header.write(name, 0, Math.min(100, Buffer.byteLength(name)), 'utf8');
   header.write(`${mode.toString(8).padStart(7, '0')}\0`, 100, 8, 'latin1');
@@ -85,6 +85,7 @@ function tarHeader({ name, size, type = '0', mode = 0o644 }) {
   header.write('00000000000\0', 136, 12, 'latin1');
   header.fill(0x20, 148, 156);
   header.write(type, 156, 1, 'latin1');
+  if (linkname) header.write(linkname, 157, Math.min(100, Buffer.byteLength(linkname)), 'utf8');
   header.write('ustar\0', 257, 6, 'latin1');
   header.write('00', 263, 2, 'latin1');
   let sum = 0;
@@ -100,6 +101,10 @@ function makeTar(entries) {
     const name = entry.name;
     if (entry.type === '5') {
       chunks.push(tarHeader({ name, size: 0, type: '5', mode: 0o755 }));
+      continue;
+    }
+    if (entry.type === '2') {
+      chunks.push(tarHeader({ name, size: 0, type: '2', mode: 0o777, linkname: entry.linkname || '' }));
       continue;
     }
     chunks.push(tarHeader({ name, size: data.length, type: entry.type || '0', mode: entry.mode || 0o644 }));
@@ -711,7 +716,18 @@ test('tar.gz extraction is safe, strips the manifest root and rejects links/trav
   };
   assert.throws(() => tryExtract(makeTarGz([{ name: '../evil', data: 'x' }])), /Unsafe archive entry path/);
   assert.throws(() => tryExtract(makeTarGz([{ name: '/etc/evil', data: 'x' }])), /Unsafe archive entry path/);
-  assert.throws(() => tryExtract(makeTarGz([{ name: 'link', type: '2', data: '' }])), /Unsupported tar entry type/);
+  assert.deepEqual(
+    tryExtract(
+      makeTarGz([
+        { name: 'lib/libobs.so', type: '2', linkname: 'libobs.so.30' },
+        { name: 'lib/libobs.so.30', data: 'libobs' }
+      ])
+    ),
+    ['lib/libobs.so.30'],
+    'safe intra-tree symlink aliases are skipped, not materialized'
+  );
+  assert.throws(() => tryExtract(makeTarGz([{ name: 'lib/evil.so', type: '2', linkname: '../../outside' }])), /Unsafe tar symlink target/);
+  assert.throws(() => tryExtract(makeTarGz([{ name: 'lib/evil.so', type: '2', linkname: '/etc/passwd' }])), /Unsafe tar symlink target/);
   assert.throws(() => tryExtract(makeTarGz([{ name: 'hard', type: '1', data: '' }])), /Unsupported tar entry type/);
   assert.throws(
     () =>
@@ -769,8 +785,10 @@ test('archive layout validation requires the exact pinned files and supports pla
 
 test('tar.xz and deb archives extract safely through injected decompressors', async () => {
   const rawTar = makeTar([
-    { name: './usr/bin/obs', data: '#!/bin/sh\necho obs\n', mode: 0o755 },
-    { name: './usr/share/obs/LICENSE', data: 'GPL-2.0' }
+    { name: './usr/local/bin/obs', data: '#!/bin/sh\necho obs\n', mode: 0o755 },
+    { name: './usr/local/lib/x86_64-linux-gnu/libobs.so', type: '2', linkname: 'libobs.so.30' },
+    { name: './usr/local/lib/x86_64-linux-gnu/libobs.so.30', data: 'libobs' },
+    { name: './usr/local/share/obs/LICENSE', data: 'GPL-2.0' }
   ]);
   const debPayload = makeDeb('data.tar.zst', Buffer.from('fake-zstd-stream'));
   const eff = fixtureEffective(debPayload, {
@@ -786,17 +804,23 @@ test('tar.xz and deb archives extract safely through injected decompressors', as
       size: debPayload.length,
       sha256: sha256(debPayload),
       archive: 'deb',
-      executable: 'usr/bin/obs',
-      files: ['usr/bin/obs']
+      executable: 'usr/local/bin/obs',
+      files: ['usr/local/bin/obs']
     }
   });
   const h = makeDownloader({ payload: debPayload, decompressZstd: () => rawTar });
   try {
     const result = await h.downloader.downloadAndInstall(eff);
     assert.equal(result.ok, true);
-    const obs = path.join(h.dir, 'dependencies', 'obs', 'usr', 'bin', 'obs');
+    const obs = path.join(h.dir, 'dependencies', 'obs', 'usr', 'local', 'bin', 'obs');
     assert.equal(fs.existsSync(obs), true);
     if (process.platform !== 'win32') assert.equal(fs.statSync(obs).mode & 0o111, 0o111);
+    assert.equal(fs.existsSync(path.join(h.dir, 'dependencies', 'obs', 'usr', 'local', 'lib', 'x86_64-linux-gnu', 'libobs.so.30')), true);
+    assert.equal(
+      fs.existsSync(path.join(h.dir, 'dependencies', 'obs', 'usr', 'local', 'lib', 'x86_64-linux-gnu', 'libobs.so')),
+      false,
+      'dev/SONAME symlink aliases are not materialized into the managed tree'
+    );
   } finally {
     h.cleanup();
   }
@@ -806,10 +830,10 @@ test('tar.xz and deb archives extract safely through injected decompressors', as
     const dest = path.join(dir, 'out');
     const xzBytes = Buffer.alloc(32, 1);
     const files = extractTarXzArchive(xzBytes, dest, { decompressXz: () => rawTar });
-    assert.deepEqual(files.sort(), ['usr/bin/obs', 'usr/share/obs/LICENSE']);
+    assert.deepEqual(files.sort(), ['usr/local/bin/obs', 'usr/local/lib/x86_64-linux-gnu/libobs.so.30', 'usr/local/share/obs/LICENSE']);
     const debDest = path.join(dir, 'deb');
     const debFiles = extractDebArchive(debPayload, debDest, { decompressZstd: () => rawTar });
-    assert.deepEqual(debFiles.sort(), ['usr/bin/obs', 'usr/share/obs/LICENSE']);
+    assert.deepEqual(debFiles.sort(), ['usr/local/bin/obs', 'usr/local/lib/x86_64-linux-gnu/libobs.so.30', 'usr/local/share/obs/LICENSE']);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

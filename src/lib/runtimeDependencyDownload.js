@@ -6,9 +6,11 @@
 // - Bytes are streamed to a `.part` file inside the dependency store's temp staging folder while the
 //   size and SHA-256 are enforced; nothing is extracted or installed unless both match exactly.
 // - Archives are parsed by small built-in safe extractors (zip, tar.gz, tar.xz, deb, plain file):
-//   path traversal, absolute/drive paths, backslashes, symlinks/hardlinks/special entries, encrypted
-//   entries, zip bombs and oversized layouts are rejected. xz/zstd streams are decompressed through
-//   the platform tool with bounded output or an injected decompressor for tests/offline builds.
+//   path traversal, absolute/drive paths, backslashes, unsafe symlinks/hardlinks/special entries,
+//   encrypted entries, zip bombs and oversized layouts are rejected. Safe intra-tree symlink aliases
+//   in tar/deb archives are skipped rather than materialized because managed installs contain only
+//   regular files. xz/zstd streams are decompressed through the platform tool with bounded output
+//   or an injected decompressor for tests/offline builds.
 // - Extracted required files are validated, staged, and atomically swapped into the managed
 //   `<userData>/<managedDir>` folder; the previous installation is restored on any failure.
 // - The transport (`fetchImpl`) is injected; without one the executor reports
@@ -384,7 +386,24 @@ function parseOctal(buf, start, length) {
   return parseInt(text, 8);
 }
 
+function safeTarSymlinkTarget(rel, linkname) {
+  if (typeof linkname !== 'string' || !linkname) return false;
+  if (linkname.includes('\\')) return false;
+  for (let i = 0; i < linkname.length; i++) {
+    const code = linkname.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return false;
+  }
+  if (linkname.startsWith('/') || /^[A-Za-z]:/.test(linkname)) return false;
+  const dir = path.posix.dirname(rel);
+  const resolved = path.posix.normalize(path.posix.join(dir === '.' ? '' : dir, linkname));
+  if (!resolved || resolved === '..' || resolved.startsWith('../') || resolved.startsWith('/')) return false;
+  return true;
+}
+
 // Parses an uncompressed tar buffer (ustar / GNU additional header 'x' skipped) safely.
+// Symlink entries inside the archive tree are validated and skipped: the package manager installs
+// regular files only, and Debian dev/SONAME aliases such as libobs.so -> libobs.so.30 are not
+// required by the runtime loader (which references the real .so.30 files directly).
 function extractTarBuffer(tar, destDir, { limits = DEFAULT_LIMITS, fsImpl = fs } = {}) {
   const lim = { ...DEFAULT_LIMITS, ...limits };
   fsImpl.mkdirSync(destDir, { recursive: true });
@@ -413,7 +432,7 @@ function extractTarBuffer(tar, destDir, { limits = DEFAULT_LIMITS, fsImpl = fs }
       throw codedError('DOWNLOAD_ARCHIVE_UNSAFE', 'PAX tar headers are not supported.');
     }
     if (typeflag === 'L' || typeflag === 'K') throw codedError('DOWNLOAD_ARCHIVE_UNSAFE', 'GNU long-name tar entries are not supported.');
-    if (!['0', '\0', '5'].includes(typeflag)) {
+    if (!['0', '\0', '5', '2'].includes(typeflag)) {
       throw codedError('DOWNLOAD_ARCHIVE_UNSAFE', `Unsupported tar entry type ${JSON.stringify(typeflag)}.`);
     }
     const size = parseOctal(header, 124, 12);
@@ -440,6 +459,15 @@ function extractTarBuffer(tar, destDir, { limits = DEFAULT_LIMITS, fsImpl = fs }
     seen.add(rel);
     if (isDir) {
       if (size !== 0) throw codedError('DOWNLOAD_ARCHIVE_UNSAFE', `Directory tar entry has data: ${rel}`);
+      offset = dataStart + padded;
+      continue;
+    }
+    if (typeflag === '2') {
+      if (size !== 0) throw codedError('DOWNLOAD_ARCHIVE_UNSAFE', `Symlink tar entry has data: ${rel}`);
+      const linkname = cstr(header, 157, 100);
+      if (!safeTarSymlinkTarget(rel, linkname)) {
+        throw codedError('DOWNLOAD_ARCHIVE_UNSAFE', `Unsafe tar symlink target: ${rel}`);
+      }
       offset = dataStart + padded;
       continue;
     }

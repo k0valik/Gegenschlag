@@ -318,6 +318,9 @@ test('3D replay, parser, OBS and geometry use the shared resolver and agree with
     assert.match(resolveRuntimePath('obs', { ...opts, env: { GEGENSCHLAG_OBS_EXE: envObs } }).warning, /Developer OBS override in use/);
     assert.equal(resolveRuntimePath('obs', opts).path, managedObs);
     fs.rmSync(managedObs);
+    const managedDebObs = write(path.join(dir, 'userdata', 'dependencies', 'obs', 'usr', 'local', 'bin', 'obs'));
+    assert.equal(resolveRuntimePath('obs', opts).path, managedDebObs, 'Linux .deb layout is discovered');
+    fs.rmSync(managedDebObs);
     const sysInfo = resolveRuntimePath('obs', { ...opts, env: {}, pathEnv: path.dirname(sysObs) });
     // Known Linux locations are checked before PATH; both are system/external candidates.
     assert.equal(sysInfo.tier, 'external');

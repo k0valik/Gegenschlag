@@ -68,7 +68,8 @@ test('platform resolution merges per-platform delivery overrides', () => {
   assert.equal(linuxObs.delivery, 'download');
   assert.equal(linuxObs.executor, 'builtin-download');
   assert.equal(linuxObs.download.archive, 'deb');
-  assert.equal(linuxObs.download.executable, 'usr/bin/obs');
+  assert.equal(linuxObs.download.executable, 'usr/local/bin/obs');
+  assert.deepEqual(linuxObs.download.files, ['usr/local/bin/obs']);
   assert.equal(linuxObs.probe.expectVersion, '33.0.3');
 
   const linuxSidecar = resolvePlatform(manifest, 'fraglight-engine', 'linux-x64');

@@ -735,6 +735,7 @@ function resolveObs(options = {}) {
         'managed',
         'managed app-data (obs)'
       ),
+      candidate(path.join(base, 'usr', 'local', 'bin', name), 'managed', 'managed', 'managed app-data (obs)'),
       candidate(path.join(base, 'usr', 'bin', name), 'managed', 'managed', 'managed app-data (obs)'),
       candidate(
         path.join(base, 'bin', ...(opts.platform === 'win32' ? ['64bit'] : []), name),
