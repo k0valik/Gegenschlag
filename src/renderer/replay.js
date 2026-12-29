@@ -691,8 +691,9 @@ function replay3dPanel(data, a) {
   const fact = (label, value) => h('div', { class: 'r3d-fact' }, h('small', {}, label), value);
   const KEYS = [
     ['Space', 'play / pause'],
-    ['Tab', 'next player'],
+    ['Tab', 'scoreboard'],
     ['F', 'free camera'],
+    ['G', 'orbit camera'],
     ['H', 'cinema'],
     ['F11', 'fullscreen']
   ];
@@ -793,7 +794,16 @@ function replay3dPanel(data, a) {
               const ready = await globalThis.DependencyPreflight.gate('replay3d');
               if (!ready) return;
             }
-            await api.replay3dOpen({ demo: d.path, map, tick: R.tick, steamid: R.pov3d || pov });
+            const rd = radarRound();
+            await api.replay3dOpen({
+              demo: d.path,
+              map,
+              tick: R.tick,
+              start: rd.startTick,
+              end: rd.endTick,
+              round: rd.num,
+              steamid: R.pov3d || pov
+            });
             toast('The 3D replay opens in its own window');
           } catch (e) {
             if (globalThis.DependencyPreflight?.openForError?.(e, { feature: 'replay3d' })) return;

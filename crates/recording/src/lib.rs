@@ -13,6 +13,7 @@
 #[macro_use]
 pub mod i18n;
 pub mod camera;
+pub mod geometry;
 pub mod hud;
 pub mod planner;
 pub mod preset;

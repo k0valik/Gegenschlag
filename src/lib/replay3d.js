@@ -96,8 +96,10 @@ class Replay3d {
   }
 
   // Starts the viewer on a demo. One viewer at a time: opening another moment replaces it.
+  // start/end define an optional highlight/moment window in demo ticks (normalized here and
+  // ordered by the viewer); round selects a 1-based round. tick is the initial paused position.
   // csgo optionally points the viewer at the installed CS2 game/csgo folder (--csgo).
-  open({ demo, map, tick, steamid, csgo }) {
+  open({ demo, map, tick, start, end, round, steamid, csgo }) {
     if (!supportedPlatform(this.platform)) throw new Error(UNSUPPORTED);
     const mapId = normalizeMap(map);
     if (!MAPS.includes(mapId)) throw new Error(`The 3D replay does not cover ${mapId || 'this map'} yet`);
@@ -105,7 +107,15 @@ class Replay3d {
     if (!exe) throw new Error('The 3D viewer is not built yet');
     if (!/\.dem$/i.test(demo || '') || !fs.existsSync(demo)) throw new Error("The 3D replay needs the match's .dem file");
     if (this.child && this.child.exitCode === null) this.child.kill();
+    const finiteTick = value => (typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.round(value)) : null);
+    let startTick = finiteTick(start);
+    let endTick = finiteTick(end);
+    if (startTick !== null && endTick !== null && endTick < startTick) [startTick, endTick] = [endTick, startTick];
+    const roundNum = Number.isInteger(round) && round > 0 ? round : null;
     const args = [demo];
+    if (startTick !== null) args.push('--start', String(startTick));
+    if (endTick !== null) args.push('--end', String(endTick));
+    if (roundNum !== null) args.push('--round', String(roundNum));
     if (Number.isFinite(tick)) args.push('--tick', String(Math.round(tick)));
     if (/^\d{17}$/.test(String(steamid || ''))) args.push('--player', String(steamid));
     if (csgo) args.push('--csgo', String(csgo));

@@ -153,6 +153,8 @@ Track this as a follow-up to the live-economy stabilization work.
       implementation/endpoint.
 - [ ] Focused spike: replace replay `awpy` with demoparser Rust/shared pre-parsed data; align
       map/geometry/clip-preview formats and keep Linux replay features/build working.
+- [ ] Optional generic map descriptor fallback for maps outside the embedded 18-map table (parse
+      overview metadata from `pak01` and degrade missing radar transforms to markers).
 - [ ] Optional later: evaluate ReShade, bodycam/UE, and the experimental `hud:"game"` POV artifact.
 - [ ] Optional headless-core + browser-UI split only if Linux/Docker/LAN review remains worth it.
 - [ ] Optional further composition-root cleanup (registrar wiring/service factory split) and page

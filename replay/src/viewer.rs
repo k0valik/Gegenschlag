@@ -36,6 +36,31 @@ fn clock(s: f32) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
+/// Orbit/focus free camera: looks at `target` from `dist` away at (yaw, pitch).
+#[derive(Clone, Copy, Debug)]
+struct OrbitCam {
+    target: Vec3,
+    yaw: f32,
+    pitch: f32,
+    dist: f32,
+}
+
+impl OrbitCam {
+    fn pose(self) -> Pose {
+        let (s, c) = self.yaw.to_radians().sin_cos();
+        let (z, h) = (-self.pitch).to_radians().sin_cos();
+        let forward = Vec3::new(c * h, s * h, z);
+        let eye = self.target - forward * self.dist;
+        Pose {
+            xyz: eye.into(),
+            yaw: self.yaw,
+            pitch: self.pitch,
+            fov: 90.,
+            ..Pose::default()
+        }
+    }
+}
+
 pub struct Viewer {
     d: Demo,
     map: &'static MapDescriptor,
@@ -47,6 +72,9 @@ pub struct Viewer {
     speed: f32,
     player: usize,
     free: Option<Pose>,
+    orbit: Option<OrbitCam>,
+    plan: Option<crate::plan::Plan>,
+    plan_view: bool,
     last: Instant,
     /// Frame-rate cap (DUST_FPS_CAP; 60 by default for benchmark and screenshot runs, 0 = off) and
     /// how long this frame slept for it, so benchmark times only count real work.
@@ -72,6 +100,8 @@ pub struct Viewer {
     banner_from: f32,
     /// Per flight: thrower side (CT) and first tick.
     trail_sides: std::collections::HashMap<i32, (bool, i32)>,
+    /// Optional highlight/moment/round playback window [start, end] in demo ticks.
+    window: Option<(f32, f32)>,
 }
 type NamedShot = (String, f32, Pose, Option<String>, Option<f32>);
 /// DUST_SHOTS=<dir> with DUST_SHOT_TICKS=a,b,c: paused screenshots at fixed ticks, then exit.
@@ -226,6 +256,9 @@ impl Viewer {
             speed: 1.,
             player,
             free: None,
+            orbit: None,
+            plan: None,
+            plan_view: false,
             last: Instant::now(),
             cap: match std::env::var("DUST_FPS_CAP")
                 .ok()
@@ -244,6 +277,7 @@ impl Viewer {
             zoom_cuts,
             shots: if bench { None } else { Shots::from_env() },
             banner_from: t,
+            window: None,
         }
     }
     pub fn prepare_scene(&mut self, renderer: &Renderer) {
@@ -257,10 +291,85 @@ impl Viewer {
     /// Opens at a given demo tick and in a given player's eyes (DemoLab passes the moment
     /// shown in its 2D replay). Out-of-range ticks are clamped; an unknown player is ignored.
     /// `player` is a SteamID64 or a player name (case-insensitive).
+    #[cfg(test)]
     pub fn start_at(&mut self, tick: Option<f32>, player: Option<&str>) {
-        if let Some(t) = tick {
-            let first = self.d.rounds.first().map_or(0., |r| r.start as f32);
-            self.t = t.clamp(first, self.d.end());
+        self.start_range(tick, None, None, None, player).unwrap();
+    }
+
+    /// Opens with an optional highlight/moment window (`--start`/`--end`) and/or round
+    /// (`--round`), optionally at a specific tick and player. With a window, playback starts
+    /// paused at the window (unless `DUST_AUTOPLAY` or benchmark mode) and loops inside it.
+    /// Explicit `start`/`end` override the round window; `tick` wins as the initial position.
+    pub fn start_range(
+        &mut self,
+        open_tick: Option<f32>,
+        start: Option<f32>,
+        end: Option<f32>,
+        round: Option<u32>,
+        player: Option<&str>,
+    ) -> Result<(), String> {
+        let first = self.d.rounds.first().map_or(0., |r| r.start as f32);
+        let last = self.d.end();
+        let mut ws = start;
+        let mut we = end;
+        if let Some(n) = round {
+            let Some(round) = self.d.rounds.iter().find(|r| r.num == n as i32) else {
+                let max = self.d.rounds.iter().map(|r| r.num).max().unwrap_or(0);
+                return Err(format!(
+                    "Round {n} was not found in this demo (available rounds 1..={max})"
+                ));
+            };
+            if ws.is_none() {
+                ws = Some(round.start as f32);
+            }
+            if we.is_none() {
+                we = Some(round.end as f32);
+            }
+        }
+        let plan_bounds = self
+            .plan
+            .as_ref()
+            .filter(|_| self.plan_view)
+            .map(|plan| (plan.first_tick(), plan.last_tick()));
+        if ws.is_none()
+            && we.is_none()
+            && let Some((plan_start, plan_end)) = plan_bounds
+        {
+            ws = Some(plan_start);
+            we = Some(plan_end);
+        }
+        let window = match (ws, we) {
+            (None, None) => None,
+            (Some(mut a), Some(mut b)) => {
+                a = a.clamp(first, last);
+                b = b.clamp(first, last);
+                if b < a {
+                    std::mem::swap(&mut a, &mut b);
+                }
+                if b <= a {
+                    b = (a + self.d.hz).min(last);
+                }
+                (b > a).then_some((a, b))
+            }
+            (Some(mut a), None) => {
+                a = a.clamp(first, last);
+                (a < last).then_some((a, last))
+            }
+            (None, Some(mut b)) => {
+                b = b.clamp(first, last);
+                (b > first).then_some((first, b))
+            }
+        };
+        if let Some(t) = open_tick.or_else(|| window.map(|(window_start, _)| window_start)) {
+            self.t = t.clamp(first, last);
+            self.banner_from = self.t;
+        }
+        self.window = window;
+        if window.is_some() && self.bench.is_none() && std::env::var_os("DUST_AUTOPLAY").is_none() {
+            self.playing = false;
+        }
+        if let Some((ws, we)) = window {
+            self.t = self.t.clamp(ws, we);
             self.banner_from = self.t;
         }
         if let Some(i) = player.and_then(|who| {
@@ -278,8 +387,95 @@ impl Viewer {
         }) {
             self.player = i;
             self.free = None;
+            self.orbit = None;
             // Staying with that player after their death is what "open in their eyes" means.
             self.auto = false;
+        }
+        Ok(())
+    }
+
+    pub fn load_plan(
+        &mut self,
+        path: &std::path::Path,
+        game_time_offset: Option<f64>,
+    ) -> Result<(), String> {
+        let plan = crate::plan::Plan::load(path, self.d.hz.max(1.0), game_time_offset)
+            .map_err(|e| format!("{e:#}"))?;
+        self.plan = Some(plan);
+        self.plan_view = true;
+        self.free = None;
+        self.orbit = None;
+        Ok(())
+    }
+
+    fn plan_active(&self) -> bool {
+        self.plan_view && self.plan.is_some()
+    }
+
+    fn free_active(&self) -> bool {
+        self.plan_active() || self.free.is_some() || self.orbit.is_some()
+    }
+
+    fn free_pose(&self) -> Option<Pose> {
+        if self.plan_active()
+            && let Some(p) = self.plan.as_ref().and_then(|plan| plan.pose_at(self.t))
+        {
+            return Some(p);
+        }
+        self.free.or_else(|| self.orbit.map(OrbitCam::pose))
+    }
+
+    fn clear_free(&mut self) {
+        self.plan_view = false;
+        self.free = None;
+        self.orbit = None;
+    }
+
+    fn start_fly_free(&mut self) {
+        self.plan_view = false;
+        self.orbit = None;
+        if let Some(mut p) = self.d.tracks[self.player].at(self.t) {
+            p.xyz = p.eyes().into();
+            p.eye = 0.;
+            p.scoped = false;
+            self.free = Some(p);
+        }
+    }
+
+    fn orbit_from_player(&self) -> Option<OrbitCam> {
+        let source = self.d.tracks.get(self.player).and_then(|t| t.at(self.t))?;
+        let target = source.pos() + Vec3::Z * 40.;
+        let (s, c) = source.yaw.to_radians().sin_cos();
+        // Start behind and above the player, high enough to stay clear of roofs/walls.
+        let eye = target + Vec3::new(-c * 480., -s * 480., 720.);
+        let offset = target - eye;
+        let dist = offset.length().max(40.);
+        let dir = offset / dist;
+        let yaw = dir.y.atan2(dir.x).to_degrees();
+        let pitch = (-dir.z).asin().to_degrees();
+        Some(OrbitCam {
+            target,
+            yaw,
+            pitch,
+            dist,
+        })
+    }
+
+    fn start_orbit(&mut self) {
+        if self.orbit.is_none()
+            && let Some(orbit) = self.orbit_from_player()
+        {
+            self.plan_view = false;
+            self.free = None;
+            self.orbit = Some(orbit);
+        }
+    }
+
+    fn toggle_orbit(&mut self) {
+        if self.orbit.is_some() {
+            self.orbit = None;
+        } else {
+            self.start_orbit();
         }
     }
     /// Tick at which track `i` died this round, if dead at `t`: its kill event, else the first
@@ -343,19 +539,16 @@ impl Viewer {
             let j = (self.player as isize + i * step).rem_euclid(n) as usize;
             if self.d.tracks[j].at(self.t).is_some_and(|p| p.hp > 0) {
                 self.player = j;
-                self.free = None;
+                self.clear_free();
                 break;
             }
         }
     }
     fn toggle_free(&mut self) {
-        if self.free.take().is_none()
-            && let Some(mut p) = self.d.tracks[self.player].at(self.t)
-        {
-            p.xyz = p.eyes().into();
-            p.eye = 0.;
-            p.scoped = false;
-            self.free = Some(p);
+        if self.free.is_some() && !self.plan_active() && self.orbit.is_none() {
+            self.clear_free();
+        } else {
+            self.start_fly_free();
         }
     }
     fn keys(&mut self, ctx: &egui::Context, dt: f32) {
@@ -375,6 +568,16 @@ impl Viewer {
         }
         if key(Key::F) {
             self.toggle_free()
+        }
+        if key(Key::G) {
+            self.toggle_orbit()
+        }
+        if key(Key::P) && self.plan.is_some() {
+            self.plan_view = !self.plan_view;
+            if self.plan_view {
+                self.free = None;
+                self.orbit = None;
+            }
         }
         // Tab is held for the scoreboard, as in CS2; brackets cycle living players.
         if key(Key::CloseBracket) {
@@ -400,7 +603,7 @@ impl Viewer {
         {
             if i < self.d.tracks.len() && key(k) {
                 self.player = i;
-                self.free = None
+                self.clear_free()
             }
         }
         let round = self.d.round_at(self.t);
@@ -435,6 +638,29 @@ impl Viewer {
             if step != Vec3::ZERO {
                 p.xyz = (p.pos() + step.normalize() * dt * speed).into();
                 ctx.request_repaint()
+            }
+        } else if let Some(o) = &mut self.orbit {
+            let axis =
+                |a, b| ctx.input(|i| i.key_down(a) as i32 as f32 - i.key_down(b) as i32 as f32);
+            let (s, c) = o.yaw.to_radians().sin_cos();
+            let forward = Vec3::new(c, s, 0.);
+            let right = forward.cross(Vec3::Z);
+            let pan = forward * axis(Key::W, Key::S) + right * axis(Key::D, Key::A);
+            let boost = if ctx.input(|i| i.modifiers.shift) {
+                2.0
+            } else {
+                1.0
+            };
+            let zoom = axis(Key::E, Key::Q);
+            if pan != Vec3::ZERO || zoom != 0.0 {
+                if pan != Vec3::ZERO {
+                    let speed = o.dist.clamp(40., 1200.) * 0.9 * boost;
+                    o.target += pan.normalize() * speed * dt;
+                }
+                if zoom != 0.0 {
+                    o.dist = (o.dist * 0.6_f32.powf(zoom * boost * dt)).clamp(20., 5000.);
+                }
+                ctx.request_repaint();
             }
         }
     }
@@ -504,7 +730,7 @@ impl Viewer {
     }
     /// POV damage intensity in [0, 1], decaying over `secs`.
     fn hurt(&self, secs: f32) -> f32 {
-        if self.free.is_some() {
+        if self.free_active() {
             return 0.;
         }
         let id = self.d.tracks[self.player].id;
@@ -521,7 +747,10 @@ impl Viewer {
     }
     /// Keep camera motion separate from recorded aim and world animation.
     fn punch(&self, mut p: Pose) -> (Pose, f32) {
-        if self.free.is_some() {
+        if self.plan_active() {
+            return (p, 0.);
+        }
+        if self.free.is_some() || self.orbit.is_some() {
             p.fov = 90.;
             return (p, 0.);
         }
@@ -552,10 +781,18 @@ impl Viewer {
         (p, 0.)
     }
     fn toggle_play(&mut self) {
-        if self.t >= self.d.end() {
-            self.t = self.d.rounds[0].live as f32;
+        let start = self
+            .window
+            .map_or(self.d.rounds[0].live as f32, |(ws, _)| ws);
+        let end = self.window.map_or(self.d.end(), |(_, we)| we);
+        if self.playing {
+            self.playing = false;
+            return;
         }
-        self.playing = !self.playing;
+        if self.t >= end {
+            self.t = start;
+        }
+        self.playing = true;
     }
     fn controls(&mut self, ctx: &egui::Context) -> bool {
         let mut open = false;
@@ -570,10 +807,10 @@ impl Viewer {
                 );
                 ui.separator();
                 if ui
-                    .selectable_label(self.free.is_none(), "True view")
+                    .selectable_label(!self.free_active(), "True view")
                     .clicked()
                 {
-                    self.free = None
+                    self.clear_free();
                 }
                 if ui
                     .selectable_label(self.free.is_some(), "Free cam")
@@ -583,7 +820,28 @@ impl Viewer {
                     .clicked()
                     && self.free.is_none()
                 {
-                    self.toggle_free()
+                    self.start_fly_free();
+                }
+                if ui
+                    .selectable_label(self.orbit.is_some(), "Orbit cam")
+                    .on_hover_text(
+                        "G   ·   Orbit the player: drag to rotate, wheel or Q/E zoom, WASD pan, Shift to boost",
+                    )
+                    .clicked()
+                    && self.orbit.is_none()
+                {
+                    self.start_orbit();
+                }
+                if self.plan.is_some()
+                    && ui
+                        .selectable_label(self.plan_active(), "Plan cam")
+                        .on_hover_text("P   ·   Preview the planned camera path")
+                        .clicked()
+                    && !self.plan_active()
+                {
+                    self.plan_view = true;
+                    self.free = None;
+                    self.orbit = None;
                 }
                 egui::ComboBox::from_id_salt("player")
                     .width(168.)
@@ -606,6 +864,7 @@ impl Viewer {
                             {
                                 self.player = i;
                                 self.free = None;
+                                self.orbit = None;
                             }
                         }
                     });
@@ -652,7 +911,9 @@ impl Viewer {
     /// kill ticks, then transport buttons, speed and the tick readout.
     fn timeline(&mut self, ui: &mut egui::Ui) {
         let d = &self.d;
-        let (first, last) = (d.rounds[0].start as f32, d.end());
+        let (first, last) = self
+            .window
+            .unwrap_or_else(|| (d.rounds[0].start as f32, d.end()));
         let span = (last - first).max(1.);
         let (rect, res) =
             ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::click_and_drag());
@@ -667,6 +928,9 @@ impl Viewer {
         );
         let ri = d.round_at(self.t);
         for (i, r) in d.rounds.iter().enumerate() {
+            if (r.end as f32) < first || (r.start as f32) > last {
+                continue;
+            }
             let x0 = x(r.start as f32);
             if i > 0 {
                 paint.line_segment(
@@ -687,7 +951,11 @@ impl Viewer {
             }
         }
         let mut hovered = None;
-        for k in &d.kills {
+        for k in d
+            .kills
+            .iter()
+            .filter(|k| (k.tick as f32) >= first && (k.tick as f32) <= last)
+        {
             let kx = x(k.tick as f32);
             paint.line_segment(
                 [pos2(kx, bar.bottom() + 1.), pos2(kx, bar.bottom() + 6.)],
@@ -716,7 +984,7 @@ impl Viewer {
                 self.t = (tick as f32 - 2. * hz).max(first);
                 if let Some(i) = self.d.tracks.iter().position(|p| p.id == killer) {
                     self.player = i;
-                    self.free = None;
+                    self.clear_free();
                 }
             }
         } else if let Some(pos) = res.interact_pointer_pos() {
@@ -728,18 +996,29 @@ impl Viewer {
         let live = self.d.rounds[ri].live as f32;
         let status = {
             let (d, r) = (&self.d, &self.d.rounds[ri]);
-            format!(
+            let base = format!(
                 "Round {}   {}   Tick {} / {}",
                 r.num,
                 clock((self.t - r.start as f32) / d.hz),
                 self.t as i32,
                 d.end() as i32
-            )
+            );
+            if let Some((ws, we)) = self.window {
+                let label = if self.plan_active() { "Plan" } else { "Moment" };
+                format!(
+                    "{label} {:.0}–{:.0} ({:.1} s)   ·   {base}",
+                    ws,
+                    we,
+                    (we - ws) / d.hz
+                )
+            } else {
+                base
+            }
         };
         const SHORTCUTS: &str = "Space   Play / pause
 ← →   Seek 5 s   ·   Shift for one tick
 ↑ ↓   Round   ·   [ ]   Prev / next alive   ·   Tab   Scoreboard
-1–0   Player   ·   F   Free camera
+1–0   Player   ·   F   Free camera   ·   G   Orbit camera   ·   P   Plan camera
 Click a red tick to watch a kill
 Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
         ui.horizontal(|ui| {
@@ -794,6 +1073,22 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
             });
         });
     }
+    fn enforce_window(&mut self) {
+        if let Some((ws, we)) = self.window {
+            if self.playing && self.t >= we {
+                self.t = ws;
+                self.residual = 0.;
+            } else {
+                self.t = self.t.clamp(ws, we);
+            }
+        } else {
+            self.t = self.t.clamp(self.d.rounds[0].start as f32, self.d.end());
+            if self.t >= self.d.end() {
+                self.playing = false;
+            }
+        }
+    }
+
     pub fn ui(&mut self, ctx: &egui::Context, renderer: &Arc<Renderer>) -> bool {
         self.slept = 0.;
         if let Some(cap) = self.cap {
@@ -853,10 +1148,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
         let advanced = self.t;
         self.keys(ctx, dt.min(0.05));
         let open = !self.clean && self.transport && self.controls(ctx);
-        self.t = self.t.clamp(self.d.rounds[0].start as f32, self.d.end());
-        if self.t >= self.d.end() {
-            self.playing = false
-        }
+        self.enforce_window();
         if let Some(samples) = &mut self.bench {
             // Work time only: the cap's sleep is not part of the frame's cost.
             samples.push((dt - self.slept).max(0.) * 1000.);
@@ -1060,7 +1352,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
         }
         if self.playing && self.speed <= 2. {
             let view = self
-                .free
+                .free_pose()
                 .or_else(|| self.d.tracks.get(self.player).and_then(|p| p.at(self.t)));
             if let Some(p) = view {
                 let right = p.forward().cross(Vec3::Z).normalize_or_zero();
@@ -1074,7 +1366,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                 );
                 self.ambience_tick = Some(self.t);
                 if !seek && transport.0 && self.t > before {
-                    let pov = if self.free.is_some() {
+                    let pov = if self.free_active() {
                         0
                     } else {
                         self.d.tracks[self.player].id
@@ -1103,25 +1395,45 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
             crate::sound::mix_benchmark(if seek { 0. } else { elapsed }, samples.len() % 90 == 89);
         }
         let poses: Vec<_> = self.d.tracks.iter().map(|p| p.at(self.t)).collect();
-        if self.auto && self.free.is_none() && self.playing {
+        if self.auto && !self.free_active() && self.playing {
             self.player = self.observed(self.player, self.t);
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::none())
             .show(ctx, |ui| {
                 let (rect, res) = ui.allocate_exact_size(ui.available_size(), Sense::drag());
-                if res.dragged()
-                    && let Some(p) = &mut self.free
-                {
-                    p.yaw -= res.drag_delta().x * 0.2;
-                    p.pitch = (p.pitch + res.drag_delta().y * 0.2).clamp(-89., 89.);
+                if res.dragged() {
+                    let delta = res.drag_delta();
+                    if let Some(o) = &mut self.orbit {
+                        o.yaw -= delta.x * 0.25;
+                        o.pitch = (o.pitch + delta.y * 0.25).clamp(-80., 80.);
+                    } else if let Some(p) = &mut self.free {
+                        p.yaw -= delta.x * 0.2;
+                        p.pitch = (p.pitch + delta.y * 0.2).clamp(-89., 89.);
+                    }
                 }
-                let dead = if self.free.is_none() {
+                if self.orbit.is_some()
+                    && ctx
+                        .input(|i| i.pointer.hover_pos())
+                        .is_some_and(|p| rect.contains(p))
+                {
+                    let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
+                    if scroll.abs() > 0.01
+                        && let Some(o) = &mut self.orbit
+                    {
+                        o.dist = (o.dist * 0.9_f32.powf(scroll / 40.0)).clamp(20., 5000.);
+                    }
+                }
+                let dead = if !self.free_active() {
                     self.death_cam(renderer)
                 } else {
                     None
                 };
-                let Some(p) = self.free.or(dead.map(|d| d.0)).or(poses[self.player]) else {
+                let Some(p) = self
+                    .free_pose()
+                    .or(dead.map(|d| d.0))
+                    .or(poses[self.player])
+                else {
                     ui.painter().text(
                         rect.center(),
                         Align2::CENTER_CENTER,
@@ -1150,7 +1462,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                     self.t,
                     &poses,
                     &self.corpses,
-                    (self.free.is_none() && dead.is_none()).then_some(self.player),
+                    (!self.free_active() && dead.is_none()).then_some(self.player),
                     Some(self.player),
                     eye,
                 );
@@ -1213,11 +1525,11 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                 self.tags(ui, rect, vp, eye, &poses);
                 // CS2 marks hits with a red glow on the attacker's side only (no full frame),
                 // also during the death cam.
-                if self.free.is_none() {
+                if !self.free_active() {
                     self.damage_indicator(paint, rect, &p);
                 }
                 let m = rect.center();
-                if self.free.is_some() {
+                if self.free_active() {
                     let surfaces = &renderer.surfaces;
                     let veil = crate::grenades::veil(&self.d, self.t, eye, forward, |p| {
                         let to = p - eye;
@@ -1234,7 +1546,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
                         );
                     }
                 }
-                if self.free.is_none() && dead.is_none() {
+                if !self.free_active() && dead.is_none() {
                     let alpha = self
                         .d
                         .flashes
@@ -1344,6 +1656,7 @@ Shift+F2   Playback panel   ·   H   Cinema   ·   F11   Fullscreen";
         self.t = tick.clamp(first, self.d.end());
         self.playing = false;
         self.free = cam;
+        self.orbit = None;
         self.banner_from = from.unwrap_or(self.t);
         // CS2's reference recordings follow kills like the live spectator does.
         self.player = self.observed(start, self.t);
@@ -1677,6 +1990,116 @@ mod tests {
         assert_eq!(v.observed(0, 191.), 1);
         assert_eq!(v.observed(1, 191.), 1);
     }
+    #[test]
+    fn orbit_camera_frames_player_and_toggles_with_fly_camera() {
+        let mut v = fixture();
+        assert_eq!(v.t, 120.);
+        press(&mut v, Key::G, false);
+        let orbit = v.orbit.expect("orbit camera");
+        let pose = v.free_pose().expect("orbit pose");
+        assert!(pose.xyz[2] > 500., "{:?}", pose.xyz);
+        let to_target = orbit.target - (pose.pos() + pose.forward() * orbit.dist);
+        assert!(to_target.length() < 0.5, "{to_target:?}");
+        press(&mut v, Key::G, false);
+        assert!(v.orbit.is_none());
+        assert!(!v.free_active());
+        press(&mut v, Key::F, false);
+        assert!(v.free.is_some());
+        press(&mut v, Key::G, false);
+        assert!(v.free.is_none());
+        assert!(v.orbit.is_some());
+    }
+
+    #[test]
+    fn window_options_order_clamp_loop_and_toggle_play() {
+        let mut v = fixture();
+        v.start_range(Some(150.), Some(130.), Some(110.), None, None)
+            .unwrap();
+        assert_eq!(v.window, Some((110., 130.)));
+        assert_eq!(v.t, 130.);
+        assert!(!v.playing);
+        v.start_range(None, Some(130.), Some(110.), None, None)
+            .unwrap();
+        assert_eq!(v.t, 110.);
+        assert!(!v.playing);
+
+        v.playing = true;
+        v.t = 130.5;
+        v.enforce_window();
+        assert_eq!(v.t, 110.0);
+        v.playing = false;
+        v.t = 200.;
+        v.enforce_window();
+        assert_eq!(v.t, 130.0);
+        v.t = 130.;
+        v.playing = false;
+        v.toggle_play();
+        assert_eq!(v.t, 110.);
+        assert!(v.playing);
+        v.toggle_play();
+        assert!(!v.playing);
+
+        let err = v.start_range(None, None, None, Some(99), None).unwrap_err();
+        assert!(err.contains("Round 99"), "{err}");
+        v.start_range(None, None, None, Some(2), None).unwrap();
+        assert_eq!(v.window, Some((200., 280.)));
+        assert_eq!(v.t, 200.);
+        assert!(v.d.round_at(v.t) == 1);
+        v.start_range(None, None, None, Some(2), Some("2")).unwrap();
+        assert_eq!(v.player, 1);
+        assert_eq!(v.window, Some((200., 280.)));
+    }
+
+    #[test]
+    fn plan_preview_drives_camera_and_default_window() {
+        use crate::plan::{Plan, PlanPoint};
+        let mut v = fixture();
+        let plan = Plan::from_points(vec![
+            PlanPoint {
+                tick: 115.,
+                x: 1.,
+                y: 2.,
+                z: 3.,
+                yaw: 0.,
+                pitch: 0.,
+                fov: 90.,
+            },
+            PlanPoint {
+                tick: 135.,
+                x: 11.,
+                y: 2.,
+                z: 3.,
+                yaw: 10.,
+                pitch: 0.,
+                fov: 70.,
+            },
+        ])
+        .unwrap();
+        v.plan = Some(plan);
+        v.plan_view = true;
+        v.start_range(None, None, None, None, None).unwrap();
+        assert_eq!(v.window, Some((115., 135.)));
+        assert_eq!(v.t, 115.);
+        assert!(v.plan_active());
+        assert!(v.free_active());
+        let first = v.free_pose().unwrap();
+        assert_eq!(first.xyz, [1., 2., 3.]);
+        assert!((first.fov - 90.).abs() < 1e-4);
+        v.t = 125.;
+        let mid = v.free_pose().unwrap();
+        assert!((mid.xyz[0] - 6.).abs() < 1e-3);
+        assert!((mid.fov - 80.).abs() < 1e-3);
+        assert!((mid.yaw - 5.).abs() < 1e-3);
+        press(&mut v, Key::P, false);
+        assert!(!v.plan_active());
+        assert!(!v.free_active());
+        press(&mut v, Key::P, false);
+        assert!(v.plan_active());
+        press(&mut v, Key::F, false);
+        assert!(!v.plan_active());
+        assert!(v.free.is_some());
+    }
+
     #[test]
     fn step_pause_and_restart() {
         let mut v = fixture();

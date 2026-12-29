@@ -157,6 +157,39 @@ test('open validates input and starts the viewer with tick, player and optional 
   assert.equal(viewer.status('de_dust2').running, false);
 });
 
+test('open forwards highlight window and round options in normalized tick order', t => {
+  const f = fixture(t, { platform: 'linux' });
+  const calls = [];
+  const viewer = new Replay3d({
+    root: f.project,
+    resources: null,
+    platform: 'linux',
+    spawn: (exe, args, options) => {
+      calls.push({ exe, args, options });
+      return fakeChild();
+    }
+  });
+  viewer.open({ demo: f.demo, map: 'de_dust2', tick: 150, start: 200, end: 100, round: 3, steamid: '76561198000000001' });
+  assert.deepEqual(calls[0].args, [
+    f.demo,
+    '--start',
+    '100',
+    '--end',
+    '200',
+    '--round',
+    '3',
+    '--tick',
+    '150',
+    '--player',
+    '76561198000000001'
+  ]);
+  // Invalid window/round/tick values are ignored; negative ticks clamp to zero.
+  viewer.open({ demo: f.demo, map: 'de_dust2', start: 'bad', end: -5, round: 0, tick: Number.NaN });
+  assert.deepEqual(calls[1].args, [f.demo, '--end', '0']);
+  viewer.open({ demo: f.demo, map: 'de_dust2', start: -10, end: 42.4, round: '2' });
+  assert.deepEqual(calls[2].args, [f.demo, '--start', '0', '--end', '42']);
+});
+
 test('build streams cargo output, rejects failures and resolves when the binary exists', async t => {
   const f = fixture(t, { platform: 'linux', source: false });
   const lines = [];

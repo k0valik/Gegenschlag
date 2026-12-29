@@ -2,7 +2,9 @@
 
 Open `Start 3D Replay.bat` on Windows, or run `replay/target/release/dust-replay` on Linux, or
 drop an uncompressed CS2 `.dem` onto it. Open another demo with Ctrl+O or drop it onto the
-window. Playback starts paused at the end of the first freeze time.
+window. Playback starts paused at the end of the first freeze time, or at the start of a requested
+moment/round/plan window (`--start`/`--end`/`--round`/`--plan`); a requested window loops while
+playing and pauses at its start.
 
 The viewer runs locally without Electron, Steam or CS2 running. It needs the **installed** game
 files and a desktop OpenGL 4.2 GPU with BPTC support. It looks for the Steam library automatically
@@ -41,17 +43,41 @@ or malformed map names fail with a clear unsupported-map error listing the suppo
 | F                    | Toggle free camera at the current eye position                |
 | Drag in free camera  | Look around                                                   |
 | WASD, Q / E, Shift   | Fly, descend / ascend, boost                                  |
+| G                    | Toggle orbit camera around the current player                 |
+| Drag in orbit camera | Rotate around the player; wheel or Q / E zoom                 |
+| WASD, Shift in orbit | Pan the orbit target, boost                                   |
+| P                    | Toggle planned-camera preview when `--plan` is loaded         |
 | H / F11              | Toggle cinema mode / fullscreen                               |
 
 Turn off **Follow alive** to stay with the selected player after death. Use the speed buttons
 to play at 0.25× through 8×.
 
+## CLI options
+
+Options can be combined; a positional path opens that demo.
+
+| Option                                                              | Effect                                                                                                                                                                                                                          |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--tick <tick>`                                                     | Open paused at this demo tick (clamped to the demo)                                                                                                                                                                             |
+| `--start <tick>` / `--end <tick>`                                   | Highlight/moment window in demo ticks. Values are clamped and ordered; the viewer opens paused at the window start and loops inside the window while playing                                                                    |
+| `--round <n>`                                                       | Open at the start of 1-based round `n`, bounded to that round's ticks (explicit `--start`/`--end` override the round bounds)                                                                                                    |
+| `--player <steamid\|name>`                                          | Open in this player's eyes                                                                                                                                                                                                      |
+| `--plan <path>`                                                     | Preview a planned/recorded camera path from a local JSON or HLAE `mirv_campath` XML file. The plan camera drives the view (toggle with `P`), and without an explicit window the playback range defaults to the plan's tick span |
+| `--plan-offset <seconds>`                                           | `gameTimeOffset` used to convert XML `t` game-time values to demo ticks (`tick = (t - offset) * tickrate`)                                                                                                                      |
+| `--map <name>`, `--csgo <dir>`, `--check-map <name>`, `--list-maps` | Map override/game folder/validation options                                                                                                                                                                                     |
+
+Plan JSON accepts either a top-level array of points or an object with `points` (and optional
+`tickrate`, `gameTimeOffset`, `fov`). Each point needs `x`, `y`, `z` and either `tick` or `t`/`time`
+(game time; requires `gameTimeOffset`), plus optional `yaw`/`rz`, `pitch`/`ry`, `fov`. XML
+`<campath>` points use `t`, `x`, `y`, `z`, `fov`, `ry`, `rz`; pass `--plan-offset` unless the plan's
+`t` values already align to demo time zero.
+
 ## Build and check
 
-The launcher builds the executable if absent. Linux and Windows builds are checked by CI
-(`.github/workflows/replay.yml`, pinned Rust `1.100.1` from `replay/rust-toolchain.toml`): formatting,
-Clippy, non-ignored unit tests and a release build; ignored tests that need a local demo, installed
-CS2 assets or a GPU stay opt-in (CI needs no CS2 install or GPU). For a fresh **Windows** build, install Rust stable
+The launcher builds the executable if absent. Linux and Windows builds are checked by the root
+workspace CI (`.github/workflows/ci-rust.yml`, pinned Rust `1.100.1` from `rust-toolchain.toml`):
+formatting, Clippy, non-ignored unit tests and a release build; ignored tests that need a local
+demo, installed CS2 assets or a GPU stay opt-in (CI needs no CS2 install or GPU). For a fresh **Windows** build, install Rust stable
 with the MSVC toolchain and Visual Studio C++ Build Tools, then run these commands from `replay`:
 
 ```powershell
@@ -79,7 +105,7 @@ For **Linux (Ubuntu)** install Rust stable, the linker and the ALSA development 
 backend uses cpal/ALSA), then run these commands from `replay`:
 
 ```bash
-sudo apt install -y build-essential pkg-config libasound2-dev xvfb
+sudo apt install -y build-essential pkg-config libasound2-dev libx11-dev libxkbcommon-dev libwayland-dev xvfb
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo build --locked --release
@@ -268,6 +294,8 @@ These environment variables are for development:
 | `DUST_SCOREBOARD=1`                                            | Always show the scoreboard                                                                                                                                                                                                  |
 | `DUST_AUTOPLAY=1`                                              | Start playing without taking focus                                                                                                                                                                                          |
 | `DUST_MUTE=1`, `DUST_AUDIO_LOG=1`                              | Decode sounds silently, log each cue                                                                                                                                                                                        |
+| `--start <tick>` / `--end <tick>` / `--round <n>`              | Moment/round playback window (paused at start, loops inside the window)                                                                                                                                                     |
+| `--plan <file>`, `--plan-offset <seconds>`                     | Preview a local JSON/HLAE `mirv_campath` camera plan (`P` toggles the plan camera); defaults the window to the plan tick span                                                                                               |
 | `--map <name>`                                                 | Explicit map override/hint (must match the demo header when both exist)                                                                                                                                                     |
 | `--check-map <name>` / `--list-maps`                           | Geometry/cache/asset validation without a GPU (`--csgo <folder>` selects the game folder) and supported-map listing                                                                                                         |
 | `DUST_REPLAY_CACHE_DIR=<dir>`                                  | Override the replay cache directory (useful for isolated local validation)                                                                                                                                                  |

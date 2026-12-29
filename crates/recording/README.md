@@ -33,6 +33,12 @@ Kept:
 - POV targeting (`spec_player`, `mirv_script_spec_lock` pre/start/restore commands).
 - Camera presets/anchors, single/legacy and bounded multi-phase camera planning, generated HLAE
   `mirv_campath` XML and per-insert speed.
+- Geometry-aware camera placement when `cameraAnchors.geometryPath` points at a readable cached
+  awpy-data AWMH `.mesh`: FragLight-style victim/shooter/shoulder candidates (MIT, copyright
+  BeanDx), map clearance/roominess, line-of-sight and player-body occlusion checks, deterministic
+  `mirv_campath` output and POV fallback when no clear placement exists. Missing/invalid geometry
+  keeps the previous path with `geometryUsed: false` and a warning; no download or file write is
+  performed.
 - Preset effects: `slowmo`, `damage`, `xray`, `hud`, `keys`, `camVictim`, `replayMark`,
   `killFlash`/`flashColor`, `hsZoom`, `editFx`, `fov`, `potato`, `motionBlur`, `viewmodelFov`.
 - HUD modes `full`, `killfeed`, `match`, `keys`, `none` (clean plate), plus experimental `game`

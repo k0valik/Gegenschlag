@@ -1,15 +1,17 @@
 //! Slice 4B camera request parsing and deterministic `mirv_campath` planning.
 //!
 //! Everything here is pure with respect to the demo/request data: no network, no transfers, no
-//! map-export helpers. The only optional filesystem probe is the caller-supplied `geometryPath`
-//! readability check (no mesh collision/occlusion filtering yet; documented in the sidecar README).
+//! map-export helpers. The only optional filesystem access is the caller-supplied `geometryPath`
+//! (already cached locally as an awpy-data AWMH `.mesh`), parsed read-only for geometry-aware
+//! placement: collision clearance, line of sight and player-body occlusion. When geometry is
+//! missing or unusable the previous planner path is preserved with `geometryUsed: false`.
 //! Invalid/missing camera anchor data never fails the run: it resolves to POV-only metadata with a
 //! warning, and no `inserts` entry is emitted.
+use crate::geometry::{self, Mesh};
 use serde::Serialize;
 use serde_json::Value;
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
+use std::sync::Arc;
 
 pub const CAMERA_MODES: [&str; 5] = ["orbit", "pan", "zoom", "static", "chase"];
 pub const CAMERA_ANCHORS: [&str; 6] = [
@@ -765,36 +767,25 @@ pub struct CameraCtx<'a> {
     pub pov_slot: Option<u8>,
 }
 
-fn probe_geometry_path(path: Option<&str>) -> (bool, Option<String>) {
+fn load_geometry(path: Option<&str>) -> (Option<Arc<Mesh>>, Option<String>) {
     let Some(raw) = path.map(str::trim).filter(|s| !s.is_empty()) else {
-        return (false, None);
+        return (None, None);
     };
     let file = Path::new(raw);
     if !file.is_file() {
         return (
-            false,
+            None,
             Some(format!(
                 "camera geometryPath not found: {raw}; continuing without collision checks (never transferred)"
             )),
         );
     }
-    match File::open(file) {
-        Ok(mut f) => {
-            let mut byte = [0u8; 1];
-            match f.read_exact(&mut byte) {
-                Ok(()) => (true, None),
-                Err(e) => (
-                    false,
-                    Some(format!(
-                        "camera geometryPath is not readable ({e}): {raw}; continuing without collision checks"
-                    )),
-                ),
-            }
-        }
+    match geometry::Mesh::load(file) {
+        Ok(mesh) => (Some(mesh), None),
         Err(e) => (
-            false,
+            None,
             Some(format!(
-                "camera geometryPath is not readable ({e}): {raw}; continuing without collision checks"
+                "camera geometryPath is not a usable AWMH mesh ({e}): {raw}; continuing without collision checks"
             )),
         ),
     }
@@ -1238,29 +1229,17 @@ fn look_at(cam: V3, focus: V3) -> (f64, f64) {
     (yaw, pitch)
 }
 
-fn build_camera_xml(
-    spec: &CameraSpec,
-    focus: &FocusSource<'_>,
-    start: u32,
-    end: u32,
-    tickrate: u32,
-    step_ticks: u32,
-    game_time_offset: f64,
-) -> Result<String, String> {
-    let tr = tickrate.max(1) as f64;
-    let start_f = start as f64;
-    let (start_base, static_focus) = focus
-        .base_focus(start_f)
-        .ok_or_else(|| "camera target has no track samples for the camera window".to_string())?;
-    let start_yaw = focus.yaw_at(start_f).unwrap_or(0.0);
-    let static_cam = {
-        let angle = (start_yaw + spec.yaw_offset_deg).to_radians();
-        [
-            start_base[0] + spec.distance * angle.cos(),
-            start_base[1] + spec.distance * angle.sin(),
-            start_base[2] + spec.height,
-        ]
-    };
+#[derive(Clone, Copy, Debug)]
+struct PathPoint {
+    tick: u32,
+    cam: V3,
+    target: V3,
+    yaw: f64,
+    pitch: f64,
+    fov: f64,
+}
+
+fn layout_ticks(start: u32, end: u32, step_ticks: u32) -> Vec<u32> {
     let mut ticks = Vec::new();
     let step = step_ticks.max(1);
     let mut tick = start;
@@ -1275,9 +1254,31 @@ fn build_camera_xml(
     if ticks.last().copied() != Some(end) {
         ticks.push(end);
     }
-    let mut body = String::new();
-    let clean = |v: f64| if v.abs() < 0.0005 { 0.0 } else { v };
-    for tick in ticks {
+    ticks
+}
+
+fn build_path_points(
+    spec: &CameraSpec,
+    focus: &FocusSource<'_>,
+    start: u32,
+    end: u32,
+    step_ticks: u32,
+) -> Result<Vec<PathPoint>, String> {
+    let start_f = start as f64;
+    let (start_base, static_focus) = focus
+        .base_focus(start_f)
+        .ok_or_else(|| "camera target has no track samples for the camera window".to_string())?;
+    let start_yaw = focus.yaw_at(start_f).unwrap_or(0.0);
+    let static_cam = {
+        let angle = (start_yaw + spec.yaw_offset_deg).to_radians();
+        [
+            start_base[0] + spec.distance * angle.cos(),
+            start_base[1] + spec.distance * angle.sin(),
+            start_base[2] + spec.height,
+        ]
+    };
+    let mut points = Vec::new();
+    for tick in layout_ticks(start, end, step_ticks) {
         let tick_f = tick as f64;
         let progress = if end > start {
             ((tick - start) as f64) / ((end - start) as f64)
@@ -1289,7 +1290,7 @@ fn build_camera_xml(
             "camera target track has no usable sample during the camera window".to_string()
         })?;
         let push = 1.0 + (spec.push_in - 1.0) * e;
-        let (cam, yaw, pitch) = match spec.mode {
+        let (cam, yaw, pitch, target) = match spec.mode {
             CameraMode::Orbit => {
                 let angle = (start_yaw + spec.yaw_offset_deg + spec.orbit_deg * e).to_radians();
                 let r = spec.distance * push;
@@ -1299,7 +1300,7 @@ fn build_camera_xml(
                     base[2] + spec.height,
                 ];
                 let (yaw, pitch) = look_at(cam, focus_pt);
-                (cam, yaw, pitch)
+                (cam, yaw, pitch, focus_pt)
             }
             CameraMode::Zoom => {
                 let angle = (start_yaw + spec.yaw_offset_deg).to_radians();
@@ -1310,7 +1311,7 @@ fn build_camera_xml(
                     base[2] + spec.height,
                 ];
                 let (yaw, pitch) = look_at(cam, focus_pt);
-                (cam, yaw, pitch)
+                (cam, yaw, pitch, focus_pt)
             }
             CameraMode::Pan => {
                 let angle = (start_yaw + spec.yaw_offset_deg).to_radians();
@@ -1322,11 +1323,11 @@ fn build_camera_xml(
                 ];
                 let (base_yaw, pitch) = look_at(cam, focus_pt);
                 let yaw = normalize_angle(base_yaw + (e - 0.5) * spec.pan_deg);
-                (cam, yaw, pitch)
+                (cam, yaw, pitch, focus_pt)
             }
             CameraMode::Static => {
                 let (yaw, pitch) = look_at(static_cam, static_focus);
-                (static_cam, yaw, pitch)
+                (static_cam, yaw, pitch, static_focus)
             }
             CameraMode::Chase => {
                 let angle = (start_yaw + 180.0 + spec.yaw_offset_deg).to_radians();
@@ -1337,25 +1338,366 @@ fn build_camera_xml(
                     base[2] + spec.height,
                 ];
                 let (yaw, pitch) = look_at(cam, focus_pt);
-                (cam, yaw, pitch)
+                (cam, yaw, pitch, focus_pt)
             }
         };
         let fov = spec.fov_start + (spec.fov_end - spec.fov_start) * e;
-        let time = game_time_offset + tick_f / tr;
+        points.push(PathPoint {
+            tick,
+            cam,
+            target,
+            yaw,
+            pitch,
+            fov,
+        });
+    }
+    Ok(points)
+}
+
+fn clean_coord(v: f64) -> f64 {
+    if v.abs() < 0.0005 { 0.0 } else { v }
+}
+
+fn render_xml(points: &[PathPoint], game_time_offset: f64, tickrate: u32) -> String {
+    let tr = tickrate.max(1) as f64;
+    let mut body = String::new();
+    for point in points {
+        let time = game_time_offset + point.tick as f64 / tr;
         body.push_str(&format!(
             "<p t=\"{:.5}\" x=\"{:.2}\" y=\"{:.2}\" z=\"{:.2}\" fov=\"{:.2}\" rx=\"0\" ry=\"{:.3}\" rz=\"{:.3}\"/>\n",
-            clean(time),
-            clean(cam[0]),
-            clean(cam[1]),
-            clean(cam[2]),
-            clean(fov),
-            clean(pitch),
-            clean(normalize_angle(yaw)),
+            clean_coord(time),
+            clean_coord(point.cam[0]),
+            clean_coord(point.cam[1]),
+            clean_coord(point.cam[2]),
+            clean_coord(point.fov),
+            clean_coord(point.pitch),
+            clean_coord(normalize_angle(point.yaw)),
         ));
     }
-    Ok(format!(
+    format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<campath>\n<points>\n{body}</points>\n</campath>\n"
-    ))
+    )
+}
+
+fn build_camera_xml(
+    spec: &CameraSpec,
+    focus: &FocusSource<'_>,
+    start: u32,
+    end: u32,
+    tickrate: u32,
+    step_ticks: u32,
+    game_time_offset: f64,
+) -> Result<String, String> {
+    let points = build_path_points(spec, focus, start, end, step_ticks)?;
+    Ok(render_xml(&points, game_time_offset, tickrate))
+}
+
+// Geometry-aware camera placement, adapted from FragLight's `core/src/cinecam.rs` (MIT, copyright
+// BeanDx): candidate placements around the killer/victim (victim, shooter, shoulder), multi-tick map
+// clearance/roominess, line-of-sight and player-body occlusion checks. Only used when the caller
+// supplied a readable, valid AWMH mesh; otherwise the planner keeps the pre-geometry path exactly.
+
+const GEOMETRY_ROOM_RADIUS: f64 = 14.0;
+const PLAYER_CLEAR_RADIUS: f64 = 44.0;
+const PLAYER_OCCLUDE_RADIUS: f64 = 22.0;
+
+fn v_add(a: V3, b: V3) -> V3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn v_scale(a: V3, k: f64) -> V3 {
+    [a[0] * k, a[1] * k, a[2] * k]
+}
+
+fn v_dist(a: V3, b: V3) -> f64 {
+    let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+}
+
+fn flat_dir(from: V3, to: V3, fallback_yaw: f64) -> V3 {
+    let dx = to[0] - from[0];
+    let dy = to[1] - from[1];
+    let len = (dx * dx + dy * dy).sqrt();
+    if len > 1e-6 {
+        [dx / len, dy / len, 0.0]
+    } else {
+        let (s, c) = fallback_yaw.to_radians().sin_cos();
+        [c, s, 0.0]
+    }
+}
+
+fn rotate_z(v: V3, deg: f64) -> V3 {
+    let (s, c) = deg.to_radians().sin_cos();
+    [v[0] * c - v[1] * s, v[0] * s + v[1] * c, 0.0]
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TemplateSubject {
+    Victim,
+    Shooter,
+    Shoulder,
+}
+
+fn template_offsets(subject: TemplateSubject) -> (&'static [f64], &'static [f64], &'static [f64]) {
+    match subject {
+        TemplateSubject::Victim => (
+            &[35.0, -35.0, 55.0, -55.0, 20.0, -20.0],
+            &[110.0, 140.0, 85.0],
+            &[8.0, 24.0, -6.0],
+        ),
+        TemplateSubject::Shooter => (
+            &[40.0, -40.0, 60.0, -60.0, 25.0, -25.0],
+            &[80.0, 105.0, 65.0],
+            &[2.0, 14.0, -8.0],
+        ),
+        TemplateSubject::Shoulder => (&[18.0, -18.0, 28.0, -28.0], &[55.0, 75.0], &[10.0, 18.0]),
+    }
+}
+
+fn template_path_points(
+    subject: TemplateSubject,
+    angle: f64,
+    dist: f64,
+    height: f64,
+    spec: &CameraSpec,
+    victim: &PlayerTrack,
+    killer: &PlayerTrack,
+    start: u32,
+    end: u32,
+    step_ticks: u32,
+) -> Option<Vec<PathPoint>> {
+    let mut points = Vec::new();
+    let mut last_anchor: Option<V3> = None;
+    let mut last_target: Option<V3> = None;
+    for tick in layout_ticks(start, end, step_ticks) {
+        let tick_f = tick as f64;
+        let kill = sample_at(killer, tick_f)?;
+        let vic = sample_at(victim, tick_f)?;
+        let killer_pos = [kill.x, kill.y, kill.z];
+        let victim_pos = [vic.x, vic.y, vic.z];
+        let dir = flat_dir(killer_pos, victim_pos, vic.yaw);
+        let killer_eye = v_add(
+            killer_pos,
+            [0.0, 0.0, EYE_HEIGHT - DUCK_EYE_DROP * kill.duck],
+        );
+        let victim_chest = v_add(victim_pos, [0.0, 0.0, CHEST_HEIGHT]);
+        let (anchor_raw, target_raw, offset) = match subject {
+            TemplateSubject::Victim => (
+                victim_chest,
+                v_add(victim_chest, [0.0, 0.0, 6.0]),
+                v_add(v_scale(rotate_z(dir, angle), -dist), [0.0, 0.0, height]),
+            ),
+            TemplateSubject::Shooter => (
+                killer_eye,
+                v_add(killer_eye, [0.0, 0.0, -4.0]),
+                v_add(v_scale(rotate_z(dir, angle), dist), [0.0, 0.0, height]),
+            ),
+            TemplateSubject::Shoulder => (
+                killer_eye,
+                victim_chest,
+                v_add(v_scale(rotate_z(dir, angle), -dist), [0.0, 0.0, height]),
+            ),
+        };
+        let anchor = match last_anchor {
+            Some(prev) => v_add(v_scale(prev, 0.35), v_scale(anchor_raw, 0.65)),
+            None => anchor_raw,
+        };
+        let target = match last_target {
+            Some(prev) => v_add(v_scale(prev, 0.35), v_scale(target_raw, 0.65)),
+            None => target_raw,
+        };
+        last_anchor = Some(anchor);
+        last_target = Some(target);
+        let progress = if end > start {
+            ((tick - start) as f64) / ((end - start) as f64)
+        } else {
+            0.0
+        };
+        let e = spec.easing.apply(progress);
+        let push = 1.0 + (spec.push_in - 1.0) * e;
+        let cam = v_add(anchor, v_scale(offset, push));
+        let (yaw, pitch) = look_at(cam, target);
+        let fov = spec.fov_start + (spec.fov_end - spec.fov_start) * e;
+        points.push(PathPoint {
+            tick,
+            cam,
+            target,
+            yaw,
+            pitch,
+            fov,
+        });
+    }
+    Some(points)
+}
+
+fn focus_skip_tracks<'a>(focus: &FocusSource<'a>) -> Vec<&'a PlayerTrack> {
+    match focus {
+        FocusSource::Player { track, .. } => vec![*track],
+        FocusSource::World { victim, killer } => {
+            victim.iter().chain(killer.iter()).copied().collect()
+        }
+    }
+}
+
+fn template_skip_tracks<'a>(
+    subject: TemplateSubject,
+    victim: &'a PlayerTrack,
+    killer: &'a PlayerTrack,
+) -> Vec<&'a PlayerTrack> {
+    match subject {
+        TemplateSubject::Victim => vec![victim],
+        TemplateSubject::Shooter => vec![killer],
+        TemplateSubject::Shoulder => vec![killer, victim],
+    }
+}
+
+fn clear_of_players(
+    anchors: &CameraAnchors,
+    tick: f64,
+    cam: V3,
+    target: V3,
+    skip: &[&PlayerTrack],
+) -> bool {
+    let d = [target[0] - cam[0], target[1] - cam[1], target[2] - cam[2]];
+    let len2 = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).max(1e-6);
+    anchors.players.iter().all(|track| {
+        let Some(sample) = sample_at(track, tick) else {
+            return true;
+        };
+        if !sample.alive {
+            return true;
+        }
+        let skip_line = skip.iter().any(|skipped| std::ptr::eq(*skipped, track));
+        [12.0, 36.0, 60.0].iter().all(|height| {
+            let point = [sample.x, sample.y, sample.z + height];
+            if v_dist(point, cam) < PLAYER_CLEAR_RADIUS {
+                return false;
+            }
+            if skip_line {
+                return true;
+            }
+            let rel = [point[0] - cam[0], point[1] - cam[1], point[2] - cam[2]];
+            let t = ((rel[0] * d[0] + rel[1] * d[1] + rel[2] * d[2]) / len2).clamp(0.0, 1.0);
+            let projected = v_add(cam, v_scale(d, t));
+            v_dist(point, projected) >= PLAYER_OCCLUDE_RADIUS
+        })
+    })
+}
+
+fn path_is_clear(
+    mesh: &Mesh,
+    anchors: &CameraAnchors,
+    points: &[PathPoint],
+    skip: &[&PlayerTrack],
+) -> bool {
+    let mut last: Option<(V3, V3)> = None;
+    for point in points {
+        if let Some((cam, target)) = last
+            && cam == point.cam
+            && target == point.target
+        {
+            continue;
+        }
+        last = Some((point.cam, point.target));
+        if !mesh.roomy(point.cam, GEOMETRY_ROOM_RADIUS) {
+            return false;
+        }
+        if mesh.blocked(point.cam, point.target) {
+            return false;
+        }
+        if !clear_of_players(anchors, point.tick as f64, point.cam, point.target, skip) {
+            return false;
+        }
+    }
+    true
+}
+
+fn geometry_aware_xml(
+    spec: &CameraSpec,
+    anchors: &CameraAnchors,
+    focus: &FocusSource<'_>,
+    start: u32,
+    end: u32,
+    step_ticks: u32,
+    game_time_offset: f64,
+    tickrate: u32,
+    mesh: &Mesh,
+    default_points: &[PathPoint],
+) -> Option<String> {
+    let focus_skip = focus_skip_tracks(focus);
+    if path_is_clear(mesh, anchors, default_points, &focus_skip) {
+        return Some(render_xml(default_points, game_time_offset, tickrate));
+    }
+    let victim = find_track(
+        anchors,
+        Role::Victim,
+        anchors.anchor.victim_steamid.as_deref(),
+        anchors.anchor.victim_slot,
+    );
+    let killer = find_track(
+        anchors,
+        Role::Killer,
+        anchors.anchor.attacker_steamid.as_deref(),
+        anchors.anchor.attacker_slot,
+    );
+    if let (Some(victim), Some(killer)) = (victim, killer) {
+        let mut order: Vec<TemplateSubject> = match spec.target {
+            TargetKind::Victim => vec![TemplateSubject::Victim, TemplateSubject::Shoulder],
+            TargetKind::Killer => vec![TemplateSubject::Shooter],
+            TargetKind::World => vec![
+                TemplateSubject::Shoulder,
+                TemplateSubject::Victim,
+                TemplateSubject::Shooter,
+            ],
+            TargetKind::PovPlayer => Vec::new(),
+        };
+        if order.len() > 1 {
+            let rotate = anchors.anchor.kill_index.unwrap_or(0) as usize % order.len();
+            order.rotate_left(rotate);
+        }
+        for subject in order {
+            let (angles, dists, heights) = template_offsets(subject);
+            let skip = template_skip_tracks(subject, victim, killer);
+            for &angle in angles {
+                for &dist in dists {
+                    for &height in heights {
+                        let Some(points) = template_path_points(
+                            subject, angle, dist, height, spec, victim, killer, start, end,
+                            step_ticks,
+                        ) else {
+                            continue;
+                        };
+                        if path_is_clear(mesh, anchors, &points, &skip) {
+                            return Some(render_xml(&points, game_time_offset, tickrate));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let yaw_deltas = [0.0, 30.0, -30.0, 60.0, -60.0, 90.0, -90.0, 180.0];
+    let dist_factors = [1.0, 1.3, 0.75, 1.6];
+    let height_deltas = [0.0, 24.0, -20.0, 50.0];
+    for &yaw_delta in &yaw_deltas {
+        let mut variant = spec.clone();
+        variant.yaw_offset_deg = normalize_angle(spec.yaw_offset_deg + yaw_delta);
+        for &factor in &dist_factors {
+            variant.distance = (spec.distance * factor).clamp(40.0, 400.0);
+            for &height_delta in &height_deltas {
+                if yaw_delta == 0.0 && factor == 1.0 && height_delta == 0.0 {
+                    continue;
+                }
+                variant.height = (spec.height + height_delta).clamp(0.0, 300.0);
+                let Ok(points) = build_path_points(&variant, focus, start, end, step_ticks) else {
+                    continue;
+                };
+                if path_is_clear(mesh, anchors, &points, &focus_skip) {
+                    return Some(render_xml(&points, game_time_offset, tickrate));
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Deterministic planner for one clip's camera phase. Returns optional insert data plus per-clip
@@ -1402,7 +1744,8 @@ pub fn plan_clip_camera(
                 .to_string(),
         );
     };
-    let (geometry_used, geometry_warning) = probe_geometry_path(anchors.geometry_path.as_deref());
+    let (geometry, geometry_warning) = load_geometry(anchors.geometry_path.as_deref());
+    let geometry_used = geometry.is_some();
     let mut warnings = Vec::new();
     if let Some(w) = geometry_warning {
         warnings.push(w);
@@ -1491,26 +1834,69 @@ pub fn plan_clip_camera(
             format!("camera samples do not cover the camera window ({gap}); falling back to POV"),
         );
     }
-    let xml = match build_camera_xml(
-        spec,
-        &focus,
-        start,
-        end,
-        tickrate,
-        anchors.step_ticks,
-        game_time_offset,
-    ) {
-        Ok(xml) => xml,
-        Err(e) => {
-            return fallback_plan(
-                spec,
-                Some(anchor_tick),
-                window,
-                Some(role_label),
-                geometry_used,
-                warnings,
-                format!("camera path planning failed ({e}); falling back to POV"),
-            );
+    let xml = if let Some(mesh) = geometry.as_deref() {
+        let points = match build_path_points(spec, &focus, start, end, anchors.step_ticks) {
+            Ok(points) => points,
+            Err(e) => {
+                return fallback_plan(
+                    spec,
+                    Some(anchor_tick),
+                    window,
+                    Some(role_label),
+                    geometry_used,
+                    warnings,
+                    format!("camera path planning failed ({e}); falling back to POV"),
+                );
+            }
+        };
+        match geometry_aware_xml(
+            spec,
+            &anchors,
+            &focus,
+            start,
+            end,
+            anchors.step_ticks,
+            game_time_offset,
+            tickrate,
+            mesh,
+            &points,
+        ) {
+            Some(xml) => xml,
+            None => {
+                return fallback_plan(
+                    spec,
+                    Some(anchor_tick),
+                    window,
+                    Some(role_label),
+                    geometry_used,
+                    warnings,
+                    "camera path could not find a clear placement around the map geometry and players; falling back to POV"
+                        .to_string(),
+                );
+            }
+        }
+    } else {
+        match build_camera_xml(
+            spec,
+            &focus,
+            start,
+            end,
+            tickrate,
+            anchors.step_ticks,
+            game_time_offset,
+        ) {
+            Ok(xml) => xml,
+            Err(e) => {
+                return fallback_plan(
+                    spec,
+                    Some(anchor_tick),
+                    window,
+                    Some(role_label),
+                    geometry_used,
+                    warnings,
+                    format!("camera path planning failed ({e}); falling back to POV"),
+                );
+            }
         }
     };
     let mut metadata = base_metadata(spec);
@@ -1675,6 +2061,121 @@ pub fn plan_clip_camera_batch(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn awmh_bytes(verts: &[[f32; 3]], indices: &[u32]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"AWMH");
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&(verts.len() as u32).to_le_bytes());
+        out.extend_from_slice(&((indices.len() / 3) as u32).to_le_bytes());
+        for v in verts {
+            for c in v {
+                out.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        for i in indices {
+            out.extend_from_slice(&i.to_le_bytes());
+        }
+        out
+    }
+
+    fn quad(verts: &mut Vec<[f32; 3]>, indices: &mut Vec<u32>, points: [[f32; 3]; 4]) {
+        let base = verts.len() as u32;
+        verts.extend_from_slice(&points);
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+
+    fn floor_and_wall(wall_x: f32) -> Vec<u8> {
+        let mut verts = Vec::new();
+        let mut indices = Vec::new();
+        quad(
+            &mut verts,
+            &mut indices,
+            [
+                [-1000.0, -1000.0, 0.0],
+                [1400.0, -1000.0, 0.0],
+                [1400.0, 1400.0, 0.0],
+                [-1000.0, 1400.0, 0.0],
+            ],
+        );
+        if wall_x.is_finite() {
+            quad(
+                &mut verts,
+                &mut indices,
+                [
+                    [wall_x, -1000.0, -200.0],
+                    [wall_x, 1400.0, -200.0],
+                    [wall_x, 1400.0, 600.0],
+                    [wall_x, -1000.0, 600.0],
+                ],
+            );
+        }
+        awmh_bytes(&verts, &indices)
+    }
+
+    fn enclosed_box() -> Vec<u8> {
+        let mut verts = Vec::new();
+        let mut indices = Vec::new();
+        let (x0, x1) = (570.0f32, 630.0f32);
+        let (y0, y1) = (70.0f32, 130.0f32);
+        let (z0, z1) = (-10.0f32, 110.0f32);
+        for x in [x0, x1] {
+            quad(
+                &mut verts,
+                &mut indices,
+                [[x, y0, z0], [x, y1, z0], [x, y1, z1], [x, y0, z1]],
+            );
+        }
+        for y in [y0, y1] {
+            quad(
+                &mut verts,
+                &mut indices,
+                [[x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1]],
+            );
+        }
+        for z in [z0, z1] {
+            quad(
+                &mut verts,
+                &mut indices,
+                [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]],
+            );
+        }
+        awmh_bytes(&verts, &indices)
+    }
+
+    fn geometry_temp_path(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "gegenschlag_camera_{name}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("map.mesh")
+    }
+
+    fn xml_points(xml: &str) -> Vec<(f64, f64, f64, f64, f64)> {
+        let value = |line: &str, key: &str| -> f64 {
+            let needle = format!(" {key}=\"");
+            let start = line.find(&needle).unwrap() + needle.len();
+            let end = start + line[start..].find('"').unwrap();
+            line[start..end].parse().unwrap()
+        };
+        xml.lines()
+            .filter(|line| line.starts_with("<p "))
+            .map(|line| {
+                (
+                    value(line, "x"),
+                    value(line, "y"),
+                    value(line, "z"),
+                    value(line, "ry"),
+                    value(line, "rz"),
+                )
+            })
+            .collect()
+    }
 
     fn base_anchors() -> Value {
         let mut victim_samples = Vec::new();
@@ -2244,29 +2745,122 @@ mod tests {
     }
 
     #[test]
-    fn geometry_path_is_probed_read_only_with_warning_never_fetches() {
+    fn geometry_path_validation_sets_geometry_used_honestly() {
         let spec = spec_from(json!({
             "mode": "orbit", "anchor": "last-kill", "target": "victim",
             "startDelaySec": 0.0, "durationSec": 1.0
         }));
+        let baseline = plan_clip_camera(&spec, Some(&base_anchors()), &ctx());
+        assert!(baseline.metadata.used);
+        assert!(!baseline.metadata.geometry_used);
+        let baseline_xml = baseline.insert.unwrap().xml;
+
         let mut raw = base_anchors();
         raw["geometryPath"] = json!("/definitely/not/a/real/awmh.mesh");
         let plan = plan_clip_camera(&spec, Some(&raw), &ctx());
         assert!(plan.metadata.used);
         assert!(!plan.metadata.geometry_used);
         assert!(plan.warnings.iter().any(|w| w.contains("geometryPath")));
+        assert_eq!(plan.insert.unwrap().xml, baseline_xml);
 
-        let dir = std::env::temp_dir().join(format!("fl_camera_geo_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("de_dust2.mesh");
+        let path = geometry_temp_path("invalid");
         std::fs::write(&path, b"mesh-stub").unwrap();
         raw["geometryPath"] = json!(path.to_string_lossy().to_string());
         let plan = plan_clip_camera(&spec, Some(&raw), &ctx());
         assert!(plan.metadata.used);
+        assert!(!plan.metadata.geometry_used);
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.contains("geometryPath") && w.contains("AWMH"))
+        );
+        assert_eq!(plan.insert.unwrap().xml, baseline_xml);
+
+        // A valid open mesh preserves the default path, now checked and reported as geometry used.
+        std::fs::write(&path, floor_and_wall(f32::NAN)).unwrap();
+        let plan = plan_clip_camera(&spec, Some(&raw), &ctx());
+        assert!(plan.metadata.used);
         assert!(plan.metadata.geometry_used);
         assert!(!plan.warnings.iter().any(|w| w.contains("geometryPath")));
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(plan.insert.unwrap().xml, baseline_xml);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn geometry_aware_planner_avoids_walls_and_player_bodies() {
+        let spec = spec_from(json!({
+            "mode": "orbit", "anchor": "last-kill", "target": "victim",
+            "startDelaySec": 0.0, "durationSec": 1.0
+        }));
+        let mut raw = base_anchors();
+        let path = geometry_temp_path("wall");
+        // The default orbit camera sits at x ~= 699; a wall between it and the victim blocks the line of sight.
+        // The wall stays ahead of the victim for the whole window (victim walks 600 -> 664).
+        std::fs::write(&path, floor_and_wall(680.0)).unwrap();
+        raw["geometryPath"] = json!(path.to_string_lossy().to_string());
+        let baseline = plan_clip_camera(&spec, Some(&base_anchors()), &ctx());
+        let default_xml = baseline.insert.unwrap().xml;
+        assert!(xml_points(&default_xml)[0].0 > 680.0);
+
+        let plan = plan_clip_camera(&spec, Some(&raw), &ctx());
+        assert!(plan.metadata.used, "{:?}", plan.warnings);
+        assert!(plan.metadata.geometry_used);
+        assert!(!plan.metadata.fallback);
+        let xml = plan.insert.unwrap().xml;
+        assert_ne!(xml, default_xml);
+        let points = xml_points(&xml);
+        assert!(!points.is_empty());
+        // The chosen placement is on the near side of the wall for the whole path.
+        assert!(points.iter().all(|p| p.0 < 680.0), "{points:?}");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+
+        // A player body between the default camera and the victim also rejects the default path.
+        let mut blocked = base_anchors();
+        let pov = &mut blocked["players"][2]["samples"];
+        for sample in pov.as_array_mut().unwrap() {
+            let tick = sample[0].as_u64().unwrap();
+            *sample = json!([tick, 650.0, 150.0, 0.0, 0.0, 0.0, 1, 0.0]);
+        }
+        let path = geometry_temp_path("player");
+        std::fs::write(&path, floor_and_wall(f32::NAN)).unwrap();
+        blocked["geometryPath"] = json!(path.to_string_lossy().to_string());
+        let plan = plan_clip_camera(&spec, Some(&blocked), &ctx());
+        assert!(plan.metadata.used, "{:?}", plan.warnings);
+        assert!(plan.metadata.geometry_used);
+        let xml = plan.insert.unwrap().xml;
+        assert_ne!(xml, default_xml);
+        assert!(
+            !xml_points(&xml)
+                .iter()
+                .any(|p| (p.0 - 698.99).abs() < 0.5 && (p.1 - 198.99).abs() < 0.5)
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn geometry_aware_planner_falls_back_to_pov_when_enclosed() {
+        let spec = spec_from(json!({
+            "mode": "orbit", "anchor": "last-kill", "target": "victim",
+            "startDelaySec": 0.0, "durationSec": 1.0
+        }));
+        let mut raw = base_anchors();
+        let path = geometry_temp_path("box");
+        std::fs::write(&path, enclosed_box()).unwrap();
+        raw["geometryPath"] = json!(path.to_string_lossy().to_string());
+        let plan = plan_clip_camera(&spec, Some(&raw), &ctx());
+        assert!(!plan.metadata.used);
+        assert!(plan.metadata.fallback);
+        assert_eq!(plan.metadata.take, "pov");
+        assert!(plan.insert.is_none());
+        assert!(plan.metadata.geometry_used);
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.contains("geometry") && w.contains("falling back to POV")),
+            "{:?}",
+            plan.warnings
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
