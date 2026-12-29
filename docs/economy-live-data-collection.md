@@ -32,8 +32,10 @@ uploads or network calls are involved.
      on). Do not press it during this debug pass after installing the all-sections profile, or it
      will overwrite the broad cfg; keep `gsi.json`/the cfg untouched until after the matches.
    - **Restart CS2 after the cfg is written** (CS2 only reads `gamestate_integration_*.cfg` at
-     startup). The official reference extract is saved at
-     `prior-art/gsi-research/gsi-valve-wiki.txt`.
+     startup). Reference extracts are saved at
+     `prior-art/gsi-research/gsi-valve-wiki.md` and
+     `prior-art/gsi-research/gsi-reddit-explanation.md` (the latter documents the field shapes
+     behind the sections in more detail).
 3. **Keep the sidecar running during matches.**
    - Leave the Gegenschlag app open while playing; its main process owns the sidecar and keeps the
      loopback GSI listener running. The pop-out companion is optional.
