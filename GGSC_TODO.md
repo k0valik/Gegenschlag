@@ -87,6 +87,11 @@ are consolidated here so the current backlog lives in one place.
 - [ ] Trim the persisted GSI fields/sections after collecting real live payloads; drop unused or
       observer-only sections from production storage/config while retaining the raw capture opt-in
       for future model work.
+- [ ] Investigate a one-off report that CS2 would not exit/close while the Gegenschlag app/GSI
+      listener was running on Linux (2026-12-29). Do not assume the listener is innocent or guilty:
+      capture CS2 exit behavior with the app/listener running vs stopped, inspect GSI listener
+      connection handling/timeouts/shutdown responses and Steam/CS2 logs, and document whether this
+      is reproducible or a CS2/Steam-side fluke before changing listener behavior.
 
 ## Synthetic GSI corpus from demos + economy validation (planned agent pass)
 
