@@ -1,4 +1,4 @@
-/* global api, state, h, hL, loc, locFn, icon, ICONS, toast, spinner, modal, closeModal, mapThumb, avatar, mapName, fmtShort, trKey, renderHighlights, navBatch, ClipPreviewUI */
+/* global api, state, h, hL, loc, locFn, icon, ICONS, toast, spinner, modal, closeModal, mapThumb, avatar, mapName, fmtShort, trKey, renderHighlights, navBatch, ClipPreviewUI, QueuePreviewControls */
 'use strict';
 
 // Highlight studio "Recording director" subpage: assigns declarative camera/effect presets to queued
@@ -1052,6 +1052,19 @@ const RecordingDirector = (() => {
 
   function renderQueuePanel(st, catalog) {
     const queue = st.queue && typeof st.queue.values === 'function' ? [...st.queue.values()] : [];
+    const previewActionNodes =
+      typeof QueuePreviewControls !== 'undefined' && QueuePreviewControls && typeof QueuePreviewControls.renderActionNodes === 'function'
+        ? QueuePreviewControls.renderActionNodes({
+            jobs: () =>
+              (st.queue && typeof st.queue.values === 'function' ? [...st.queue.values()] : []).map(item => ({
+                item,
+                presetId: presetIdFor(st, item)
+              })),
+            catalog,
+            onUpdate: repaint,
+            className: 'director-queue-generate'
+          })
+        : [];
     const defaultId = st.defaultPresetId || DEFAULT_PRESET_ID;
     const pickerOpen = st.queuePickerOpen instanceof Set ? st.queuePickerOpen : (st.queuePickerOpen = new Set());
     const defaultSelect = makeSelect(presetSelectOptions(catalog), defaultId, {
@@ -1123,6 +1136,40 @@ const RecordingDirector = (() => {
           checklist
         )
       );
+      const openPreview = () =>
+        ClipPreviewUI.open({
+          item,
+          presetId: selectedIds[0],
+          catalog,
+          onApply: id => {
+            assignQueuedPreset(item, id);
+            repaint();
+          }
+        });
+      const previewButton =
+        typeof QueuePreviewControls !== 'undefined' &&
+        QueuePreviewControls &&
+        typeof QueuePreviewControls.renderPreviewButton === 'function'
+          ? QueuePreviewControls.renderPreviewButton({
+              item,
+              presetId: selectedIds[0],
+              catalog,
+              className: 'director-queue-preview',
+              iconSvg: DIRECTOR_ICONS.play,
+              onClick: openPreview
+            })
+          : hL(
+              'button',
+              {
+                class: 'btn director-queue-preview',
+                type: 'button',
+                title: loc('recordingDirector.preview_title'),
+                'aria-label': loc('recordingDirector.preview_title'),
+                onclick: openPreview
+              },
+              icon(DIRECTOR_ICONS.play),
+              loc('recordingDirector.preview')
+            );
       return hL(
         'div',
         { class: 'director-queue-row' },
@@ -1144,27 +1191,7 @@ const RecordingDirector = (() => {
           hL('span', { class: 'director-field-label' }, loc('recordingDirector.clip_presets')),
           picker
         ),
-        hL(
-          'button',
-          {
-            class: 'btn director-queue-preview',
-            type: 'button',
-            title: loc('recordingDirector.preview_title'),
-            'aria-label': loc('recordingDirector.preview_title'),
-            onclick: () =>
-              ClipPreviewUI.open({
-                item,
-                presetId: selectedIds[0],
-                catalog,
-                onApply: id => {
-                  assignQueuedPreset(item, id);
-                  repaint();
-                }
-              })
-          },
-          icon(DIRECTOR_ICONS.play),
-          loc('recordingDirector.preview')
-        ),
+        previewButton,
         hL(
           'button',
           {
@@ -1205,6 +1232,7 @@ const RecordingDirector = (() => {
         )
       ),
       hL('p', { class: 'hint director-default-hint' }, loc('recordingDirector.default_hint')),
+      previewActionNodes.length ? hL('div', { class: 'director-queue-actions' }, ...previewActionNodes) : null,
       queue.length
         ? hL('div', { class: 'director-queue-items' }, ...rows)
         : hL(

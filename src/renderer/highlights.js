@@ -1,4 +1,4 @@
-/* global pickSvg, PICK_ICONS, $, api, state, h, hL, loc, locFn, locText, icon, ICONS, toast, spinner, mapName, mapEmblem, mapColor, mapThumb, fmtDate, fmtShort, fmtDur, clamp, select, openDemo, renderDetail, modal, closeModal, weaponIcon, BUY_COLS, confirmRecord, showView, avatar, resultOf, shownProfile, PartyEstimate, HighlightRating, renderContent, renderKeyedContent, navConsumePendingScroll, RecordingDirector, ClipPreviewUI, trKey, trText, CommunityBaselineUI, showInReplay, tagLabelLoc, tagTitleLoc, highlightReasonNode, highlightReasonListNode, killFeedParts, weaponBuyButton, weaponBuyMenu */
+/* global pickSvg, PICK_ICONS, $, api, state, h, hL, loc, locFn, locText, icon, ICONS, toast, spinner, mapName, mapEmblem, mapColor, mapThumb, fmtDate, fmtShort, fmtDur, clamp, select, openDemo, renderDetail, modal, closeModal, weaponIcon, BUY_COLS, confirmRecord, showView, avatar, resultOf, shownProfile, PartyEstimate, HighlightRating, renderContent, renderKeyedContent, navConsumePendingScroll, RecordingDirector, ClipPreviewUI, QueuePreviewControls, trKey, trText, CommunityBaselineUI, showInReplay, tagLabelLoc, tagTitleLoc, highlightReasonNode, highlightReasonListNode, killFeedParts, weaponBuyButton, weaponBuyMenu */
 'use strict';
 // The Highlights page: every highlight of every parsed match in one place, as cards on the right, with
 // the filters on the left. Weapons are picked in a copy of the scenarios' buy menu; kill types show the
@@ -780,60 +780,44 @@ function hlRecordQueue() {
 
 function hlRefreshQueueBar() {
   const view = $('#view-highlights');
-  if (!view || state.hl.director || state.view !== 'highlights') return;
+  if (!view || state.view !== 'highlights') return;
+  if (state.hl.director) {
+    renderHighlights(false);
+    return;
+  }
   const oldBar = view.querySelector('.hl-queue');
   if (oldBar) oldBar.replaceWith(hlQueueBar());
 }
 
-function hlGenerateQueuePreviews() {
-  if (!state.hl.queue.size) return;
-  if (typeof ClipPreviewUI === 'undefined' || !ClipPreviewUI || typeof ClipPreviewUI.generateBatch !== 'function') return;
+function hlQueuePreviewJobs() {
   // Follow the row Preview button: multi-preset items use their first/active selected preset.
-  const jobs = [...state.hl.queue.values()].map(item => ({ item, presetId: hlPresetFor(item) }));
-  let notifiedStatus = null;
-  const pending = ClipPreviewUI.generateBatch({
-    jobs,
-    catalog: state.hl.presetCatalog,
-    onUpdate: snapshot => {
-      if (snapshot.status !== notifiedStatus) {
-        if (snapshot.status === 'done' || snapshot.status === 'failed') {
-          notifiedStatus = snapshot.status;
-          const ready = (snapshot.generated || 0) + (snapshot.reused || 0);
-          if (snapshot.failed) {
-            toast(
-              loc('recordingDirector.previews_done_with_errors', {
-                ready,
-                total: snapshot.total,
-                failed: snapshot.failed
-              }),
-              ready ? 'ok' : 'error'
-            );
-          } else {
-            toast(loc('recordingDirector.previews_done', { ready, total: snapshot.total }), 'ok');
-          }
-        } else if (snapshot.status === 'cancelled') {
-          notifiedStatus = snapshot.status;
-          toast(loc('recordingDirector.previews_cancelled'), 'ok');
-        }
-      }
-      hlRefreshQueueBar();
-    }
-  });
-  if (pending && typeof pending.catch === 'function') {
-    pending.catch(error => {
-      toast(error && error.message ? error.message : String(error), 'error');
-      hlRefreshQueueBar();
-    });
+  return [...state.hl.queue.values()].map(item => ({ item, presetId: hlPresetFor(item) }));
+}
+
+function hlGenerateQueuePreviews() {
+  if (!state.hl.queue.size) return null;
+  if (typeof QueuePreviewControls === 'undefined' || !QueuePreviewControls || typeof QueuePreviewControls.start !== 'function') {
+    return null;
   }
+  return QueuePreviewControls.start({
+    jobs: hlQueuePreviewJobs,
+    catalog: state.hl.presetCatalog,
+    onUpdate: hlRefreshQueueBar
+  });
 }
 
 function hlQueueBar() {
   const queued = [...state.hl.queue.values()];
-  const batch =
-    typeof ClipPreviewUI !== 'undefined' && ClipPreviewUI && typeof ClipPreviewUI.batchStatus === 'function'
-      ? ClipPreviewUI.batchStatus()
-      : null;
-  const batchRunning = !!(batch && batch.status === 'running');
+  const previewActionNodes =
+    typeof QueuePreviewControls !== 'undefined' && QueuePreviewControls && typeof QueuePreviewControls.renderActionNodes === 'function'
+      ? QueuePreviewControls.renderActionNodes({
+          jobs: hlQueuePreviewJobs,
+          catalog: state.hl.presetCatalog,
+          onUpdate: hlRefreshQueueBar,
+          onGenerate: hlGenerateQueuePreviews,
+          className: 'hl-queue-generate'
+        })
+      : [];
   const matches = new Set(queued.map(item => item.demo.id)).size;
   const players = new Set(queued.map(item => item.player.steamid)).size;
   const queueMetaKey =
@@ -872,8 +856,13 @@ function hlQueueBar() {
             { class: 'hl-queue-items' },
             ...queued.map(item => {
               const previewPresetId = hlPresetFor(item);
-              const previewState =
-                typeof ClipPreviewUI !== 'undefined' && ClipPreviewUI && typeof ClipPreviewUI.previewState === 'function'
+              const useSharedPreviewButton =
+                typeof QueuePreviewControls !== 'undefined' &&
+                QueuePreviewControls &&
+                typeof QueuePreviewControls.renderPreviewButton === 'function';
+              const previewState = useSharedPreviewButton
+                ? 'none'
+                : typeof ClipPreviewUI !== 'undefined' && ClipPreviewUI && typeof ClipPreviewUI.previewState === 'function'
                   ? ClipPreviewUI.previewState({
                       item,
                       presetId: previewPresetId,
@@ -902,28 +891,39 @@ function hlQueueBar() {
                   ),
                   typeof CommunityBaselineUI !== 'undefined' ? CommunityBaselineUI.flagBadge(item.highlight) : null
                 ),
-                hL(
-                  'button',
-                  {
-                    class: `btn hl-queue-preview${previewReady ? ' is-ready' : ''}`,
-                    type: 'button',
-                    title: loc(previewReady ? 'recordingDirector.preview_cached_title' : 'recordingDirector.preview_title'),
-                    'aria-label': locFn(
-                      () =>
-                        `${trKey(previewReady ? 'recordingDirector.preview_cached_title' : 'recordingDirector.preview_title')}: ${mapName(item.map)} · R${item.highlight.round}`
+                useSharedPreviewButton
+                  ? QueuePreviewControls.renderPreviewButton({
+                      item,
+                      presetId: previewPresetId,
+                      catalog: state.hl.presetCatalog,
+                      className: 'hl-queue-preview',
+                      iconSvg: ICONS.play,
+                      ariaLabel: ready =>
+                        `${trKey(ready ? 'recordingDirector.preview_cached_title' : 'recordingDirector.preview_title')}: ${mapName(item.map)} · R${item.highlight.round}`,
+                      onClick: () => ClipPreviewUI.open({ item, presetId: previewPresetId })
+                    })
+                  : hL(
+                      'button',
+                      {
+                        class: `btn hl-queue-preview${previewReady ? ' is-ready' : ''}`,
+                        type: 'button',
+                        title: loc(previewReady ? 'recordingDirector.preview_cached_title' : 'recordingDirector.preview_title'),
+                        'aria-label': locFn(
+                          () =>
+                            `${trKey(previewReady ? 'recordingDirector.preview_cached_title' : 'recordingDirector.preview_title')}: ${mapName(item.map)} · R${item.highlight.round}`
+                        ),
+                        onclick: () => ClipPreviewUI.open({ item, presetId: previewPresetId })
+                      },
+                      icon(ICONS.play),
+                      loc('recordingDirector.preview'),
+                      previewReady
+                        ? hL('span', {
+                            class: 'queue-preview-ready',
+                            title: loc('recordingDirector.preview_cached_title'),
+                            'aria-hidden': 'true'
+                          })
+                        : null
                     ),
-                    onclick: () => ClipPreviewUI.open({ item, presetId: previewPresetId })
-                  },
-                  icon(ICONS.play),
-                  loc('recordingDirector.preview'),
-                  previewReady
-                    ? hL('span', {
-                        class: 'hl-queue-preview-ready',
-                        title: loc('recordingDirector.preview_cached_title'),
-                        'aria-hidden': 'true'
-                      })
-                    : null
-                ),
                 hL(
                   'button',
                   {
@@ -943,38 +943,18 @@ function hlQueueBar() {
           )
         : null
     ),
+    ...previewActionNodes,
     hL(
       'button',
       {
-        class: 'btn hl-queue-generate',
+        class: 'btn hl-director-btn hl-queue-director',
         type: 'button',
-        disabled: !queued.length || batchRunning,
-        title: loc('recordingDirector.generate_previews_title'),
-        onclick: hlGenerateQueuePreviews
+        title: loc('recordingDirector.open_title'),
+        onclick: () => RecordingDirector.open()
       },
-      icon(ICONS.play),
-      loc(batchRunning ? 'recordingDirector.generating_previews' : 'recordingDirector.generate_previews')
+      icon(RecordingDirector.DIRECTOR_ICONS.camera),
+      loc('recordingDirector.open')
     ),
-    batchRunning
-      ? hL(
-          'span',
-          { class: 'hl-queue-batch-status', role: 'status', 'aria-live': 'polite' },
-          loc('recordingDirector.previews_progress', { done: batch.processed, total: batch.total })
-        )
-      : null,
-    batchRunning
-      ? hL(
-          'button',
-          {
-            class: 'btn hl-queue-cancel-previews',
-            type: 'button',
-            title: loc('recordingDirector.cancel_previews'),
-            onclick: () => ClipPreviewUI.cancelBatch()
-          },
-          icon(ICONS.x),
-          loc('recordingDirector.cancel_previews')
-        )
-      : null,
     hL('span', { class: 'spacer' }),
     hL(
       'button',

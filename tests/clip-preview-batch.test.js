@@ -672,15 +672,20 @@ test('recording director preset changes stop pending preview batch generation', 
 
 test('highlight queue wires the batch preview controls and localization', () => {
   const highlights = fs.readFileSync(path.join(root, 'src', 'renderer', 'highlights.js'), 'utf8');
+  const helper = fs.readFileSync(path.join(root, 'src', 'renderer', 'queue-preview-controls.js'), 'utf8');
   const html = fs.readFileSync(path.join(root, 'src', 'renderer', 'index.html'), 'utf8');
   const entries = flattenCatalog(loadCatalog());
   assert.match(highlights, /function hlGenerateQueuePreviews\(\)/);
-  assert.match(highlights, /ClipPreviewUI\.generateBatch\(/);
-  assert.match(highlights, /ClipPreviewUI\.cancelBatch\(\)/);
-  assert.match(highlights, /ClipPreviewUI\.previewState\(/);
-  assert.match(highlights, /recordingDirector\.generate_previews/);
+  assert.match(highlights, /QueuePreviewControls\.renderActionNodes\(/);
+  assert.match(highlights, /QueuePreviewControls\.renderPreviewButton\(/);
+  assert.match(helper, /recordingDirector\.generate_previews/);
+  assert.match(helper, /ClipPreviewUI\.generateBatch\(/);
+  assert.match(helper, /preview\.cancelBatch\(\)/);
+  assert.match(helper, /preview\.previewState\(/);
   assert.ok(html.indexOf('src="../lib/clipPreviewBatch.js"') > html.indexOf('src="../lib/clipPreviewRender.js"'));
   assert.ok(html.indexOf('src="../lib/clipPreviewBatch.js"') < html.indexOf('src="clip-preview.js"'));
+  assert.ok(html.indexOf('src="queue-preview-controls.js"') > html.indexOf('src="clip-preview.js"'));
+  assert.ok(html.indexOf('src="queue-preview-controls.js"') < html.indexOf('src="highlights.js"'));
   for (const key of [
     'recordingDirector.generate_previews',
     'recordingDirector.generate_previews_title',
