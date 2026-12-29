@@ -14,12 +14,26 @@ uploads or network calls are involved.
    - Open **Economy**. The page should not show “Gegenschlag engine binary not found”; status should
      move to running/idle or “Waiting for CS2”.
 2. **Install the GSI config once.**
-   - In **Economy → GSI setup & connection**, click **Install / repair GSI config**. This writes
-     `gamestate_integration_Gegenschlag.cfg` into the detected CS2 `game/csgo/cfg` folder.
-   - Keep **Observer mode** off for normal live Competitive play. (It adds spectator-oriented
-     sections and can change what arrives; use it only for GOTV/observer tests.)
-   - **Restart CS2 after the cfg is written** (`requiresCs2Restart` becomes true after a new/updated
-     config). CS2 only reads `gamestate_integration_*.cfg` at startup.
+   - `gamestate_integration_Gegenschlag.cfg` is written into the detected CS2 `game/csgo/cfg`
+     folder by the sidecar's `gsi.configure` call (normally via **Economy → GSI setup & connection →
+     Install / repair GSI config**).
+   - For the initial live debug-collection pass, the cfg is deliberately configured with **all 18
+     known GSI sections** so we can see what CS2 actually emits: `provider`, `map`,
+     `map_round_wins`, `round`, `player_id`, `player_state`, `player_match_stats`,
+     `player_weapons`, `player_position`, `phase_countdowns`, `allplayers_id`, `allplayers_state`,
+     `allplayers_match_stats`, `allplayers_weapons`, `allplayers_position`, `allgrenades`, `bomb`,
+     `tournamentdraft`.
+   - Per Valve's docs, `allplayers_*`, `player_position`, `phase_countdowns`, `allgrenades` and
+     `bomb` are spectator/observer/GOTV-oriented and may be empty or absent in normal live
+     Competitive play; leave them enabled for this pass and trim the cfg based on real captured
+     payloads later.
+   - **Note:** the Economy UI's **Install / repair GSI config** button currently writes the default
+     minimal live profile (8 sections, or the observer profile when its Observer-mode checkbox is
+     on). Do not press it during this debug pass after installing the all-sections profile, or it
+     will overwrite the broad cfg; keep `gsi.json`/the cfg untouched until after the matches.
+   - **Restart CS2 after the cfg is written** (CS2 only reads `gamestate_integration_*.cfg` at
+     startup). The official reference extract is saved at
+     `prior-art/gsi-research/gsi-valve-wiki.txt`.
 3. **Keep the sidecar running during matches.**
    - Leave the Gegenschlag app open while playing; its main process owns the sidecar and keeps the
      loopback GSI listener running. The pop-out companion is optional.
@@ -87,5 +101,6 @@ The stored sessions are the primary dataset for:
 - enemy-economy/forecast/ledger analysis and threshold calibration,
 - post-match review/highlight evidence linking by map/round/time.
 
-For a normal live session, prefer the default minimal GSI sections; do not enable `allplayers_*` or
-observer mode unless deliberately testing observer/GOTV behavior.
+For a normal live session, the eventual trimmed config should prefer the minimal live-player
+sections; during this initial debug pass the all-sections profile is intentional so we can compare
+what CS2 emits in real play and what only appears in observer/GOTV contexts.
