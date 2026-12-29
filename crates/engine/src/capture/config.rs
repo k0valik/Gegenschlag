@@ -618,10 +618,52 @@ pub fn build_launch_plan_for(
         }
         ObsTarget::Linux => {
             let config_root = data_dir.join("obs").join("config");
-            let env = vec![(
+            let mut env = vec![(
                 "XDG_CONFIG_HOME".to_string(),
                 config_root.to_string_lossy().to_string(),
             )];
+            // Managed/package-extracted OBS .deb layouts keep libobs and
+            // obs-modules under the extracted prefix instead of the system
+            // /usr/lib.  Point OBS at that prefix when it exists; leave a
+            // system OBS untouched.
+            let prefix = exe_dir.parent().map(Path::to_path_buf);
+            if let Some(prefix) = prefix {
+                let lib_dir = prefix.join("lib").join("x86_64-linux-gnu");
+                let plugins_dir = lib_dir.join("obs-modules").join("core");
+                let plugins_data_dir = prefix
+                    .join("share")
+                    .join("obs")
+                    .join("obs-modules")
+                    .join("core");
+                let data_dir_path = prefix.join("share").join("obs");
+                if lib_dir.is_dir() {
+                    let existing = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
+                    let ld_library_path = if existing.trim().is_empty() {
+                        lib_dir.to_string_lossy().to_string()
+                    } else {
+                        format!("{}:{existing}", lib_dir.display())
+                    };
+                    env.push(("LD_LIBRARY_PATH".to_string(), ld_library_path));
+                }
+                if plugins_dir.is_dir() {
+                    env.push((
+                        "OBS_PLUGINS_PATH".to_string(),
+                        plugins_dir.to_string_lossy().to_string(),
+                    ));
+                    if plugins_data_dir.is_dir() {
+                        env.push((
+                            "OBS_PLUGINS_DATA_PATH".to_string(),
+                            plugins_data_dir.to_string_lossy().to_string(),
+                        ));
+                    }
+                }
+                if data_dir_path.is_dir() {
+                    env.push((
+                        "OBS_DATA_PATH".to_string(),
+                        data_dir_path.to_string_lossy().to_string(),
+                    ));
+                }
+            }
             let args = vec![
                 "--multi".to_string(),
                 "--minimize-to-tray".to_string(),
@@ -937,6 +979,58 @@ mod tests {
             ),
             Err(CaptureError::UnsupportedPlatform(_))
         ));
+    }
+
+    #[test]
+    fn linux_launch_plan_uses_extracted_obs_prefix_libraries_and_modules() {
+        let tmp = tempfile::tempdir().unwrap();
+        let prefix = tmp.path().join("obs/usr/local");
+        let exe_dir = prefix.join("bin");
+        let exe = exe_dir.join("obs");
+        let lib_dir = prefix.join("lib/x86_64-linux-gnu");
+        let plugins_dir = lib_dir.join("obs-modules/core");
+        let plugins_data_dir = prefix.join("share/obs/obs-modules/core");
+        let data_dir_path = prefix.join("share/obs");
+        for dir in [&exe_dir, &plugins_dir, &plugins_data_dir] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(&exe, b"fake").unwrap();
+
+        let config = CaptureConfig::default();
+        let plan = build_launch_plan_for(ObsTarget::Linux, &config, tmp.path(), &exe).unwrap();
+        let env: std::collections::HashMap<_, _> = plan.env.iter().cloned().collect();
+        let ld = env
+            .get("LD_LIBRARY_PATH")
+            .expect("LD_LIBRARY_PATH set for extracted prefix");
+        assert!(ld.starts_with(&lib_dir.to_string_lossy().to_string()));
+        assert_eq!(
+            env.get("OBS_PLUGINS_PATH").map(String::as_str),
+            Some(plugins_dir.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            env.get("OBS_PLUGINS_DATA_PATH").map(String::as_str),
+            Some(plugins_data_dir.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            env.get("OBS_DATA_PATH").map(String::as_str),
+            Some(data_dir_path.to_string_lossy().as_ref())
+        );
+        assert!(plan
+            .env
+            .iter()
+            .all(|(_, v)| !v.contains(&config.web_socket_password)));
+
+        let plain_exe = tmp.path().join("plain/bin/obs");
+        std::fs::create_dir_all(plain_exe.parent().unwrap()).unwrap();
+        std::fs::write(&plain_exe, b"fake").unwrap();
+        let plain_plan =
+            build_launch_plan_for(ObsTarget::Linux, &config, tmp.path(), &plain_exe).unwrap();
+        assert!(plain_plan.env.iter().all(|(k, _)| {
+            !matches!(
+                k.as_str(),
+                "LD_LIBRARY_PATH" | "OBS_PLUGINS_PATH" | "OBS_PLUGINS_DATA_PATH" | "OBS_DATA_PATH"
+            )
+        }));
     }
 
     #[test]
