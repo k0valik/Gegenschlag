@@ -411,7 +411,8 @@ test('renderer module exposes localized warning keys and stays read-only on the 
     assert.ok(entries[key], `button key ${key} exists`);
     assert.ok(entries[key].en.trim() && entries[key].hu.trim());
   }
-  assert.doesNotMatch(source, /api\.record\b|api\.watchDemo\b|replay3dOpen|trainingStart|scenarioRecord|record:start/);
+  assert.doesNotMatch(source, /api\.record\b|api\.watchDemo\b|trainingStart|scenarioRecord|record:start/);
+  assert.equal((source.match(/api\.replay3dOpen\(/g) || []).length, 1, 'native 3D replay opens only from the explicit button handler');
   const directorSource = fs.readFileSync(path.join(root, 'src', 'renderer', 'recording-director.js'), 'utf8');
   const highlightsSource = fs.readFileSync(path.join(root, 'src', 'renderer', 'highlights.js'), 'utf8');
   assert.match(directorSource, /ClipPreviewUI\.open\(/);
@@ -644,6 +645,193 @@ test('preview modal drives animated frames, preset regeneration, scrubber and ap
     ClipPreviewUI.close();
     for (const timer of timers) clearTimeout(timer);
   }
+});
+
+test('camera phases plan sequential framing, skip overlaps and keep parse warnings', () => {
+  const phases = {
+    id: 'two-phase',
+    effects: {},
+    camera: {
+      phases: [
+        {
+          mode: 'orbit',
+          anchor: 'last-kill',
+          target: 'victim',
+          startDelaySec: 0,
+          durationSec: 0.4,
+          distance: 120,
+          height: 40,
+          fovStart: 90,
+          fovEnd: 70
+        },
+        {
+          mode: 'static',
+          anchor: 'last-kill',
+          target: 'victim',
+          startDelaySec: 0.55,
+          durationSec: 0.4,
+          distance: 180,
+          height: 75,
+          yawOffsetDeg: -30,
+          fovStart: 85,
+          fovEnd: 85
+        }
+      ]
+    }
+  };
+  const plan = build({ preset: phases });
+  assert.equal(plan.cameraPlan.used, true);
+  assert.equal(plan.cameraPlan.fallback, false);
+  assert.equal(plan.cameraPlan.phases.length, 2);
+  assert.equal(plan.cameraSpecs.length, 2);
+  assert.equal(plan.summary.cameraPhases, 2);
+  const presetFrames = plan.frames.filter(f => f.camera.phase === 'preset');
+  assert.ok(presetFrames.some(f => f.camera.phaseIndex === 0 && f.camera.mode === 'orbit'));
+  assert.ok(presetFrames.some(f => f.camera.phaseIndex === 1 && f.camera.mode === 'static'));
+  assert.ok(presetFrames.some(f => f.camera.phaseCount === 2));
+  const firstPhase = presetFrames.filter(f => f.camera.phaseIndex === 0);
+  assert.ok(firstPhase.length > 1);
+  assert.notDeepEqual(firstPhase[0].camera.position, firstPhase.at(-1).camera.position);
+  assert.ok(
+    plan.frames.some(f => f.camera.source === 'pov' && f.camera.phase !== 'preset'),
+    'POV outside phase windows'
+  );
+
+  const overlapping = build({
+    preset: {
+      id: 'overlap',
+      effects: {},
+      camera: {
+        phases: [
+          { mode: 'orbit', anchor: 'last-kill', target: 'victim', startDelaySec: 0, durationSec: 0.5, distance: 120, height: 40 },
+          { mode: 'pan', anchor: 'last-kill', target: 'victim', startDelaySec: 0.2, durationSec: 0.5, distance: 120, height: 40 }
+        ]
+      }
+    }
+  });
+  assert.equal(overlapping.cameraPlan.used, true);
+  assert.equal(overlapping.cameraPlan.phases[1].used, false);
+  assert.equal(overlapping.cameraPlan.phases[1].fallback, true);
+  assert.ok(overlapping.warnings.some(w => w.code === 'camera_phase_overlap' && w.params.phase === 2));
+  assert.ok(overlapping.frames.filter(f => f.camera.phase === 'preset').every(f => f.camera.phaseIndex === 0));
+
+  const parsedInvalid = ClipPreview.parseCameraPhases({ phases: [{ mode: 'orbit' }, { mode: 'bogus' }, { mode: 'static' }] });
+  assert.equal(parsedInvalid.phases.length, 2);
+  assert.equal(parsedInvalid.explicitPhases, true);
+  assert.ok(parsedInvalid.warnings.some(w => w.code === 'camera_phase_skipped' && w.params.phase === 2));
+  const parsedCapped = ClipPreview.parseCameraPhases({
+    phases: [{ mode: 'orbit' }, { mode: 'static' }, { mode: 'pan' }, { mode: 'zoom' }]
+  });
+  assert.equal(parsedCapped.phases.length, 3);
+  assert.ok(parsedCapped.warnings.some(w => w.code === 'camera_phase_skipped' && /at most 3/.test(w.message)));
+  const fallback = ClipPreview.parseCameraPhases({ phases: [{ mode: 'bogus' }], mode: 'orbit' });
+  assert.equal(fallback.phases.length, 1);
+  assert.equal(fallback.explicitPhases, false);
+  assert.ok(fallback.warnings.some(w => w.code === 'camera_phases_invalid'));
+});
+
+test('renderer scales players by depth and dims players occluded by map geometry', () => {
+  const frame = {
+    index: 0,
+    frameCount: 2,
+    tick: 1000,
+    timeSec: 0,
+    progress: 0,
+    camera: { position: [0, 0, 64], yaw: 0, pitch: 0, fov: 90, mode: 'orbit', phase: 'preset', source: 'preset' },
+    players: [
+      { steamid: 'near', name: 'Near', team: 'T', alive: true, health: 100, x: 220, y: 0, z: 0, yaw: 0, isPov: false },
+      { steamid: 'far', name: 'Far', team: 'CT', alive: true, health: 100, x: 760, y: -90, z: 0, yaw: 180, isPov: false },
+      {
+        steamid: 'blocked',
+        name: 'Blocked',
+        team: 'T',
+        alive: true,
+        health: 100,
+        x: 420,
+        y: 0,
+        z: 0,
+        yaw: 90,
+        isPov: false
+      }
+    ],
+    markers: { kills: [], tracers: [], grenades: [] }
+  };
+  const plan = {
+    map: 'de_mirage',
+    tickrate: 64,
+    clip: { startTick: 1000, endTick: 1128, durationSec: 2 },
+    frameCount: 2,
+    cameraPlan: { mode: 'orbit', used: true, fallback: false },
+    preset: { id: 'test', name: 'Test' },
+    frames: [frame],
+    warnings: [],
+    notices: [],
+    summary: { warnings: 0, notices: 0 }
+  };
+  const wall = {
+    points: [
+      [300, -120, 0],
+      [300, 120, 0],
+      [300, 120, 180]
+    ],
+    color: '#335577',
+    normal: [1, 0, 0]
+  };
+  const blockout = { kind: 'local-mesh', walls: [], stats: {}, triangles: [wall] };
+  const computed = ClipPreviewRender.computeFrameScene(plan, frame, {
+    width: 720,
+    height: 405,
+    mapProvider: { resolve: () => blockout }
+  });
+  const byId = Object.fromEntries(computed.players.map(p => [p.steamid, p]));
+  assert.equal(byId.near.occluded, false);
+  assert.equal(byId.far.occluded, false);
+  assert.equal(byId.blocked.occluded, true);
+  assert.ok(byId.near.bodyHeight > byId.far.bodyHeight, 'far player is smaller in screen space');
+  assert.ok(byId.blocked.alpha < byId.near.alpha, 'occluded player is dimmed');
+  assert.equal(byId.near.health.show, true);
+  assert.equal(byId.blocked.health.show, false);
+  assert.ok(byId.near.arrow && byId.near.arrow.head.length === 3, 'view direction arrow is projected');
+
+  const svg = ClipPreviewRender.renderFrameSvg(plan, frame, {
+    width: 720,
+    height: 405,
+    showMinimap: false,
+    mapProvider: { resolve: () => blockout }
+  });
+  assert.match(svg, /fill-opacity="0\.26"/, 'occluded silhouette is rendered dimmed');
+  assert.ok(svg.indexOf('Blocked') > svg.indexOf('</polygon>'), 'occluded player overlays geometry as a silhouette');
+
+  const synthetic = ClipPreviewRender.prepareScene(plan, { width: 720, height: 405 });
+  assert.ok(synthetic.syntheticBoxes.length >= 4, 'synthetic blockout adds deterministic cover blocks');
+  const syntheticFrame = ClipPreviewRender.computeFrameScene(
+    plan,
+    { ...frame, players: [frame.players[0]] },
+    {
+      width: 720,
+      height: 405,
+      scene: synthetic
+    }
+  );
+  assert.ok(syntheticFrame.geometryPolys.some(p => p.kind === 'box'));
+  assert.ok(syntheticFrame.geometryPolys.some(p => p.kind === 'wall'));
+});
+
+test('preview playback helpers support 0.5x slow-motion and looping scrubs', () => {
+  assert.ok(ClipPreviewUI.PLAYBACK_SPEEDS.includes(0.5));
+  assert.ok(ClipPreviewUI.PLAYBACK_SPEEDS.includes(1));
+  assert.equal(ClipPreviewUI.DEFAULT_PLAYBACK_SPEED, 1);
+  assert.equal(ClipPreviewUI.playheadTimeAfterStep(1, 1, 0.5, 4), 1.5);
+  assert.ok(Math.abs(ClipPreviewUI.playheadTimeAfterStep(3.8, 0.4, 1, 4) - 0.2) < 1e-9);
+  const frames = [
+    { index: 0, timeSec: 0 },
+    { index: 1, timeSec: 1 },
+    { index: 2, timeSec: 2 }
+  ];
+  assert.equal(ClipPreviewUI.playbackFrameIndex(frames, 0), 0);
+  assert.equal(ClipPreviewUI.playbackFrameIndex(frames, 0.9), 1);
+  assert.equal(ClipPreviewUI.playbackFrameIndex(frames, 1.7), 2);
+  assert.equal(ClipPreviewUI.playbackFrameIndex(frames, 5), 2);
 });
 
 test('clip preview consumes effective composed presets including camera overrides', () => {

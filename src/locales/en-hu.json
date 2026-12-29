@@ -13437,6 +13437,26 @@
       "en": "Preview frame",
       "hu": "Előnézeti képkocka"
     },
+    "speed_label": {
+      "en": "Speed",
+      "hu": "Sebesség"
+    },
+    "radar_title": {
+      "en": "2D radar · same moment",
+      "hu": "2D radar · ugyanaz a pillanat"
+    },
+    "open_replay3d": {
+      "en": "Open in 3D replay",
+      "hu": "Megnyitás 3D visszajátszásban"
+    },
+    "replay3d_opened": {
+      "en": "Opening the native 3D replay…",
+      "hu": "Natív 3D visszajátszás indítása…"
+    },
+    "replay3d_unavailable": {
+      "en": "The 3D replay needs the match's .dem file.",
+      "hu": "A 3D visszajátszáshoz a meccs .dem fájlja kell."
+    },
     "frame_status": {
       "en": "Frame {frame} / {total} · {time} s / {duration} s",
       "hu": "Képkocka {frame} / {total} · {time} s / {duration} s"
@@ -13464,6 +13484,10 @@
     "camera_fov": {
       "en": "FOV: {start}° → {end}°",
       "hu": "Látómező: {start}° → {end}°"
+    },
+    "camera_phases": {
+      "en": "Camera phases: {modes}",
+      "hu": "Kamerafázisok: {modes}"
     },
     "camera_pov": {
       "en": "POV baseline",
@@ -13544,6 +13568,18 @@
     "warn_camera_fallback_pov": {
       "en": "The selected camera preset falls back to POV for this clip.",
       "hu": "A kiválasztott kamerapreset ehhez a kliphez POV-ra esik vissza."
+    },
+    "warn_camera_phase_skipped": {
+      "en": "A camera phase was skipped — check the preset camera phases.",
+      "hu": "Egy kamerafázis kimaradt — ellenőrizd a preset kamerafázisait."
+    },
+    "warn_camera_phase_overlap": {
+      "en": "Camera phase {phase} overlaps an earlier camera phase and was skipped.",
+      "hu": "A(z) {phase}. kamerafázis átfed egy korábbi kamerafázissal, ezért kimaradt."
+    },
+    "warn_camera_phases_invalid": {
+      "en": "Camera phases were invalid — using the single camera bag or POV.",
+      "hu": "A kamerafázisok érvénytelenek — az egykamerás beállítás vagy a POV lesz használva."
     },
     "warn_map_missing": {
       "en": "Map name is missing — using the synthetic blockout map.",

@@ -7,9 +7,10 @@
 // it is not the authoritative recording plan/planHash and does not validate actual HLAE/CS2 playback.
 const ClipPreview = (() => {
   const PREVIEW_VERSION = 1;
-  const DEFAULT_FPS = 12;
+  const DEFAULT_FPS = 30;
   const MIN_FRAMES = 8;
-  const MAX_FRAMES = 48;
+  const MAX_FRAMES = 1200;
+  const MAX_CAMERA_PHASES = 3;
   const MIN_WINDOW_SECS = 0.35;
   const CHEST_HEIGHT = 46;
   const EYE_HEIGHT = 64;
@@ -81,6 +82,58 @@ const ClipPreview = (() => {
       speed: clampedNumber(camera.speed, 0.25, 1, 0.4),
       pushIn: clampedNumber(camera.pushIn, 0.7, 1, 0.88)
     };
+  }
+
+  // Parses either the legacy single camera bag or the bounded `camera.phases` list (1..=3 entries),
+  // mirroring the sidecar parser's skip/fallback rules so preview framing matches recording presets.
+  function parseCameraPhases(camera) {
+    if (!camera || typeof camera !== 'object' || Array.isArray(camera)) return null;
+    const warnings = [];
+    if (Object.prototype.hasOwnProperty.call(camera, 'phases')) {
+      const rawPhases = camera.phases;
+      if (Array.isArray(rawPhases) && rawPhases.length) {
+        const phases = [];
+        for (let index = 0; index < rawPhases.length; index++) {
+          if (index >= MAX_CAMERA_PHASES) {
+            warnings.push(
+              warning(
+                'camera_phase_skipped',
+                { phase: index + 1 },
+                `camera supports at most ${MAX_CAMERA_PHASES} phases; ignoring extra phases`
+              )
+            );
+            break;
+          }
+          const spec = parseCameraSpec(rawPhases[index]);
+          if (!spec) {
+            warnings.push(
+              warning(
+                'camera_phase_skipped',
+                { phase: index + 1 },
+                `camera phase ${index + 1} has a missing or unknown mode; ignoring phase`
+              )
+            );
+            continue;
+          }
+          phases.push(spec);
+        }
+        if (phases.length) return { phases, explicitPhases: true, warnings };
+        const singleFallback = parseCameraSpec(camera);
+        if (singleFallback) {
+          warnings.push(
+            warning('camera_phases_invalid', null, 'camera phases contained no valid phase; falling back to the single camera bag')
+          );
+          return { phases: [singleFallback], explicitPhases: false, warnings };
+        }
+        return { phases: [], explicitPhases: false, warnings };
+      }
+      warnings.push(
+        warning('camera_phases_invalid', null, 'camera phases must be a non-empty array; falling back to the single camera bag')
+      );
+    }
+    const single = parseCameraSpec(camera);
+    if (single) return { phases: [single], explicitPhases: false, warnings };
+    return warnings.length ? { phases: [], explicitPhases: false, warnings } : null;
   }
 
   function easingValue(easing, t) {
@@ -610,6 +663,105 @@ const ClipPreview = (() => {
     return { metadata, poses, used: true, warnings: metadata.warnings };
   }
 
+  // Multi-phase preview planner: phases are planned independently, failed phases stay soft, and
+  // overlapping phase windows are skipped with a warning, mirroring the sidecar batch planner.
+  function planCameraPhases({ parsed, anchorsRaw, clip, tickrate, povSteamid = '', povSlot = 0, lastKillTick = null }) {
+    const warnings = [];
+    for (const w of parsed.warnings || []) warnings.push(w);
+    if (!parsed.phases.length) {
+      return {
+        metadata: baseCameraMetadata(parseCameraSpec({ mode: 'orbit' })),
+        phases: [],
+        used: false,
+        warnings
+      };
+    }
+    if (!parsed.explicitPhases && parsed.phases.length === 1) {
+      const spec = parsed.phases[0];
+      const planned = planCameraPhase({ spec, anchorsRaw, clip, tickrate, povSteamid, povSlot, lastKillTick });
+      for (const w of planned.warnings || []) warnings.push(w);
+      const metadata = { ...planned.metadata, warnings: [...(planned.warnings || [])] };
+      return {
+        metadata,
+        phases: [
+          {
+            index: 0,
+            spec,
+            metadata,
+            poses: planned.used ? planned.poses : null,
+            used: !!planned.used,
+            window: metadata.window || null
+          }
+        ],
+        used: !!planned.used,
+        warnings
+      };
+    }
+    const phasePlans = [];
+    for (let index = 0; index < parsed.phases.length; index++) {
+      const spec = parsed.phases[index];
+      const planned = planCameraPhase({ spec, anchorsRaw, clip, tickrate, povSteamid, povSlot, lastKillTick });
+      const prefix = `camera phase ${index + 1}: `;
+      const prefixed = (planned.warnings || []).map(w => ({
+        ...w,
+        params: { ...(w.params || {}), phase: index + 1 },
+        message: `${prefix}${w.message || w.code}`
+      }));
+      const metadata = {
+        ...planned.metadata,
+        warnings: prefixed
+      };
+      for (const w of prefixed) warnings.push(w);
+      phasePlans.push({
+        index,
+        spec,
+        metadata,
+        poses: planned.used ? planned.poses : null,
+        used: !!planned.used,
+        window: metadata.window || null
+      });
+    }
+    if (parsed.explicitPhases) {
+      const accepted = [];
+      for (const phase of phasePlans) {
+        if (!phase.used || !phase.window) continue;
+        const overlaps = accepted.some(
+          earlier => phase.window.startTick < earlier.window.endTick && earlier.window.startTick < phase.window.endTick
+        );
+        if (overlaps) {
+          const w = warning(
+            'camera_phase_overlap',
+            { phase: phase.index + 1, start: phase.window.startTick, end: phase.window.endTick },
+            `camera phase ${phase.index + 1}: window [${phase.window.startTick}..${phase.window.endTick}] overlaps an earlier camera phase window; ignoring phase`
+          );
+          warnings.push(w);
+          phase.metadata.used = false;
+          phase.metadata.fallback = true;
+          phase.metadata.take = 'pov';
+          phase.metadata.warnings = [...(phase.metadata.warnings || []), w];
+          phase.used = false;
+          phase.poses = null;
+        } else {
+          accepted.push(phase);
+        }
+      }
+    }
+    const usedPhases = phasePlans.filter(p => p.used && p.poses && p.poses.length);
+    const used = usedPhases.length > 0;
+    const representative = usedPhases[0] || phasePlans[0];
+    const metadata = {
+      ...representative.metadata,
+      used,
+      fallback: !used,
+      take: used ? 'insert' : 'pov',
+      warnings: [...warnings]
+    };
+    if (parsed.explicitPhases) {
+      metadata.phases = phasePlans.map(p => ({ ...p.metadata, warnings: [...(p.metadata.warnings || [])] }));
+    }
+    return { metadata, phases: phasePlans, used, warnings };
+  }
+
   function interpolatePose(poses, tick) {
     if (!poses || !poses.length) return null;
     const first = poses[0];
@@ -741,6 +893,27 @@ const ClipPreview = (() => {
     return points[points.length - 1];
   }
 
+  // Returns the plan frame closest to a clip-relative time (seconds from clip start).
+  function frameIndexForTime(frames, timeSec) {
+    if (!Array.isArray(frames) || !frames.length) return 0;
+    const target = Number(timeSec);
+    if (!Number.isFinite(target) || target <= frames[0].timeSec) return 0;
+    const last = frames.length - 1;
+    if (target >= frames[last].timeSec) return last;
+    let lo = 0;
+    let hi = last;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (frames[mid].timeSec <= target) lo = mid;
+      else hi = mid;
+    }
+    const a = frames[lo];
+    const b = frames[hi];
+    const da = Math.abs(target - a.timeSec);
+    const db = Math.abs(b.timeSec - target);
+    return da <= db ? lo : hi;
+  }
+
   function resolveClipWindow(highlight, replay, tickrate) {
     const seg = Array.isArray(highlight?.segments) && highlight.segments[0] ? highlight.segments[0] : null;
     let start = toTick(seg?.start);
@@ -848,7 +1021,9 @@ const ClipPreview = (() => {
     const durationSec = Math.max(0.01, (endTick - startTick) / tickrate);
 
     const effects = normalizeEffects(preset?.effects);
-    const cameraSpec = parseCameraSpec(preset?.camera);
+    const parsedCamera = parseCameraPhases(preset?.camera);
+    const cameraSpec = parsedCamera?.phases?.[0] || null;
+    const cameraSpecs = parsedCamera?.phases || [];
     const nameMap = new Map();
     for (const p of Array.isArray(replay?.players) ? replay.players : []) {
       if (p && p.steamid) nameMap.set(String(p.steamid), typeof p.name === 'string' && p.name ? p.name : String(p.steamid));
@@ -877,36 +1052,48 @@ const ClipPreview = (() => {
       if (t !== null && (lastKillTick === null || t > lastKillTick)) lastKillTick = t;
     }
 
-    const cameraPlan = cameraSpec
-      ? planCameraPhase({
-          spec: cameraSpec,
-          anchorsRaw,
-          clip: { startTick, endTick },
-          tickrate,
-          povSteamid,
-          povSlot,
-          lastKillTick
-        })
-      : {
-          metadata: {
-            mode: 'pov',
-            used: false,
-            fallback: false,
-            anchor: null,
-            anchorTick: null,
-            target: null,
-            role: null,
-            window: null,
-            fov: { start: Number(effects.fov) || 90, end: Number(effects.fov) || 90 },
-            easing: null,
-            previewOnly: true,
-            authority: 'preview-approximation',
-            warnings: []
-          },
-          poses: null,
+    let cameraPlan;
+    if (parsedCamera && parsedCamera.phases.length) {
+      const batch = planCameraPhases({
+        parsed: parsedCamera,
+        anchorsRaw,
+        clip: { startTick, endTick },
+        tickrate,
+        povSteamid,
+        povSlot,
+        lastKillTick
+      });
+      cameraPlan = {
+        metadata: batch.metadata,
+        phases: batch.phases,
+        poses: batch.phases.find(p => p.used)?.poses || null,
+        used: batch.used,
+        warnings: batch.warnings
+      };
+    } else {
+      cameraPlan = {
+        metadata: {
+          mode: 'pov',
           used: false,
+          fallback: false,
+          anchor: null,
+          anchorTick: null,
+          target: null,
+          role: null,
+          window: null,
+          fov: { start: Number(effects.fov) || 90, end: Number(effects.fov) || 90 },
+          easing: null,
+          previewOnly: true,
+          authority: 'preview-approximation',
           warnings: []
-        };
+        },
+        phases: [],
+        poses: null,
+        used: false,
+        warnings: []
+      };
+      for (const w of parsedCamera?.warnings || []) cameraPlan.warnings.push(w);
+    }
     for (const w of cameraPlan.warnings) warnings.push(w);
     if (cameraSpec && !cameraPlan.used) {
       warnings.push(warning('camera_fallback_pov', { mode: cameraSpec.mode }, 'camera preset fell back to POV for the preview'));
@@ -1052,26 +1239,30 @@ const ClipPreview = (() => {
       const tick = Math.round(startTick + (endTick - startTick) * progress);
       const pov = povPoseAt(tick);
       let camera;
-      if (cameraSpec && cameraPlan.used && cameraPlan.metadata.window) {
-        const window = cameraPlan.metadata.window;
-        if (tick >= window.startTick && tick <= window.endTick) {
-          const pose = interpolatePose(cameraPlan.poses, tick);
-          camera = {
-            ...pose,
-            source: 'preset',
-            phase: 'preset',
-            mode: cameraPlan.metadata.mode,
-            requestedMode: cameraSpec.mode
-          };
-        } else {
-          camera = {
-            ...pov,
-            source: 'pov',
-            phase: tick < window.startTick ? 'pov-before' : 'pov-after',
-            mode: 'pov',
-            requestedMode: cameraSpec.mode
-          };
-        }
+      const activePhases = cameraPlan.used ? (cameraPlan.phases || []).filter(p => p.used && p.poses && p.metadata.window) : [];
+      const active = activePhases.find(p => tick >= p.metadata.window.startTick && tick <= p.metadata.window.endTick) || null;
+      if (active) {
+        const pose = interpolatePose(active.poses, tick);
+        const multi = activePhases.length > 1 || Array.isArray(cameraPlan.metadata.phases);
+        camera = {
+          ...pose,
+          source: 'preset',
+          phase: 'preset',
+          mode: active.metadata.mode,
+          requestedMode: active.spec.mode,
+          ...(multi ? { phaseIndex: active.index, phaseCount: cameraPlan.metadata.phases?.length || activePhases.length } : {})
+        };
+      } else if (cameraPlan.used && activePhases.length) {
+        const firstStart = Math.min(...activePhases.map(p => p.metadata.window.startTick));
+        const lastEnd = Math.max(...activePhases.map(p => p.metadata.window.endTick));
+        camera = {
+          ...pov,
+          source: 'pov',
+          phase: tick < firstStart ? 'pov-before' : tick > lastEnd ? 'pov-after' : 'pov-between',
+          mode: 'pov',
+          requestedMode: cameraSpec.mode,
+          ...(Array.isArray(cameraPlan.metadata.phases) ? { phaseIndex: null, phaseCount: cameraPlan.metadata.phases.length } : {})
+        };
       } else if (cameraSpec) {
         camera = { ...pov, source: 'pov', phase: 'pov-fallback', mode: 'pov', requestedMode: cameraSpec.mode };
       } else {
@@ -1194,6 +1385,7 @@ const ClipPreview = (() => {
       frameCount,
       cameraPlan: cameraPlan.metadata,
       cameraSpec,
+      cameraSpecs,
       preset: presetSummary,
       povPlayer: { steamid: povSteamid, name: povName, slot: povSlot || null },
       events: {
@@ -1219,6 +1411,7 @@ const ClipPreview = (() => {
         shots: shots.length,
         nades: nades.length,
         cameraMode: cameraPlan.metadata.mode,
+        cameraPhases: Array.isArray(cameraPlan.metadata.phases) ? cameraPlan.metadata.phases.length : 0,
         cameraUsed: !!cameraPlan.used,
         cameraFallback: !!cameraPlan.metadata.fallback,
         warnings: warnings.length,
@@ -1232,6 +1425,7 @@ const ClipPreview = (() => {
     DEFAULT_FPS,
     MIN_FRAMES,
     MAX_FRAMES,
+    MAX_CAMERA_PHASES,
     MIN_WINDOW_SECS,
     CAMERA_MODES,
     CAMERA_ANCHORS,
@@ -1240,10 +1434,12 @@ const ClipPreview = (() => {
     normalizeAngle,
     easingValue,
     parseCameraSpec,
+    parseCameraPhases,
     normalizeAnchors,
     planCameraPhase,
     createTrackReader,
     interpolatePose,
+    frameIndexForTime,
     buildPreviewPlan
   };
 })();

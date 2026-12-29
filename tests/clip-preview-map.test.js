@@ -661,7 +661,12 @@ test('local map provider and preview:plan wiring stay local, read-only and asset
   assert.match(rendererSource, /source\.mapSource/);
   assert.match(rendererSource, /source\.mapBlockout/);
   assert.match(rendererSource, /mapProvider/);
-  assert.doesNotMatch(rendererSource, /api\.record\b|api\.watchDemo\b|replay3dOpen|trainingStart|scenarioRecord/);
+  assert.doesNotMatch(rendererSource, /api\.record\b|api\.watchDemo\b|trainingStart|scenarioRecord/);
+  assert.equal(
+    (rendererSource.match(/api\.replay3dOpen\(/g) || []).length,
+    1,
+    'native 3D replay opens only from the explicit button handler'
+  );
 
   const scriptSource = fs.readFileSync(path.join(root, 'scripts', 'check-clip-preview-map.js'), 'utf8');
   assert.doesNotMatch(scriptSource, /child_process|spawn\s*\(|exec\s*\(|fetch\s*\(|https?:\/\//);

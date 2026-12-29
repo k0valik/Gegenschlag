@@ -215,6 +215,30 @@ function drawDeath(ctx, x, y, age, team) {
   ctx.restore();
 }
 
+// Shared visual-language helpers reused by the Clip Preview 2D pane. Keeping the actual primitives
+// here means both 2D radar views draw the same team colors, death bursts, smoke/fire and markers.
+if (typeof globalThis !== 'undefined') {
+  globalThis.RadarDraw = {
+    TAU,
+    easeOut,
+    easeBack,
+    rgbOf,
+    rgba,
+    TEAM_COLOR,
+    DEATH_TICKS,
+    KILL_LINE_TICKS,
+    PLAYER_TRAIL,
+    TRAIL_STEP,
+    seeded,
+    fillCircle,
+    drawSmokeCloud,
+    drawFire,
+    drawFlashPop,
+    drawHePop,
+    drawDeath
+  };
+}
+
 function drawRadar() {
   const R = state.radar,
     data = R.data,

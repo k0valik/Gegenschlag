@@ -1,10 +1,11 @@
-/* global api, state, h, hL, loc, locFn, icon, ICONS, toast, spinner, modal, closeModal, trKey, renderHighlights, RecordingDirector, ClipPreview, ClipPreviewRender */
+/* global api, state, h, hL, loc, locFn, icon, ICONS, toast, spinner, modal, closeModal, trKey, renderHighlights, RecordingDirector, ClipPreview, ClipPreviewRender, ClipPreview2D */
 'use strict';
 
 // Animated 3D blockout look-ahead for queued clips (Recording director / Highlight studio queue).
-// Read-only: requests the parsed preview plan via `api.previewPlan` and renders deterministic SVG
-// frames with auto-playing/looping playback and a simple frame scrubber. Never starts recording,
-// CS2 or HLAE.
+// Read-only: requests the parsed preview plan via `api.previewPlan`, plays it through a fast Canvas
+// live viewport with a synchronized 2D radar pane, and keeps an SVG fallback for environments
+// without Canvas. Never starts recording, CS2 or HLAE unless the user explicitly opens the native
+// 3D replay viewer from the optional footer action.
 const ClipPreviewUI = (() => {
   const PREVIEW_WARNING_KEYS = Object.freeze({
     anchors_missing: 'clipPreview.warn_anchors_missing',
@@ -17,6 +18,9 @@ const ClipPreviewUI = (() => {
     coverage_gap: 'clipPreview.warn_coverage_gap',
     path_failed: 'clipPreview.warn_path_failed',
     camera_fallback_pov: 'clipPreview.warn_camera_fallback_pov',
+    camera_phase_skipped: 'clipPreview.warn_camera_phase_skipped',
+    camera_phase_overlap: 'clipPreview.warn_camera_phase_overlap',
+    camera_phases_invalid: 'clipPreview.warn_camera_phases_invalid',
     map_missing: 'clipPreview.warn_map_missing',
     track_missing: 'clipPreview.warn_track_missing',
     no_pov_track: 'clipPreview.warn_no_pov_track',
@@ -28,6 +32,12 @@ const ClipPreviewUI = (() => {
     preview_approximation: 'clipPreview.warn_preview_approximation',
     geometry_cached: 'clipPreview.warn_geometry_cached'
   });
+  const PREVIEW_WIDTH = 960;
+  const PREVIEW_HEIGHT = 540;
+  const RADAR_SIZE = 520;
+  const PLAYBACK_SPEEDS = Object.freeze([0.25, 0.5, 1, 1.5, 2]);
+  const DEFAULT_PLAYBACK_SPEED = 1;
+  const FALLBACK_TICK_MS = 1000 / 30;
 
   const translate = (key, vars) => (typeof trKey === 'function' ? trKey(key, vars) : key);
 
@@ -53,6 +63,36 @@ const ClipPreviewUI = (() => {
       time: formatSeconds(timeSec),
       duration: formatSeconds(durationSec)
     });
+  }
+
+  function playheadTimeAfterStep(timeSec, dtSec, speed, durationSec) {
+    const duration = Math.max(0.001, Number(durationSec) || 0.001);
+    const start = Math.max(0, Number(timeSec) || 0);
+    const dt = Math.max(0, Number.isFinite(Number(dtSec)) ? Number(dtSec) : 0);
+    const rate = Math.max(0.05, Number.isFinite(Number(speed)) && Number(speed) > 0 ? Number(speed) : DEFAULT_PLAYBACK_SPEED);
+    let next = start + dt * rate;
+    if (next > duration) next = next % duration;
+    if (next < 0 || !Number.isFinite(next)) next = 0;
+    return next;
+  }
+
+  function playbackFrameIndex(frames, timeSec) {
+    if (!Array.isArray(frames) || !frames.length) return 0;
+    if (typeof ClipPreview !== 'undefined' && ClipPreview && typeof ClipPreview.frameIndexForTime === 'function') {
+      return ClipPreview.frameIndexForTime(frames, timeSec);
+    }
+    const target = Number(timeSec);
+    if (!Number.isFinite(target) || target <= frames[0].timeSec) return 0;
+    let best = 0;
+    let bestDistance = Infinity;
+    for (let i = 0; i < frames.length; i++) {
+      const d = Math.abs((Number(frames[i].timeSec) || 0) - target);
+      if (d < bestDistance) {
+        best = i;
+        bestDistance = d;
+      }
+    }
+    return best;
   }
 
   function presetName(preset) {
@@ -112,6 +152,10 @@ const ClipPreviewUI = (() => {
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
   }
 
+  function nowMs() {
+    return typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
+  }
+
   let active = null;
   let loadToken = 0;
 
@@ -121,6 +165,10 @@ const ClipPreviewUI = (() => {
     if (active.timer) {
       clearTimeout(active.timer);
       active.timer = null;
+    }
+    if (active.raf && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(active.raf);
+      active.raf = 0;
     }
   }
 
@@ -192,7 +240,14 @@ const ClipPreviewUI = (() => {
   }
 
   function phaseLabel(plan, frame) {
-    if (frame?.camera?.phase === 'preset') return trKey('clipPreview.camera_preset', { mode: plan.cameraPlan?.mode || '' });
+    if (frame?.camera?.phase === 'preset') {
+      const mode = frame.camera.mode || plan.cameraPlan?.mode || '';
+      const multi =
+        Number.isInteger(frame.camera.phaseIndex) && Number(frame.camera.phaseCount) > 1
+          ? ` ${frame.camera.phaseIndex + 1}/${frame.camera.phaseCount}`
+          : '';
+      return trKey('clipPreview.camera_preset', { mode: `${mode}${multi}` });
+    }
     if (frame?.camera?.phase === 'pov-fallback') return trKey('clipPreview.camera_fallback');
     return trKey('clipPreview.camera_pov');
   }
@@ -200,15 +255,43 @@ const ClipPreviewUI = (() => {
   function renderLoaded(root, session) {
     const { plan, frames, catalog, selectedId, item } = session;
     const preset = session.preset;
-    const frameUrls = frames.map(frame => toDataUrl(frame.svg));
-    const firstTime = frames[0] ? frames[0].timeSec : 0;
     const totalDuration = plan.clip.durationSec;
+    const firstTime = frames[0] ? frames[0].timeSec : 0;
+    session.playheadSec = firstTime;
+
+    const canvas = hL('canvas', {
+      class: 'clip-preview-canvas',
+      width: PREVIEW_WIDTH,
+      height: PREVIEW_HEIGHT,
+      'aria-label': loc('clipPreview.title')
+    });
     const img = hL('img', {
       class: 'clip-preview-frame',
       alt: loc('clipPreview.approx_badge'),
-      draggable: 'false',
-      src: frameUrls[0]
+      draggable: 'false'
     });
+    let canvasCtx = null;
+    try {
+      if (canvas && typeof canvas.getContext === 'function') canvasCtx = canvas.getContext('2d');
+    } catch {
+      canvasCtx = null;
+    }
+    const useCanvas = !!canvasCtx && typeof ClipPreviewRender.drawFrameCanvas === 'function';
+    if (useCanvas) img.src = '';
+
+    const radarCanvas = hL('canvas', {
+      class: 'clip-preview-radar-canvas',
+      width: RADAR_SIZE,
+      height: RADAR_SIZE,
+      'aria-label': loc('clipPreview.radar_title')
+    });
+    let radarCtx = null;
+    try {
+      if (radarCanvas && typeof radarCanvas.getContext === 'function') radarCtx = radarCanvas.getContext('2d');
+    } catch {
+      radarCtx = null;
+    }
+
     const status = hL('span', { class: 'clip-preview-status', 'aria-live': 'polite' });
     const slider = hL('input', {
       class: 'clip-preview-slider',
@@ -222,7 +305,7 @@ const ClipPreviewUI = (() => {
         stopPlayback();
         session.playing = false;
         session.index = Math.max(0, Math.min(frames.length - 1, Number(e.target.value) || 0));
-        showFrame(session.index);
+        showFrame(session.index, { syncPlayhead: true });
         updatePlayButton();
       }
     });
@@ -243,20 +326,56 @@ const ClipPreviewUI = (() => {
       if (typeof I18n !== 'undefined' && I18n.setText) I18n.setText(labelEl, key);
       else labelEl.textContent = trKey(key);
     }
-    function showFrame(index) {
+
+    const sceneOptions = {
+      width: PREVIEW_WIDTH,
+      height: PREVIEW_HEIGHT,
+      ...(session.mapProvider ? { mapProvider: session.mapProvider } : {})
+    };
+    const scene = typeof ClipPreviewRender.prepareScene === 'function' ? ClipPreviewRender.prepareScene(plan, sceneOptions) : null;
+    session.renderScene = scene;
+
+    function drawRadarFrame(frame) {
+      if (!radarCtx || typeof ClipPreview2D === 'undefined' || !ClipPreview2D || typeof ClipPreview2D.drawRadar !== 'function') return;
+      try {
+        ClipPreview2D.drawRadar(radarCtx, plan, frame, session.radarContext || { stats: scene?.stats }, {
+          width: RADAR_SIZE,
+          height: RADAR_SIZE
+        });
+      } catch {}
+    }
+
+    function showFrame(index, { syncPlayhead = true } = {}) {
       const frame = frames[index];
       if (!frame) return;
-      img.src = frameUrls[index];
+      if (syncPlayhead) session.playheadSec = Number(frame.timeSec) || 0;
+      if (useCanvas) {
+        try {
+          ClipPreviewRender.drawFrameCanvas(canvasCtx, plan, frame, { ...sceneOptions, scene });
+        } catch {}
+      } else {
+        const svg = ClipPreviewRender.renderFrameSvg(plan, frame, { ...sceneOptions, scene });
+        img.src = toDataUrl(svg);
+      }
+      drawRadarFrame(frame);
       slider.value = String(index);
       status.textContent = frameStatusText(index, frames.length, frame.timeSec, totalDuration);
-      session.frameLabel.textContent = phaseLabel(plan, plan.frames[index]);
+      if (session.frameLabel) session.frameLabel.textContent = phaseLabel(plan, plan.frames[index]);
     }
+
+    session.canvas = canvas;
+    session.canvasCtx = canvasCtx;
     session.img = img;
+    session.useCanvas = useCanvas;
+    session.radarCanvas = radarCanvas;
+    session.radarCtx = radarCtx;
     session.slider = slider;
     session.status = status;
     session.playBtn = playBtn;
     session.updatePlayButton = updatePlayButton;
     session.frameLabel = hL('span', { class: 'clip-preview-phase' });
+    session.showFrame = showFrame;
+    session.drawRadarFrame = drawRadarFrame;
 
     const restartBtn = hL(
       'button',
@@ -269,7 +388,8 @@ const ClipPreviewUI = (() => {
           stopPlayback();
           session.playing = false;
           session.index = 0;
-          showFrame(0);
+          session.playheadSec = frames[0]?.timeSec || 0;
+          showFrame(0, { syncPlayhead: true });
           updatePlayButton();
           startPlayback(session);
         }
@@ -278,6 +398,29 @@ const ClipPreviewUI = (() => {
         '<path d="M4 12a8 8 0 1 0 2.3-5.7M4 4v5h5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>'
       ),
       hL('span', {}, loc('clipPreview.restart'))
+    );
+
+    const speedSelect = hL(
+      'select',
+      {
+        class: 'director-select clip-preview-speed-select',
+        'aria-label': loc('clipPreview.speed_label'),
+        title: loc('clipPreview.speed_label'),
+        onchange: e => {
+          const value = Number(e.target.value);
+          session.speed = Number.isFinite(value) && value > 0 ? value : DEFAULT_PLAYBACK_SPEED;
+        }
+      },
+      ...PLAYBACK_SPEEDS.map(speed =>
+        hL('option', { value: String(speed), ...(speed === session.speed ? { selected: 'selected' } : {}) }, `${speed}×`)
+      )
+    );
+    speedSelect.value = String(session.speed || DEFAULT_PLAYBACK_SPEED);
+    const speedField = hL(
+      'label',
+      { class: 'clip-preview-speed-field' },
+      hL('span', { class: 'clip-preview-speed-label' }, loc('clipPreview.speed_label')),
+      speedSelect
     );
 
     const presetOptions = (catalog.presets || []).map(presetOption => hL('option', { value: presetOption.id }, presetName(presetOption)));
@@ -301,8 +444,12 @@ const ClipPreviewUI = (() => {
     const warnings = Array.isArray(plan.warnings) ? plan.warnings : [];
     const notices = Array.isArray(plan.notices) ? plan.notices : [];
     const cameraPlan = plan.cameraPlan || {};
+    const cameraPhaseText = Array.isArray(cameraPlan.phases)
+      ? cameraPlan.phases.map((p, i) => `${i + 1}: ${p.mode || '?'}`).join(' → ')
+      : null;
     const cameraLines = [
       loc('clipPreview.camera_mode', { mode: String(cameraPlan.mode || 'pov') }),
+      cameraPhaseText ? loc('clipPreview.camera_phases', { modes: cameraPhaseText }) : null,
       cameraPlan.used && cameraPlan.window
         ? loc('clipPreview.camera_window', {
             start: cameraPlan.window.startTick,
@@ -319,14 +466,25 @@ const ClipPreviewUI = (() => {
       { class: 'clip-preview-viewer' },
       hL(
         'div',
-        { class: 'clip-preview-stage' },
-        img,
-        hL('span', { class: 'pill clip-preview-badge' }, loc('clipPreview.approx_badge')),
-        warnings.length
-          ? hL('span', { class: 'pill clip-preview-warn-pill' }, loc('clipPreview.warnings_count', { n: warnings.length }))
-          : null
+        { class: 'clip-preview-viewport' },
+        hL(
+          'div',
+          { class: `clip-preview-stage${useCanvas ? ' is-live' : ' is-fallback'}` },
+          canvas,
+          img,
+          hL('span', { class: 'pill clip-preview-badge' }, loc('clipPreview.approx_badge')),
+          warnings.length
+            ? hL('span', { class: 'pill clip-preview-warn-pill' }, loc('clipPreview.warnings_count', { n: warnings.length }))
+            : null
+        ),
+        hL(
+          'div',
+          { class: 'clip-preview-radar-pane' },
+          radarCanvas,
+          hL('span', { class: 'clip-preview-radar-label' }, loc('clipPreview.radar_title'))
+        )
       ),
-      hL('div', { class: 'clip-preview-controls' }, playBtn, restartBtn, slider, status),
+      hL('div', { class: 'clip-preview-controls' }, playBtn, restartBtn, slider, speedField, status),
       hL(
         'div',
         { class: 'clip-preview-meta-row' },
@@ -403,6 +561,40 @@ const ClipPreviewUI = (() => {
     );
 
     const applyLabel = selectedId ? loc('clipPreview.apply') : loc('clipPreview.close');
+    const replay3dBtn = hL(
+      'button',
+      {
+        class: 'btn clip-preview-replay3d',
+        type: 'button',
+        title: loc('clipPreview.open_replay3d'),
+        onclick: async () => {
+          if (typeof api === 'undefined' || typeof api.replay3dOpen !== 'function') return;
+          const source = session.source || {};
+          const demo = source.demoPath || item?.demoPath || item?.demo?.path || '';
+          if (!demo) {
+            toast(loc('clipPreview.replay3d_unavailable'), 'error');
+            return;
+          }
+          try {
+            await api.replay3dOpen({
+              demo,
+              map: plan.map,
+              tick: frames[0]?.tick ?? plan.clip.startTick,
+              start: plan.clip.startTick,
+              end: plan.clip.endTick,
+              round: source.highlight?.round ?? item?.highlight?.round ?? null,
+              steamid: plan.povPlayer?.steamid || ''
+            });
+            toast(loc('clipPreview.replay3d_opened'), 'ok');
+          } catch (error) {
+            toast(error?.message || String(error), 'error');
+          }
+        }
+      },
+      icon(ICONS.play),
+      loc('clipPreview.open_replay3d')
+    );
+
     const body = hL('div', { class: 'clip-preview-body' }, viewer, side);
 
     root.replaceChildren(
@@ -448,6 +640,7 @@ const ClipPreviewUI = (() => {
           { class: 'clip-preview-foot' },
           hL('span', { class: 'hint clip-preview-readonly' }, loc('clipPreview.read_only_note')),
           hL('span', { class: 'spacer' }),
+          replay3dBtn,
           hL('button', { class: 'btn', type: 'button', onclick: () => closeModal(clearActive) }, loc('clipPreview.close')),
           hL(
             'button',
@@ -471,11 +664,32 @@ const ClipPreviewUI = (() => {
         )
       )
     );
-    session.showFrame = showFrame;
-    session.updatePlayButton = updatePlayButton;
     showFrame(0);
     updatePlayButton();
     startPlayback(session);
+
+    // Resolve the shared 2D radar image/map transform in the background, then redraw the current frame.
+    if (radarCtx && typeof ClipPreview2D !== 'undefined' && ClipPreview2D && typeof ClipPreview2D.resolveContext === 'function') {
+      Promise.resolve()
+        .then(() => ClipPreview2D.resolveContext(plan, { stats: scene?.stats }))
+        .then(context => {
+          if (!active || active !== session) return;
+          session.radarContext = context;
+          const current = frames[session.index];
+          if (current) drawRadarFrame(current);
+        })
+        .catch(() => {});
+    }
+  }
+
+  function scheduleTick(session, step) {
+    if (typeof requestAnimationFrame === 'function') {
+      session.raf = requestAnimationFrame(step);
+      session.timer = null;
+    } else {
+      session.timer = setTimeout(() => step(nowMs()), FALLBACK_TICK_MS);
+      session.raf = 0;
+    }
   }
 
   function startPlayback(session) {
@@ -483,15 +697,27 @@ const ClipPreviewUI = (() => {
     const total = session.frames.length;
     if (!total) return;
     session.playing = true;
+    session.lastTickMs = null;
     session.updatePlayButton?.();
-    const interval = Math.max(45, (session.plan.clip.durationSec * 1000) / total);
-    const step = () => {
+    const step = timestamp => {
       if (!active || active !== session || !session.playing) return;
-      session.index = (session.index + 1) % total;
-      session.showFrame?.(session.index);
-      session.timer = setTimeout(step, interval);
+      const ts = Number.isFinite(Number(timestamp)) ? Number(timestamp) : nowMs();
+      if (session.lastTickMs === null) session.lastTickMs = ts;
+      const dtSec = Math.min(0.25, Math.max(0, (ts - session.lastTickMs) / 1000));
+      session.lastTickMs = ts;
+      const durationSec = Number(session.plan.clip.durationSec) || 0;
+      if (dtSec > 0) {
+        const nextTime = playheadTimeAfterStep(session.playheadSec, dtSec, session.speed, durationSec);
+        session.playheadSec = nextTime;
+        const nextIndex = playbackFrameIndex(session.frames, nextTime);
+        if (nextIndex !== session.index) {
+          session.index = nextIndex;
+          session.showFrame?.(nextIndex, { syncPlayhead: false });
+        }
+      }
+      scheduleTick(session, step);
     };
-    session.timer = setTimeout(step, interval);
+    scheduleTick(session, step);
   }
 
   function togglePlayback(session) {
@@ -499,7 +725,13 @@ const ClipPreviewUI = (() => {
       stopPlayback();
       session.updatePlayButton?.();
     } else {
-      if (session.index >= session.frames.length - 1) session.index = -1;
+      if (session.index >= session.frames.length - 1 || session.playheadSec >= (Number(session.plan.clip.durationSec) || 0)) {
+        session.index = 0;
+        session.playheadSec = session.frames[0]?.timeSec || 0;
+        session.showFrame?.(0, { syncPlayhead: true });
+      } else {
+        session.playheadSec = Number(session.frames[session.index]?.timeSec) || session.playheadSec || 0;
+      }
       startPlayback(session);
     }
   }
@@ -511,7 +743,11 @@ const ClipPreviewUI = (() => {
     try {
       const source = await api.previewPlan({ item, preset: presetId });
       if (token !== loadToken) return;
-      const preset = (catalog.presets || []).find(p => p.id === presetId) || source.preset;
+      const catalogPreset = (catalog.presets || []).find(p => p.id === presetId);
+      const preset =
+        source.preset && typeof source.preset === 'object' && !Array.isArray(source.preset)
+          ? source.preset
+          : catalogPreset || { id: presetId, effects: {}, camera: null };
       const plan = ClipPreview.buildPreviewPlan({
         replay: source.replay,
         highlight: source.highlight,
@@ -521,12 +757,7 @@ const ClipPreviewUI = (() => {
         mapStatus: source.mapSource || null
       });
       const mapProvider = source.mapBlockout ? { resolve: () => source.mapBlockout } : null;
-      const frames = ClipPreviewRender.renderFrames(plan, {
-        width: 720,
-        height: 405,
-        ...(mapProvider ? { mapProvider } : {})
-      });
-      if (!frames.length) throw new Error(trKey('clipPreview.no_frames_generated'));
+      if (!plan.frames || !plan.frames.length) throw new Error(trKey('clipPreview.no_frames_generated'));
       active = {
         root,
         item,
@@ -535,10 +766,16 @@ const ClipPreviewUI = (() => {
         selectedId: presetId,
         preset,
         plan,
-        frames,
+        frames: plan.frames,
+        source,
+        mapProvider,
         index: 0,
+        playheadSec: 0,
+        speed: DEFAULT_PLAYBACK_SPEED,
         playing: false,
-        timer: null
+        timer: null,
+        raf: 0,
+        lastTickMs: null
       };
       renderLoaded(root, active);
     } catch (error) {
@@ -575,9 +812,16 @@ const ClipPreviewUI = (() => {
 
   return {
     PREVIEW_WARNING_KEYS,
+    PLAYBACK_SPEEDS,
+    DEFAULT_PLAYBACK_SPEED,
+    PREVIEW_WIDTH,
+    PREVIEW_HEIGHT,
+    RADAR_SIZE,
     warningText,
     formatSeconds,
     frameStatusText,
+    playheadTimeAfterStep,
+    playbackFrameIndex,
     summaryChips,
     open,
     close: () => {
