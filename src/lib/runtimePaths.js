@@ -15,7 +15,7 @@
 //      installs so it never silently shadows a managed update. Ignored for managed download
 //      components (settings.hlae.path / settings.ffmpegPath) which are reported as ignored warnings.
 //   4. Bundled/packaged app resource (<resources>/..., node_modules/... in the app folder).
-//   5. Dev-only repository fallbacks (build/, target/release, tools/, sibling repo).
+//   5. Dev-only repository fallbacks (build/, target/release, target/debug, tools/, sibling repo).
 //   6. System/external fallback (PATH/known locations for FFmpeg/OBS; never for managed components).
 //
 // HLAE is special: the managed folder is also the installation target, so when nothing exists the
@@ -447,6 +447,11 @@ function resolveGegenschlag(opts) {
       opts.exists
     ),
     withExists(candidate(path.join(opts.repoRoot, 'target', 'release', name), 'dev', 'dev build', 'dev build'), opts, opts.exists),
+    withExists(
+      candidate(path.join(opts.repoRoot, 'target', 'debug', name), 'dev', 'dev debug build', 'dev debug build'),
+      opts,
+      opts.exists
+    ),
     withExists(
       candidate(path.join(opts.repoRoot, 'tools', 'gegenschlag-engine', name), 'dev', 'dev tools', 'dev tools'),
       opts,

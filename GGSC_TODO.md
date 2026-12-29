@@ -102,7 +102,8 @@ Track this as a follow-up to the live-economy stabilization work.
       package is portable or support `.deb`/system fallback; keep external-process isolation.
       Managed `.deb` extraction places regular files under `dependencies/obs/usr/local/...`, but the
       official Ubuntu 26.04 OBS `.deb` still depends on Ubuntu system libraries (Qt6, FFmpeg,
-      mbedtls, etc.); add preflight detection/guidance or a self-contained Linux artifact.
+      mbedtls, etc.) and its extracted `libobs`/plugin library directory is not added to the managed
+      launch environment; add preflight detection/guidance or a self-contained Linux artifact.
 - [ ] Complete real geometry download/Windows validation and packaged Windows hello/binary
       validation for the engine/replay/recording helper stack.
 - [ ] Add an explicit external OBS path chooser/preflight path.

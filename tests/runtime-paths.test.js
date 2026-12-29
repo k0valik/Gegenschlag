@@ -252,6 +252,8 @@ test('Gegenschlag engine precedence: env > managed > legacy settings > packaged 
     const sibling = write(path.join(dir, 'Gegenschlag', 'target', 'debug', name));
     const siblingRelease = write(path.join(dir, 'Gegenschlag', 'target', 'release', name));
     const tools = write(path.join(dir, 'repo', 'tools', 'gegenschlag-engine', name));
+    const repoDebug = write(path.join(dir, 'repo', 'target', 'debug', name));
+    const repoRelease = write(path.join(dir, 'repo', 'target', 'release', name));
     const dev = write(path.join(dir, 'repo', 'build', 'gegenschlag-engine', name));
     const packaged = write(path.join(dir, 'resources', 'gegenschlag-engine', name));
     const settingsFile = write(path.join(dir, 'settings-geg'));
@@ -269,6 +271,10 @@ test('Gegenschlag engine precedence: env > managed > legacy settings > packaged 
     fs.rmSync(packaged);
     assert.equal(step({}).path, dev);
     fs.rmSync(dev);
+    assert.equal(step({}).path, repoRelease);
+    fs.rmSync(repoRelease);
+    assert.equal(step({}).path, repoDebug);
+    fs.rmSync(repoDebug);
     assert.equal(step({}).path, tools);
     fs.rmSync(tools);
     assert.equal(step({}).path, siblingRelease);
