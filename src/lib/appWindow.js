@@ -16,7 +16,7 @@ function createMainWindow(ctx) {
     minHeight: 680,
     backgroundColor: '#0a0e16',
     show: !process.env.DEMOLAB_HIDDEN, // dev aid: screenshots without a window popping up
-    title: 'CS2 DemoLab',
+    title: 'Gegenschlag',
     // The screenshot dev aid (below) needs painting to continue while the window is in the background.
     // DEMOLAB_HIDDEN renders offscreen: a hidden normal window repaints about once a second and misses late changes.
     webPreferences: {

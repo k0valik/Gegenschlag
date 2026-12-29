@@ -119,7 +119,7 @@ class HlaeSession {
     }
     if (this.pids().length)
       throw new Error(
-        'CS2 is already running normally. Close it so DemoLab can start it through HLAE (needed to record clips and to open demos at a given moment).'
+        'CS2 is already running normally. Close it so Gegenschlag can start it through HLAE (needed to record clips and to open demos at a given moment).'
       );
 
     this.writeFfmpegIni();

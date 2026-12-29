@@ -93,7 +93,7 @@ class Gsi {
   // The file CS2 reads from csgo/cfg when it starts.
   cfgText() {
     return (
-      `"DemoLab Training"\r\n{\r\n  "uri" "http://127.0.0.1:${this.port}/"\r\n  "timeout" "1.0"\r\n  "buffer" "0.0"\r\n  "throttle" "0.05"\r\n  "heartbeat" "5.0"\r\n` +
+      `"Gegenschlag Training"\r\n{\r\n  "uri" "http://127.0.0.1:${this.port}/"\r\n  "timeout" "1.0"\r\n  "buffer" "0.0"\r\n  "throttle" "0.05"\r\n  "heartbeat" "5.0"\r\n` +
       `  "auth"\r\n  {\r\n    "token" "${this.token}"\r\n  }\r\n  "data"\r\n  {\r\n    "provider" "1"\r\n    "map" "1"\r\n    "round" "1"\r\n    "player_id" "1"\r\n    "player_state" "1"\r\n    "player_match_stats" "1"\r\n    "player_weapons" "1"\r\n  }\r\n}\r\n`
     );
   }
@@ -697,7 +697,7 @@ async function runTraining(plan, io) {
       const text = won === lost ? `Draw ${won}-${lost}` : `You ${won > lost ? 'won' : 'lost'} ${won}-${lost}`;
       log(`training: scenario over: ${text}`);
       status({ phase: 'running', drill: 'scenario', message: `${text}. Closing CS2…` });
-      await session.send(['mp_ignore_round_win_conditions 1', 'bot_kick', `say "[DemoLab] ${text.toUpperCase()}"`]);
+      await session.send(['mp_ignore_round_win_conditions 1', 'bot_kick', `say "[Gegenschlag] ${text.toUpperCase()}"`]);
       await sleep(5000);
       out.quit = true;
     }
@@ -874,9 +874,9 @@ async function runRecorder(plan, io) {
   const restore = Object.fromEntries(Object.entries(before).map(([k, v]) => [k, v || '']));
   io.binds.save(restore);
   await session.send(Object.entries(REC_KEYS).map(([k, what]) => `bind ${k} "echo demolab_rec_${what};getpos_exact;getpos"`));
-  await session.send(['echo', 'echo ---- DemoLab: F5 = bot here, F6 = my start, F7 = undo, F8 = teleport test ----', 'echo']);
+  await session.send(['echo', 'echo ---- Gegenschlag: F5 = bot here, F6 = my start, F7 = undo, F8 = teleport test ----', 'echo']);
 
-  const say = text => session.send([`say "[DemoLab] ${text.replace(/"/g, "'")}"`]).catch(() => {});
+  const say = text => session.send([`say "[Gegenschlag] ${text.replace(/"/g, "'")}"`]).catch(() => {});
   const show = (extra = {}) => status({ phase: 'recording', message: null, keys: REC_SAID, bots: rec.bots.length, me: !!rec.me, ...extra });
   show();
   let from = session.seen,

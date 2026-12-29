@@ -112,7 +112,7 @@ test('main-process notification, dialog and error strings are translated', () =>
   assert.equal(tr.tr('{n} highlights to clip', { n: 3 }), '3 highlight klippelhető');
   assert.equal(tr.tr('{n} highlight to clip', { n: 1 }), '1 highlight klippelhető');
   assert.equal(tr.tr('{n} of {total} deaths: {hint}', { n: 2, total: 5, hint: tr.tr('died alone') }), '2 / 5 halál: egyedül halt meg');
-  assert.equal(tr.tr('Open it in DemoLab'), 'Nyisd meg a DemoLabban');
+  assert.equal(tr.tr('Open it in Gegenschlag'), 'Nyisd meg a Gegenschlagban');
   assert.equal(tr.tr('Diagnostics copied'), 'Diagnosztika másolva');
   assert.notEqual(
     tr.tr(

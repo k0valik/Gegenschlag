@@ -62,5 +62,5 @@ Track this as a follow-up to the live-economy stabilization work.
 
 ## Migration / rebranding cleanup
 
-- [ ] Rebrand remaining visible `DemoLab` strings/titles (window title, top bar, onboarding, Windows
+- [x] Rebrand remaining visible `DemoLab` strings/titles (window title, top bar, onboarding, Windows
       launcher filename) to `Gegenschlag`.

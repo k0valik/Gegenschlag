@@ -60,6 +60,8 @@ test('themes.js loads after app.js and exposes the theme globals', () => {
   ])
     assert.ok(name in themes, `${name} is a global`);
   assert.ok(themes.THEMES.some(t => t.id === 'demolab'));
+  assert.equal(themes.themeById('demolab').name, 'Gegenschlag');
+  assert.equal(themes.themeById('demolab').group, 'Gegenschlag');
   assert.ok(themes.THEMES.some(t => t.id === 'dust2' && t.map === 'de_dust2'));
 });
 

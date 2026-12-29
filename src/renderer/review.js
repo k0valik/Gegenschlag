@@ -1649,7 +1649,7 @@ function autoProcessCard() {
     h(
       'div',
       { class: 'desc' },
-      'A demo that arrives while DemoLab is open (from the Downloads tab, CS2 or a copy into a demo folder), or since it was last open, is read straight away. While CS2 is running this runs at low priority on fewer cores.'
+      'A demo that arrives while Gegenschlag is open (from the Downloads tab, CS2 or a copy into a demo folder), or since it was last open, is read straight away. While CS2 is running this runs at low priority on fewer cores.'
     ),
     row(
       'Read new matches',

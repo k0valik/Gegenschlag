@@ -439,9 +439,9 @@ const DependencyModel = (() => {
   function diagnostics(data, env) {
     const built = model(data, env);
     const lines = [
-      'DemoLab runtime dependencies report',
+      'Gegenschlag runtime dependencies report',
       `Generated: ${new Date().toISOString()}`,
-      `DemoLab release: ${built.release?.version || '?'}`,
+      `Gegenschlag release: ${built.release?.version || '?'}`,
       `Platform: ${data?.platformKey || env?.capabilities?.platform || '?'}`,
       `Checked: ${built.checkedAt ? new Date(built.checkedAt).toISOString() : 'never'}`,
       `Overall: ${built.summary?.overall || 'unknown'}`,

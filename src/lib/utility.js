@@ -264,7 +264,7 @@ async function readCodes(text, { fetchShort } = {}) {
     const body = (short ? /^[a-z0-9]{6}/ : /^[A-Za-z0-9_-]+/).exec(parts[i + 1])?.[0];
     if (body) codes.push({ short, body });
   }
-  if (!codes.length) throw new Error('No DemoLab lineup code found. Codes start with DLU2- (or DLU1- for long ones).');
+  if (!codes.length) throw new Error('No Gegenschlag lineup code found. Codes start with DLU2- (or DLU1- for long ones).');
   const out = [];
   for (const code of codes) {
     let packed;

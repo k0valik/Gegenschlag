@@ -278,7 +278,7 @@ const EconomyLiveSections = (() => {
         h(
           'div',
           { class: 'desc' },
-          'The sidecar owns its own local-only GSI listener and gamestate_integration_Gegenschlag.cfg (default port 3791). DemoLab training GSI on port 3790 is untouched. The GSI token is never shown, logged, or sent to this window.'
+          'The sidecar owns its own local-only GSI listener and gamestate_integration_Gegenschlag.cfg (default port 3791). Gegenschlag training GSI on port 3790 is untouched. The GSI token is never shown, logged, or sent to this window.'
         ),
         kvRow(
           'Listener',
@@ -390,7 +390,7 @@ const EconomyLiveSections = (() => {
               class: 'btn',
               type: 'button',
               disabled: !!st.busy || status.phase !== 'running',
-              title: 'Remove only gamestate_integration_Gegenschlag.cfg (never the DemoLab training GSI config).',
+              title: 'Remove only gamestate_integration_Gegenschlag.cfg (never the Gegenschlag training GSI config).',
               onclick: () => uninstallGsi()
             },
             st.busy === 'uninstall' ? spinner(14) : null,

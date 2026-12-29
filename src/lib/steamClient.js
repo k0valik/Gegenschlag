@@ -38,8 +38,8 @@ async function closeSteam({ run = runFile, platform = process.platform } = {}) {
   }
 }
 
-const CLOSE_GAME = 'Close CS2 first: reading storage units signs DemoLab in to CS2 and would kick your game.';
-const KICKED = 'Steam signed DemoLab out because CS2 started on this account.';
+const CLOSE_GAME = 'Close CS2 first: reading storage units signs Gegenschlag in to CS2 and would kick your game.';
+const KICKED = 'Steam signed Gegenschlag out because CS2 started on this account.';
 const INVALID_TOKEN = new Set([
   'InvalidPassword',
   'InvalidSignature',

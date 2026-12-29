@@ -263,7 +263,7 @@ function renderInventory() {
               {
                 style: { whiteSpace: 'nowrap' },
                 title:
-                  'The most valuable items are priced from what they sold for on Steam (one item every few seconds, so Steam doesn’t block DemoLab)'
+                  'The most valuable items are priced from what they sold for on Steam (one item every few seconds, so Steam doesn’t block Gegenschlag)'
               },
               ' · ',
               spinner(11),
@@ -556,7 +556,7 @@ function invPanelBody(d) {
     chart = h(
       'div',
       { class: 'muted-note inv-panel-empty' },
-      `A point is added each time DemoLab reads this inventory (at most one an hour)${unit ? ', with the value of each storage unit' : ''}. Come back in a while to see the curve.`
+      `A point is added each time Gegenschlag reads this inventory (at most one an hour)${unit ? ', with the value of each storage unit' : ''}. Come back in a while to see the curve.`
     );
   } else {
     chart = [
@@ -615,7 +615,7 @@ function invPanelBody(d) {
 
 // Storage units: reading them needs a separate Steam sign-in (only CS2 can see inside them).
 const INV_SU_WHY =
-  'Optional. Steam shows what is inside storage units to CS2 alone, so signing in here is the only way to read them. DemoLab then reads them like a second PC, only when you ask. Close CS2 first: reading them would kick your game.';
+  'Optional. Steam shows what is inside storage units to CS2 alone, so signing in here is the only way to read them. Gegenschlag then reads them like a second PC, only when you ask. Close CS2 first: reading them would kick your game.';
 function invStorageRow(d) {
   const s = d.storage,
     su = state.inv.su;
@@ -641,7 +641,7 @@ function invStorageRow(d) {
         )
       ]
     : !s.mine
-      ? [btn('Sign out', invSignOut, 'btn ghost', 'Forget the Steam sign-in DemoLab keeps for storage units')]
+      ? [btn('Sign out', invSignOut, 'btn ghost', 'Forget the Steam sign-in Gegenschlag keeps for storage units')]
       : [
           btn(
             s.t ? 'Read again' : 'Read storage units',
@@ -649,7 +649,7 @@ function invStorageRow(d) {
             s.t ? 'btn' : 'btn primary',
             'Close CS2 first: reading storage units would kick your game'
           ),
-          btn('Sign out', invSignOut, 'btn ghost', 'Forget the Steam sign-in DemoLab keeps for storage units')
+          btn('Sign out', invSignOut, 'btn ghost', 'Forget the Steam sign-in Gegenschlag keeps for storage units')
         ];
   return h(
     'div',
@@ -910,7 +910,7 @@ function invSignInDialog() {
       h(
         'p',
         {},
-        'Steam shows what is inside storage units to CS2 alone, so this sign-in is the only way to count them. DemoLab reads them like a second PC would.'
+        'Steam shows what is inside storage units to CS2 alone, so this sign-in is the only way to count them. Gegenschlag reads them like a second PC would.'
       ),
       h(
         'div',
@@ -924,7 +924,7 @@ function invSignInDialog() {
         h(
           'li',
           {},
-          'Your password goes to Steam only and is never saved. DemoLab keeps a sign-in token, encrypted by Windows, until you sign out.'
+          'Your password goes to Steam only and is never saved. Gegenschlag keeps a sign-in token, encrypted by Windows, until you sign out.'
         ),
         h('li', {}, 'Storage units are only read when you ask, and never while CS2 is running (it would kick your game).')
       ),

@@ -139,7 +139,7 @@ function createDemoService(ctx) {
     if (!win || win.isDestroyed() || win.isFocused() || !Notification.isSupported()) return;
     const n = new Notification({
       title: trMain('Demo parser warning'),
-      body: trMain('A demo may not have been read correctly. CS2 may have updated — DemoLab’s parser may need an update.'),
+      body: trMain('A demo may not have been read correctly. CS2 may have updated — Gegenschlag’s parser may need an update.'),
       icon: getNotificationIcon?.() || undefined,
       silent: false
     });

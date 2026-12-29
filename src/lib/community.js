@@ -391,13 +391,13 @@ class Community {
         onProgress({ page, read: receipts.length, rows });
         if (!cursor) {
           // Steam still offers "Load More" but the page gave nothing to ask for it with.
-          if (page === 1 && first.more) note = 'Steam lists older purchases that DemoLab could not load; only the newest were read.';
+          if (page === 1 && first.more) note = 'Steam lists older purchases that Gegenschlag could not load; only the newest were read.';
           else complete = true;
           break;
         }
         if (cancelled()) break;
         if (page >= maxPages) {
-          note = 'Your purchase history is longer than DemoLab reads in one go; the oldest purchases were not read.';
+          note = 'Your purchase history is longer than Gegenschlag reads in one go; the oldest purchases were not read.';
           break;
         }
         if (!first.sessionid) throw new Error('Steam returned the purchase history in an unexpected format.');

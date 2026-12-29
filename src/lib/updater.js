@@ -124,7 +124,8 @@ class Updater {
 
   // Downloads the installer of the release found by check(); resolves when it's verified and ready to run.
   download() {
-    if (!this.st.installed) return Promise.reject(new Error('DemoLab runs from the source code here: update it with git pull instead.'));
+    if (!this.st.installed)
+      return Promise.reject(new Error('Gegenschlag runs from the source code here: update it with git pull instead.'));
     if (this.st.status === 'ready') return Promise.resolve(this.state());
     if (!this.release || this.st.status !== 'available') return Promise.reject(new Error('No update to download.'));
     if (!this.job)

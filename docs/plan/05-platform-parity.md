@@ -57,8 +57,8 @@ Based on `demo_lab/src/lib/capabilities.js` and related modules:
    simple cross-platform update path later. Central runtime dependency manager is not app self-update.
 5. **Path discovery** (`steam.js`, `ffmpeg.js`, `replay3d.js`) — already has Linux branches/local
    validation; keep tests and verify new userData/dependency paths cross-platform.
-6. **Launchers** (`Start DemoLab.bat`, `Start 3D Replay.bat`) — provide Linux `.desktop`/shell
-   equivalents or document `pnpm start`; rename to Gegenschlag.
+6. **Launchers** (`Start Gegenschlag.bat`, `Start 3D Replay.bat`) — provide Linux `.desktop`/shell
+   equivalents or document `pnpm start`.
 7. **Runtime data paths** — new Gegenschlag `app.getPath('userData')`; remove legacy `cs2-demolab` /
    `cs2-clipmaker` migration code and path assumptions.
 8. **Steam API native bits** — `koffi` is only needed by GC worker; removing GC removes a native

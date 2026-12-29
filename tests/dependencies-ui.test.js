@@ -353,12 +353,12 @@ test('Dependency Center renders chips, popover groups, provenance, actions and p
   assert.equal(center.classList.contains('hidden'), false);
   const popText = h.textOf(center.children);
   assert.match(popText, /Dependencies/);
-  assert.match(popText, /Pinned by DemoLab 1\.0\.1/);
+  assert.match(popText, /Pinned by Gegenschlag 1\.0\.1/);
   assert.match(popText, /Check again \(local\)/);
   assert.match(popText, /Update components/);
   assert.match(popText, /Update to v2\.193\.2/);
   assert.match(popText, /Install N-130505-g065ec55e1d/);
-  assert.match(popText, /Included with DemoLab/);
+  assert.match(popText, /Included with Gegenschlag/);
   assert.match(popText, /Nothing is downloaded automatically/);
   const rows = h.all(
     center,
@@ -403,7 +403,7 @@ test('Dependency Center supports Hungarian copy, Settings card body and consent 
 
   const card = h.context.renderDependenciesSettingsCard();
   assert.equal(card.attrs.id, 'settingsDependenciesBody');
-  assert.match(h.textOf(card), /A DemoLab 1\.0\.1 rögzíti/);
+  assert.match(h.textOf(card), /A Gegenschlag 1\.0\.1 rögzíti/);
   assert.match(h.textOf(card), /Utolsó helyi ellenőrzés/);
   h.elements.get('#settingsDependenciesBody').replaceChildren(...card.children);
 
@@ -493,7 +493,7 @@ test('onboarding dialog shows required/optional items with provenance, preselect
   const modal = h.getModal();
   assert.ok(modal, 'onboarding dialog opened');
   const text = h.textOf(modal);
-  assert.match(text, /Set up DemoLab 1\.0\.1/);
+  assert.match(text, /Set up Gegenschlag 1\.0\.1/);
   assert.match(text, /HLAE \(Windows recording injector\)/);
   assert.match(text, /Required component/);
   assert.match(text, /Optional/);
@@ -531,7 +531,7 @@ test('onboarding dialog shows required/optional items with provenance, preselect
   const hu = loadUi({ language: 'hu' });
   hu.state.dependencies.data = data;
   hu.ui.showOnboarding();
-  assert.match(hu.textOf(hu.getModal()), /DemoLab 1\.0\.1 beállítása/);
+  assert.match(hu.textOf(hu.getModal()), /Gegenschlag 1\.0\.1 beállítása/);
   assert.match(hu.textOf(hu.getModal()), /Kötelező komponens/);
 });
 
@@ -614,8 +614,8 @@ test('post-update manifest diff dialog separates bundled/download/external/remov
   let modal = h.getModal();
   assert.ok(modal, 'release diff dialog opened');
   const text = h.textOf(modal);
-  assert.match(text, /DemoLab 1\.0\.0 → 1\.0\.1: pinned component changes/);
-  assert.match(text, /Included in this DemoLab release/);
+  assert.match(text, /Gegenschlag 1\.0\.0 → 1\.0\.1: pinned component changes/);
+  assert.match(text, /Included in this Gegenschlag release/);
   assert.match(text, /FragLight recording engine/);
   assert.match(text, /0\.27\.0 → 0\.28\.0/);
   assert.match(text, /updated automatically, no download needed/);
@@ -667,7 +667,7 @@ test('post-update manifest diff dialog separates bundled/download/external/remov
   assert.ok(copy);
   h.ui.copyDiagnostics(h.model.model(data, {}));
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(h.getCopied(), /DemoLab runtime dependencies report/);
+  assert.match(h.getCopied(), /Gegenschlag runtime dependencies report/);
   assert(h.toasts.some(t => /Dependency diagnostics copied/.test(t.msg)));
 });
 

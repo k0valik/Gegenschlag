@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CS2 highlights</title>
-<meta name="description" content="CS2 highlights and stats, recorded from demos with CS2 DemoLab.">
+<meta name="description" content="CS2 highlights and stats, recorded from demos with Gegenschlag.">
 <meta property="og:type" content="website">
 <meta property="og:title" content="CS2 highlights">
-<meta property="og:description" content="Watch my best CS2 plays and see my stats, made with CS2 DemoLab.">
+<meta property="og:description" content="Watch my best CS2 plays and see my stats, made with Gegenschlag.">
 <meta property="og:image" content="https://k0valik.github.io/demo_lab/share/og.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -16,7 +16,7 @@
 <meta name="referrer" content="strict-origin">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0f13'/%3E%3Cpath d='M12 9.5v13l10.5-6.5z' fill='%232fd8a4'/%3E%3C/svg%3E">
 <!--
-  The page of a "My highlights" link made by CS2 DemoLab (src/lib/gallery.js). Everything it shows comes
+  The page of a "My highlights" link made by Gegenschlag (src/lib/gallery.js). Everything it shows comes
   from the link: after the # is the gallery, deflate-raw + base64url JSON: clips, the app theme and a
   snapshot of the Overview. Videos and pictures are on qu.ax (older ones on files.catbox.moe), big videos
   with a smaller copy for Discord. qu.ax only shows its files on pages that send a Referer, hence the
@@ -853,7 +853,7 @@
     const duels = s ? section('Rounds & maps', null, h('div', { class: 'dash' }, clutchCard(s), entryCard(s), mapsCard(s))) : null;
     const footer = h('footer', {},
       h('span', {}, s ? 'Stats from this player’s own demos. ' : null, 'Videos are hosted on ', h('a', { href: 'https://qu.ax', target: '_blank', rel: 'noopener' }, 'qu.ax'), ' and ', h('a', { href: 'https://catbox.moe', target: '_blank', rel: 'noopener' }, 'catbox.moe'), ': if they don’t load, your internet provider may block them (switching your DNS to 1.1.1.1 usually fixes that).'),
-      h('a', { href: GITHUB, target: '_blank', rel: 'noopener' }, 'Made with CS2 DemoLab, free'));
+      h('a', { href: GITHUB, target: '_blank', rel: 'noopener' }, 'Made with Gegenschlag, free'));
     app.replaceChildren(...[hero(head), top, highlights, form, duels, footer].filter(Boolean)); // (null would show as text)
   }
 
@@ -976,13 +976,13 @@
     applyTheme(null);
     app.replaceChildren(h('div', { class: 'empty' },
       h('div', { class: 'ico' }, svg(ICON.film)), h('h1', {}, title), h('p', {}, text),
-      h('p', {}, h('a', { class: 'btn primary', href: GITHUB, target: '_blank', rel: 'noopener' }, 'Get CS2 DemoLab'))));
+      h('p', {}, h('a', { class: 'btn primary', href: GITHUB, target: '_blank', rel: 'noopener' }, 'Get Gegenschlag'))));
   }
 
   async function load() {
     const [c, pick] = location.hash.slice(1).split('!');
     if (c === code && G) return;
-    if (!c) return empty('CS2 highlights', 'Share your best CS2 plays and your stats with one link: CS2 DemoLab records them from your demos and makes this page for you.');
+    if (!c) return empty('CS2 highlights', 'Share your best CS2 plays and your stats with one link: Gegenschlag records them from your demos and makes this page for you.');
     try {
       // A short link names the page's data on catbox (6 letters and digits); a long one carries it.
       G = clean(/^[a-z0-9]{6}$/.test(c) ? await fetchData(c) : await inflate(c));

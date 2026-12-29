@@ -183,7 +183,7 @@ function publishDialog(c) {
       h(
         'li',
         {},
-        'The page wears your DemoLab theme and shows your Overview stats. Your Steam picture and the theme’s picture (team logo or map) are uploaded too, once.'
+        'The page wears your Gegenschlag theme and shows your Overview stats. Your Steam picture and the theme’s picture (team logo or map) are uploaded too, once.'
       ),
       h(
         'li',

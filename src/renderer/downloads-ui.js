@@ -132,7 +132,7 @@ function renderDownloads() {
       h(
         'div',
         {},
-        'Scrimmage and Rush replays are only listed on your private Steam page (Personal Game Data). DemoLab reads its Scrimmage, Rush, Premier, Competitive and Wingman tabs. Sign in once in Steam’s own login window — the app never sees your password.'
+        'Scrimmage and Rush replays are only listed on your private Steam page (Personal Game Data). Gegenschlag reads its Scrimmage, Rush, Premier, Competitive and Wingman tabs. Sign in once in Steam’s own login window — the app never sees your password.'
       )
     ),
     signedIn
@@ -261,7 +261,7 @@ function renderDownloads() {
         { class: 'dl-empty-sub' },
         signedIn
           ? 'Click “Check now” to look for your latest matches.'
-          : 'Sign in once through Steam’s own window to load your Scrimmage, Rush, Premier, Competitive and Wingman match history. DemoLab never sees your password.'
+          : 'Sign in once through Steam’s own window to load your Scrimmage, Rush, Premier, Competitive and Wingman match history. Gegenschlag never sees your password.'
       ),
       h(
         'div',
@@ -281,7 +281,7 @@ function renderDownloads() {
       h(
         'div',
         { class: 'hint' },
-        'Demos download to your CS2 replays folder. DemoLab only reads your own match history and never uploads your demos.'
+        'Demos download to your CS2 replays folder. Gegenschlag only reads your own match history and never uploads your demos.'
       )
     ),
     info

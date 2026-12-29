@@ -584,7 +584,7 @@ function warmupTop(d, actions) {
     if (!hero.matches(':hover')) show((at + 1) % shots.length);
   }, 6000);
   const steps = [
-    ['Start in CS2', 'DemoLab opens Aim Botz on a private server and records the session.'],
+    ['Start in CS2', 'Gegenschlag opens Aim Botz on a private server and records the session.'],
     ['Set up the bots', d.how],
     ['Press Finish', 'Here, or F3 in CS2: your score, reaction times and why you died, read from the demo.']
   ];
@@ -790,7 +790,7 @@ async function openSession(id) {
       ),
       h('span', { class: 'spacer' }),
       e.mapScore != null ? h('div', { class: 'tr-bigscore' }, h('small', {}, 'Map score'), h('b', {}, e.mapScore)) : null,
-      h('div', { class: 'tr-bigscore' }, h('small', {}, 'DemoLab score'), h('b', {}, e.score ?? '—'))
+      h('div', { class: 'tr-bigscore' }, h('small', {}, 'Gegenschlag score'), h('b', {}, e.score ?? '—'))
     ),
     h(
       'div',

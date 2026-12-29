@@ -155,7 +155,7 @@ function renderSettings() {
           ? 'Custom path. Clear the field to return to automatic detection.'
           : e.cs2Dir
             ? 'Auto-detected from Steam. Leave blank to keep automatic detection.'
-            : 'Choose your Counter-Strike Global Offensive folder if DemoLab cannot find it automatically.'
+            : 'Choose your Counter-Strike Global Offensive folder if Gegenschlag cannot find it automatically.'
       ),
       row(
         'Your SteamID64',
@@ -319,7 +319,7 @@ function renderSettings() {
       row(
         'Low-end PC',
         toggle('Low-end mode', st.lowEnd, v => save({ lowEnd: v })),
-        'Reads demos on about 2 cores, one step at a time, using up to 40% less memory. Measuring a match then takes about 2–3 times as long, building its 2D replay about 1.7 times. Fully applies after restarting DemoLab.'
+        'Reads demos on about 2 cores, one step at a time, using up to 40% less memory. Measuring a match then takes about 2–3 times as long, building its 2D replay about 1.7 times. Fully applies after restarting Gegenschlag.'
       )
     ),
 

@@ -137,7 +137,7 @@ test('failure closing Steam does not connect or replace the stored snapshot', as
 test('readStorage refuses while CS2 is running without making a Steam client', async t => {
   const { client, calls } = setup(t, { isGameRunning: () => true, makeUser: () => assert.fail('must not connect') });
   await assert.rejects(client.readStorage(), {
-    message: 'Close CS2 first: reading storage units signs DemoLab in to CS2 and would kick your game.'
+    message: 'Close CS2 first: reading storage units signs Gegenschlag in to CS2 and would kick your game.'
   });
   assert.equal(client.status().busy, false);
   assert.deepEqual(calls, []);
@@ -297,7 +297,7 @@ test('LoggedInElsewhere aborts a pending GC read and preserves the refresh token
   await signIn(client);
   gc.inventory = [{ id: '1', casket_contained_item_count: 1 }];
   gc._send = () => queueMicrotask(() => user.emit('error', { eresult: SteamUser.EResult.LoggedInElsewhere }));
-  await assert.rejects(client.readStorage(), /Steam signed DemoLab out because CS2 started on this account\./);
+  await assert.rejects(client.readStorage(), /Steam signed Gegenschlag out because CS2 started on this account\./);
   assert.deepEqual(calls.slice(-2), [['gamesPlayed', []], ['logOff']]);
   assert.equal(client.status().signedIn, true);
 });

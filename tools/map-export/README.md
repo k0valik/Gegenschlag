@@ -1,16 +1,16 @@
-# DemoLab clip-preview map export helper (Rust)
+# Gegenschlag clip-preview map export helper (Rust)
 
 Local-maintainer tool that turns a CS2 map package (`maps/<map>.vpk`) into a plain glTF `.glb`
 world geometry mesh for the clip-preview blockout workflow. The exported `.glb` is then shrunk by
 FragLight's local `scripts/slim-map.cjs` into the compact S3D2 `map.bin` read by
 `src/lib/clipPreviewMap.js`. See [`tools/map-export/README.md`](README.md).
 
-It is **not** bundled in DemoLab, never included in installers, and never invoked by the app or
+It is **not** bundled in Gegenschlag, never included in installers, and never invoked by the app or
 preview IPC path. No Valve assets are committed.
 
 ## Provenance / license
 
-- This helper is original DemoLab-fork code (maintainer tooling, not shipped in the app).
+- This helper is original Gegenschlag-fork code (maintainer tooling, not shipped in the app).
 - It depends on pinned crates from crates.io (exact versions in `Cargo.toml`; transitive versions
   locked in `Cargo.lock`):
   - [`heatel` 0.2.0](https://github.com/alexstanovoy/heatel) (MIT) — VPK, KV3/vwrld/vwnod and
@@ -85,7 +85,7 @@ node tools/map-export/slim-map.cjs \
   "/tmp/map-export/de_dust2/world.glb" \
   "<mapsRoot>/de_dust2/map.bin"
 
-# 4. Validate with DemoLab's local loader (read-only).
+# 4. Validate with Gegenschlag's local loader (read-only).
 cd "<repo>"
 node scripts/check-clip-preview-map.js --map de_dust2 --maps-root "<mapsRoot>" --json
 ```
@@ -130,4 +130,4 @@ nuke `[-6112.25,-5658.282,-1216]..[6528.75,2494.25,1688.18]` (multi-level vertic
   not testable while `pak01_dir.vpk` is still absent.
 - Source 2 Viewer CLI (`Source2Viewer-CLI`) remains optional for full colored material export; it
   requires the .NET SDK version pinned by VRF's `global.json` (`11.0.100`, `net11.0`) and is not
-  vendored or downloaded by DemoLab.
+  vendored or downloaded by Gegenschlag.

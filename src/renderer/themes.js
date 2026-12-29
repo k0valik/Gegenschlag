@@ -12,10 +12,10 @@
 // install (Settings lets you pick the angle), team themes the team's logo as a neon sign over a pattern
 // (both read from CS2's files by lib/themeArt.js), the others just the pattern.
 const THEMES = [
-  { id: 'demolab', group: 'DemoLab', name: 'DemoLab', base: '#0b0f13', accent: '#2fd8a4', pattern: 'dots' },
-  { id: 'classic', group: 'DemoLab', name: 'Classic', base: '#0a0e16', accent: '#ff9d2e', data: '#4f8dff', pattern: 'grid' },
-  { id: 'midnight', group: 'DemoLab', name: 'Midnight', base: '#0c0b16', accent: '#9d8bff', pattern: 'tri' },
-  { id: 'graphite', group: 'DemoLab', name: 'Graphite', base: '#0e0f11', accent: '#d9dee5', pattern: 'diag' },
+  { id: 'demolab', group: 'Gegenschlag', name: 'Gegenschlag', base: '#0b0f13', accent: '#2fd8a4', pattern: 'dots' },
+  { id: 'classic', group: 'Gegenschlag', name: 'Classic', base: '#0a0e16', accent: '#ff9d2e', data: '#4f8dff', pattern: 'grid' },
+  { id: 'midnight', group: 'Gegenschlag', name: 'Midnight', base: '#0c0b16', accent: '#9d8bff', pattern: 'tri' },
+  { id: 'graphite', group: 'Gegenschlag', name: 'Graphite', base: '#0e0f11', accent: '#d9dee5', pattern: 'diag' },
   // Teams: HLTV's top 15 (October 2026) first, then the other teams CS2 has a logo for.
   { id: 'spirit', group: 'Teams', name: 'Team Spirit', logo: 'spir', base: '#0a0a0b', accent: '#f2f2f2', data: '#a7b0bd', pattern: 'tri' },
   { id: 'vitality', group: 'Teams', name: 'Vitality', logo: 'vita', base: '#0b0a05', accent: '#ffe500', pattern: 'hex' },
@@ -398,8 +398,8 @@ function themeCard() {
       'Colors and a backdrop that moves as you scroll. Map themes use the map’s screenshots and team themes the team’s logo, both from your CS2 install.'
     ),
     ...group(
-      'DemoLab',
-      THEMES.filter(t => t.group === 'DemoLab')
+      'Gegenschlag',
+      THEMES.filter(t => t.group === 'Gegenschlag')
     ),
     ...group(
       'Teams',

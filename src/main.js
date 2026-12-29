@@ -866,7 +866,8 @@ app.whenReady().then(() => {
   steamClient = new SteamClient(app.getPath('userData'), {
     log,
     encrypt: value => {
-      if (!safeStorage.isEncryptionAvailable()) throw new Error('Secure storage is unavailable. DemoLab cannot save your Steam sign-in.');
+      if (!safeStorage.isEncryptionAvailable())
+        throw new Error('Secure storage is unavailable. Gegenschlag cannot save your Steam sign-in.');
       return safeStorage.encryptString(value);
     },
     decrypt: value => safeStorage.decryptString(value),

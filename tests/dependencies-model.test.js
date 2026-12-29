@@ -362,7 +362,7 @@ test('dependency model actions distinguish sidecar updates, future downloads, bu
   assert.deepEqual(Array.from(model.updateCandidates({ summary: data.summary }, null, { capabilities: { builtinDownload: false } })), []);
   assert.deepEqual(Array.from(model.updateCandidates({ summary: data.summary }, ['ffmpeg'])), ['ffmpeg']);
   const report = model.diagnostics(sampleData(), { capabilities: { platform: 'win32' } });
-  assert.match(report, /DemoLab runtime dependencies report/);
+  assert.match(report, /Gegenschlag runtime dependencies report/);
   assert.match(report, /\[geometry\] geometry — missing \(optional\)/);
   assert.match(report, /pinned: 1\.0\.0/);
 });

@@ -62,7 +62,7 @@
 
   function diagnostics() {
     const lines = [
-      'DemoLab parser compatibility report',
+      'Gegenschlag parser compatibility report',
       `Generated: ${new Date().toISOString()}`,
       `Parser: ${data.parser?.source || '?'} (${data.parser?.build || '?'})`,
       ''

@@ -273,16 +273,16 @@ function appUpdateCard() {
       'div',
       { class: 'desc' },
       u.installed === false
-        ? 'DemoLab runs from its source code here, so it can’t replace itself: get new versions with git pull. The check below still shows the latest release.'
-        : 'New versions come from DemoLab’s GitHub releases. They download in the background; the update pill in the top bar shows when one is ready, and clicking it lets you restart, or it installs automatically when you close DemoLab. Your matches, settings and lineups are kept.'
+        ? 'Gegenschlag runs from its source code here, so it can’t replace itself: get new versions with git pull. The check below still shows the latest release.'
+        : 'New versions come from Gegenschlag’s GitHub releases. They download in the background; the update pill in the top bar shows when one is ready, and clicking it lets you restart, or it installs automatically when you close Gegenschlag. Your matches, settings and lineups are kept.'
     ),
-    row('Version', h('div', { class: 'ctl' }, h('span', { class: 'pill' }, `DemoLab ${u.current || '?'}`), ...buttons, status)),
+    row('Version', h('div', { class: 'ctl' }, h('span', { class: 'pill' }, `Gegenschlag ${u.current || '?'}`), ...buttons, status)),
     u.installed === false
       ? null
       : row(
           'Automatic updates',
           toggle('Check and download automatically', auto, v => save({ updates: { auto: v } })),
-          'Looks for a new release when DemoLab starts and every 6 hours. Turned off, use “Check now”.'
+          'Looks for a new release when Gegenschlag starts and every 6 hours. Turned off, use “Check now”.'
         ),
     fresh && u.notes ? row(`What’s new in ${u.latest}`, h('div', { class: 'update-notes' }, plainNotes(u.notes))) : null
   );

@@ -7,7 +7,7 @@ This repository is being consolidated from three old repositories into one monor
 tree is in bootstrap/reorganization phase; see [`docs/plan/README.md`](docs/plan/README.md) for the
 architecture, decisions, migration phases, and open questions.
 
-- App: Electron UI from the old `demo_lab` codebase (rebranding to Gegenschlag in progress).
+- App: Electron UI from the old `demo_lab` codebase (rebranded to Gegenschlag).
 - Rust workspace: `crates/engine`, `crates/recording` (Windows recording), `replay/` (3D viewer),
   `tools/map-export`.
 - Old checkouts (`FragLight`, `demo_lab`, old `Gegenschlag`) are kept locally under ignored
@@ -25,8 +25,8 @@ pnpm start
 - **Electron binary:** pnpm does not install Electron's binary during `pnpm install` in this repo.
   `pnpm start` downloads it automatically on the first run; to fetch it explicitly first:
   `node node_modules/electron/install.js`. (`electron-builder` downloads its own copy for packaging.)
-- **Windows:** `Start DemoLab.bat` still works as a convenience launcher (path/name is legacy;
-  `pnpm start` is the canonical command). It installs `node_modules` and Electron on first use.
+- **Windows:** `Start Gegenschlag.bat` is a convenience launcher that installs `node_modules` and
+  Electron on first use (`pnpm start` is the canonical command).
 - **Linux sandbox note:** in restricted/unprivileged environments Electron may abort with a
   `chrome-sandbox` SUID error. For local development use `pnpm exec electron . --no-sandbox` (not for
   packaged builds).

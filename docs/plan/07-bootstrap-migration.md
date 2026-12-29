@@ -32,7 +32,7 @@ leave a buildable/testable checkpoint where practical. Delete/archive before upg
   rewired to the workspace binary/fixture layout.
 - Parser pin bumped `@laihoe/demoparser2` 0.42.0 → 0.42.3 after UI verification showed the
   published 0.42.0 npm binary rejecting current CS2 (patch 14202) GOTV demos; 0.42.3 parses the full
-  17-demo local corpus healthy. Rebranding cleanup (visible DemoLab naming/title strings) remains.
+  17-demo local corpus healthy. Rebranding cleanup (visible DemoLab naming/title strings) is done.
 
 ## Phase 0 — Decisions and reference inventory (current)
 

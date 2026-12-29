@@ -1,5 +1,5 @@
 {
-  "_readme": "DemoLab English + Hungarian word file. Edit the 'hu' text to fix a translation. Keep {placeholders} unchanged. 'en' is the source string the app looks up; keys are stable and should not be renamed. 'note' explains Hunglish/CS2 terms or ambiguous contexts. See _glossary for the shared CS2 vocabulary.",
+  "_readme": "Gegenschlag English + Hungarian word file. Edit the 'hu' text to fix a translation. Keep {placeholders} unchanged. 'en' is the source string the app looks up; keys are stable and should not be renamed. 'note' explains Hunglish/CS2 terms or ambiguous contexts. See _glossary for the shared CS2 vocabulary.",
   "_glossary": [
     {
       "term": "Highlights",
@@ -129,8 +129,8 @@
       "note": "Top bar gear button"
     },
     "github": {
-      "en": "DemoLab on GitHub",
-      "hu": "DemoLab a GitHubon",
+      "en": "Gegenschlag on GitHub",
+      "hu": "Gegenschlag a GitHubon",
       "note": "GitHub icon tooltip"
     },
     "playerSearchTitle": {
@@ -421,8 +421,8 @@
       "hu": "Új meccsek"
     },
     "a_demo_that_arrives_while_demolab_is_open_from_the_d": {
-      "en": "A demo that arrives while DemoLab is open (from the Downloads tab, CS2 or a copy into a demo folder), or since it was last open, is read straight away. While CS2 is running this runs at low priority on fewer cores.",
-      "hu": "Az új demo, ami DemoLab nyitva léte alatt érkezik (a Letöltések fülről, CS2-ből vagy egy demó mappába másolva), vagy az utolsó indítás óta megjelent, azonnal beolvasásra kerül. Amíg a CS2 fut, ez alacsony prioritással, kevesebb magon fut."
+      "en": "A demo that arrives while Gegenschlag is open (from the Downloads tab, CS2 or a copy into a demo folder), or since it was last open, is read straight away. While CS2 is running this runs at low priority on fewer cores.",
+      "hu": "Az új demo, ami Gegenschlag nyitva léte alatt érkezik (a Letöltések fülről, CS2-ből vagy egy demó mappába másolva), vagy az utolsó indítás óta megjelent, azonnal beolvasásra kerül. Amíg a CS2 fut, ez alacsony prioritással, kevesebb magon fut."
     },
     "read_new_matches": {
       "en": "Read new matches",
@@ -533,8 +533,8 @@
       "hu": "Low-end mód"
     },
     "reads_demos_on_about_2_cores_one_step_at_a_time_usin": {
-      "en": "Reads demos on about 2 cores, one step at a time, using up to 40% less memory. Measuring a match then takes about 2–3 times as long, building its 2D replay about 1.7 times. Fully applies after restarting DemoLab.",
-      "hu": "Kb. 2 magon, egyszerre egy lépésben olvassa a demókat, legfeljebb 40%-kal kevesebb memóriát használva. Egy meccs mérése így kb. 2–3-szor, a 2D replay építése kb. 1,7-szer tovább tart. Teljesen DemoLab újraindítása után lép életbe."
+      "en": "Reads demos on about 2 cores, one step at a time, using up to 40% less memory. Measuring a match then takes about 2–3 times as long, building its 2D replay about 1.7 times. Fully applies after restarting Gegenschlag.",
+      "hu": "Kb. 2 magon, egyszerre egy lépésben olvassa a demókat, legfeljebb 40%-kal kevesebb memóriát használva. Egy meccs mérése így kb. 2–3-szor, a 2D replay építése kb. 1,7-szer tovább tart. Teljesen Gegenschlag újraindítása után lép életbe."
     },
     "advanced_timing_commands": {
       "en": "Advanced timing & commands",
@@ -633,16 +633,16 @@
       "hu": "Automatikus ellenőrzés és letöltés"
     },
     "looks_for_a_new_release_when_demolab_starts_and_ever": {
-      "en": "Looks for a new release when DemoLab starts and every 6 hours. Turned off, use “Check now”.",
-      "hu": "Új kiadást keres a DemoLab indulásakor és 6 óránként. Kikapcsolva használd az „Ellenőrzés most” gombot."
+      "en": "Looks for a new release when Gegenschlag starts and every 6 hours. Turned off, use “Check now”.",
+      "hu": "Új kiadást keres a Gegenschlag indulásakor és 6 óránként. Kikapcsolva használd az „Ellenőrzés most” gombot."
     },
     "demolab_runs_from_its_source_code_here_so_it_can_t_r": {
-      "en": "DemoLab runs from its source code here, so it can’t replace itself: get new versions with git pull. The check below still shows the latest release.",
-      "hu": "A DemoLab itt forráskódból fut, ezért nem tudja magát lecserélni: az új verziókat git pull-lal szerezd be. Az alábbi ellenőrzés így is megmutatja a legújabb kiadást."
+      "en": "Gegenschlag runs from its source code here, so it can’t replace itself: get new versions with git pull. The check below still shows the latest release.",
+      "hu": "A Gegenschlag itt forráskódból fut, ezért nem tudja magát lecserélni: az új verziókat git pull-lal szerezd be. Az alábbi ellenőrzés így is megmutatja a legújabb kiadást."
     },
     "new_versions_come_from_demolab_s_github_releases_the": {
-      "en": "New versions come from DemoLab’s GitHub releases. They download in the background; the update pill in the top bar shows when one is ready, and clicking it lets you restart. With Automatic updates on, it also installs automatically when you close DemoLab. Your matches, settings and lineups are kept.",
-      "hu": "Az új verziók a DemoLab GitHub kiadásaiból jönnek. Háttérben letöltődnek; a felső sáv frissítésjelzője mutatja, amikor készen áll, és kattintva újraindíthatod. Bekapcsolt automatikus frissítések esetén bezáráskor automatikusan is települ. A meccseid, beállításaid és lineupjaid megmaradnak."
+      "en": "New versions come from Gegenschlag’s GitHub releases. They download in the background; the update pill in the top bar shows when one is ready, and clicking it lets you restart. With Automatic updates on, it also installs automatically when you close Gegenschlag. Your matches, settings and lineups are kept.",
+      "hu": "Az új verziók a Gegenschlag GitHub kiadásaiból jönnek. Háttérben letöltődnek; a felső sáv frissítésjelzője mutatja, amikor készen áll, és kattintva újraindíthatod. Bekapcsolt automatikus frissítések esetén bezáráskor automatikusan is települ. A meccseid, beállításaid és lineupjaid megmaradnak."
     },
     "up_to_date_latest_release_is_var": {
       "en": "Up to date (latest release is {version})",
@@ -653,16 +653,16 @@
       "hu": "Naprakész (még nincs közzétett kiadás)"
     },
     "demolab_var_is_available": {
-      "en": "DemoLab {version} is available",
-      "hu": "DemoLab {version} elérhető"
+      "en": "Gegenschlag {version} is available",
+      "hu": "Gegenschlag {version} elérhető"
     },
     "downloading_demolab_var_var": {
-      "en": "Downloading DemoLab {version}… {percent}%",
-      "hu": "DemoLab {version} letöltése… {percent}%"
+      "en": "Downloading Gegenschlag {version}… {percent}%",
+      "hu": "Gegenschlag {version} letöltése… {percent}%"
     },
     "demolab_var_is_downloaded_and_ready_to_install": {
-      "en": "DemoLab {version} is downloaded and ready to install",
-      "hu": "DemoLab {version} letöltve, telepítésre kész"
+      "en": "Gegenschlag {version} is downloaded and ready to install",
+      "hu": "Gegenschlag {version} letöltve, telepítésre kész"
     },
     "last_try_failed_var": {
       "en": "last try failed: {error}",
@@ -685,16 +685,16 @@
       "hu": "Mi új a {version} verzióban"
     },
     "demolab_var_is_downloaded_click_to_restart_demolab_a": {
-      "en": "DemoLab {version} is downloaded and verified. Click to restart and install it now; with Automatic updates on, it also installs when you close DemoLab.",
-      "hu": "A DemoLab {version} letöltődött és ellenőrizve van. Kattints az újraindításhoz és az azonnali telepítéshez; bekapcsolt automatikus frissítések esetén bezáráskor is települ."
+      "en": "Gegenschlag {version} is downloaded and verified. Click to restart and install it now; with Automatic updates on, it also installs when you close Gegenschlag.",
+      "hu": "A Gegenschlag {version} letöltődött és ellenőrizve van. Kattints az újraindításhoz és az azonnali telepítéshez; bekapcsolt automatikus frissítések esetén bezáráskor is települ."
     },
     "demolab_var_is_ready_click_restart_to_update_in_the_": {
-      "en": "DemoLab {version} is ready — click “Restart to update” in the top bar; with Automatic updates on, it installs when you close DemoLab.",
-      "hu": "A DemoLab {version} készen áll — kattints a „Újraindítás frissítéshez” gombra a felső sávban; bekapcsolt automatikus frissítések esetén bezáráskor települ."
+      "en": "Gegenschlag {version} is ready — click “Restart to update” in the top bar; with Automatic updates on, it installs when you close Gegenschlag.",
+      "hu": "A Gegenschlag {version} készen áll — kattints a „Újraindítás frissítéshez” gombra a felső sávban; bekapcsolt automatikus frissítések esetén bezáráskor települ."
     },
     "installing_demolab_var_it_starts_again_in_a_few_seco": {
-      "en": "Installing DemoLab {version}… it starts again in a few seconds.",
-      "hu": "DemoLab {version} telepítése… néhány másodperc múlva újraindul."
+      "en": "Installing Gegenschlag {version}… it starts again in a few seconds.",
+      "hu": "Gegenschlag {version} telepítése… néhány másodperc múlva újraindul."
     },
     "update": {
       "en": "Update",
@@ -713,32 +713,32 @@
       "hu": "Frissítés… {percent}%"
     },
     "update_available_pill_title": {
-      "en": "DemoLab {version} is available. Click for details.",
-      "hu": "A DemoLab {version} elérhető. Kattints a részletekért."
+      "en": "Gegenschlag {version} is available. Click for details.",
+      "hu": "A Gegenschlag {version} elérhető. Kattints a részletekért."
     },
     "update_downloading_pill_title": {
-      "en": "Downloading DemoLab {version}… {percent}% — click for details.",
-      "hu": "DemoLab {version} letöltése… {percent}% — kattints a részletekért."
+      "en": "Downloading Gegenschlag {version}… {percent}% — click for details.",
+      "hu": "Gegenschlag {version} letöltése… {percent}% — kattints a részletekért."
     },
     "update_dialog_title": {
-      "en": "Update DemoLab to {version}?",
-      "hu": "Frissítsük a DemoLabot {version} verzióra?"
+      "en": "Update Gegenschlag to {version}?",
+      "hu": "Frissítsük a Gegenschlagot {version} verzióra?"
     },
     "update_ready_detail": {
-      "en": "The update is downloaded and verified. Restart DemoLab to install it now; with Automatic updates on, it also installs when you close DemoLab.",
-      "hu": "A frissítés letöltődött és ellenőrizve van. Indítsd újra a DemoLabot a mostani telepítéshez; bekapcsolt automatikus frissítések esetén bezáráskor is települ."
+      "en": "The update is downloaded and verified. Restart Gegenschlag to install it now; with Automatic updates on, it also installs when you close Gegenschlag.",
+      "hu": "A frissítés letöltődött és ellenőrizve van. Indítsd újra a Gegenschlagot a mostani telepítéshez; bekapcsolt automatikus frissítések esetén bezáráskor is települ."
     },
     "update_available_detail": {
-      "en": "The installer is verified against GitHub’s SHA-256 before installation. Once downloaded you can restart to install it; with Automatic updates on, it also installs when you close DemoLab. Your matches, settings and lineups are kept.",
+      "en": "The installer is verified against GitHub’s SHA-256 before installation. Once downloaded you can restart to install it; with Automatic updates on, it also installs when you close Gegenschlag. Your matches, settings and lineups are kept.",
       "hu": "A telepítőt telepítés előtt a GitHub SHA-256 ellenőrzőösszege alapján ellenőrizzük. Letöltés után újraindítva telepítheted; bekapcsolt automatikus frissítések esetén bezáráskor is települ. A meccseid, beállításaid és lineupjaid megmaradnak."
     },
     "update_downloading_detail": {
-      "en": "You can keep using DemoLab while the update downloads. Once verified, restart to install it; with Automatic updates on, it also installs when you close DemoLab.",
-      "hu": "Amíg a frissítés töltődik, nyugodtan használhatod a DemoLabot. Miután ellenőrzött, indítsd újra a telepítéshez; bekapcsolt automatikus frissítések esetén bezáráskor is települ."
+      "en": "You can keep using Gegenschlag while the update downloads. Once verified, restart to install it; with Automatic updates on, it also installs when you close Gegenschlag.",
+      "hu": "Amíg a frissítés töltődik, nyugodtan használhatod a Gegenschlagot. Miután ellenőrzött, indítsd újra a telepítéshez; bekapcsolt automatikus frissítések esetén bezáráskor is települ."
     },
     "update_error_detail": {
-      "en": "DemoLab could not check for updates. Try again in a moment.",
-      "hu": "A DemoLab nem tudta ellenőrizni a frissítéseket. Próbáld újra egy kicsit később."
+      "en": "Gegenschlag could not check for updates. Try again in a moment.",
+      "hu": "A Gegenschlag nem tudta ellenőrizni a frissítéseket. Próbáld újra egy kicsit később."
     },
     "download_update": {
       "en": "Download update",
@@ -1321,8 +1321,8 @@
       "hu": "Dupla klikk az átnevezéshez"
     },
     "rename_this_match_only_in_demolab_the_file_keeps_its": {
-      "en": "Rename this match (only in DemoLab, the file keeps its name)",
-      "hu": "Meccs átnevezése (csak DemoLabban, a fájl neve marad)"
+      "en": "Rename this match (only in Gegenschlag, the file keeps its name)",
+      "hu": "Meccs átnevezése (csak Gegenschlagban, a fájl neve marad)"
     },
     "rush_match": {
       "en": "Rush match",
@@ -1779,8 +1779,8 @@
       "hu": "Az automatikus az ablakot követi: nagy képernyőkön minden nagyobb, 2560 × 1440-en kb. 30%-kal, 3840 × 2160-on 80%-kal."
     },
     "demolab": {
-      "en": "DemoLab",
-      "hu": "DemoLab"
+      "en": "Gegenschlag",
+      "hu": "Gegenschlag"
     },
     "classic": {
       "en": "Classic",
@@ -1929,8 +1929,8 @@
       "hu": "Nincs bejelentkezve"
     },
     "scrimmage_and_rush_replays_are_only_listed_on_your_p": {
-      "en": "Scrimmage and Rush replays are only listed on your private Steam page (Personal Game Data). DemoLab reads its Scrimmage, Rush, Premier, Competitive and Wingman tabs. Sign in once in Steam’s own login window — the app never sees your password.",
-      "hu": "A Scrimmage és Rush replayek csak a privát Steam oldaladon (Personal Game Data) látszanak. A DemoLab a Scrimmage, Rush, Premier, Competitive és Wingman füleket olvassa. Jelentkezz be egyszer a Steam saját bejelentkező ablakában — az app soha nem látja a jelszavadat."
+      "en": "Scrimmage and Rush replays are only listed on your private Steam page (Personal Game Data). Gegenschlag reads its Scrimmage, Rush, Premier, Competitive and Wingman tabs. Sign in once in Steam’s own login window — the app never sees your password.",
+      "hu": "A Scrimmage és Rush replayek csak a privát Steam oldaladon (Personal Game Data) látszanak. A Gegenschlag a Scrimmage, Rush, Premier, Competitive és Wingman füleket olvassa. Jelentkezz be egyszer a Steam saját bejelentkező ablakában — az app soha nem látja a jelszavadat."
     },
     "valve_match_list": {
       "en": "Valve match list",
@@ -5298,8 +5298,8 @@
       "hu": "Bárki megnézheti, aki az oldalad linkjével rendelkezik"
     },
     "the_page_wears_your_demolab_theme_and_shows_your_ove": {
-      "en": "The page wears your DemoLab theme and shows your Overview stats. Your Steam picture and the theme’s picture (team logo or map) are uploaded too, once.",
-      "hu": "Az oldal a DemoLab témádat viseli és az Áttekintés statisztikáidat mutatja. A Steam képed és a téma képe (csapat logó vagy térkép) is feltöltődik egyszer."
+      "en": "The page wears your Gegenschlag theme and shows your Overview stats. Your Steam picture and the theme’s picture (team logo or map) are uploaded too, once.",
+      "hu": "Az oldal a Gegenschlag témádat viseli és az Áttekintés statisztikáidat mutatja. A Steam képed és a téma képe (csapat logó vagy térkép) is feltöltődik egyszer."
     },
     "qu_ax_keeps_the_video_for_good_catbox_keeps_files_as": {
       "en": "qu.ax keeps the video for good. Catbox keeps files as long as someone watches them now and then (it deletes them after 2 years without views).",
@@ -8288,8 +8288,8 @@
       "hu": " · olvasva: {date}"
     },
     "the_most_valuable_items_are_priced_from_what_they_so": {
-      "en": "The most valuable items are priced from what they sold for on Steam (one item every few seconds, so Steam doesn’t block DemoLab)",
-      "hu": "A legértékesebb tárgyak ára a Steamen elért eladási árakból származik (néhány másodpercenként egy tárgy, hogy a Steam ne blokkolja a DemoLabot)"
+      "en": "The most valuable items are priced from what they sold for on Steam (one item every few seconds, so Steam doesn’t block Gegenschlag)",
+      "hu": "A legértékesebb tárgyak ára a Steamen elért eladási árakból származik (néhány másodpercenként egy tárgy, hogy a Steam ne blokkolja a Gegenschlagot)"
     },
     "signing_in_to_cs2": {
       "en": "Signing in to CS2…",
@@ -8332,7 +8332,7 @@
       "hu": "Előbb zárd be a CS2-t: a tároló egységek olvasása kirúgna a játékból"
     },
     "forget_the_steam_sign_in_demolab_keeps_for_storage_u": {
-      "en": "Forget the Steam sign-in DemoLab keeps for storage units",
+      "en": "Forget the Steam sign-in Gegenschlag keeps for storage units",
       "hu": "A tároló egységekhez tartott Steam bejelentkezés elfelejtése"
     },
     "steam_account_name_not_your_profile_name": {
@@ -8380,8 +8380,8 @@
       "hu": "Bejelentkezve Steamba: {name}"
     },
     "steam_shows_what_is_inside_storage_units_to_cs2_alon": {
-      "en": "Steam shows what is inside storage units to CS2 alone, so this sign-in is the only way to count them. DemoLab reads them like a second PC would.",
-      "hu": "A Steam csak a CS2-nek mutatja meg, mi van a tároló egységekben, ezért ez a bejelentkezés az egyetlen mód a megszámolásukra. A DemoLab úgy olvassa őket, mint egy második PC."
+      "en": "Steam shows what is inside storage units to CS2 alone, so this sign-in is the only way to count them. Gegenschlag reads them like a second PC would.",
+      "hu": "A Steam csak a CS2-nek mutatja meg, mi van a tároló egységekben, ezért ez a bejelentkezés az egyetlen mód a megszámolásukra. A Gegenschlag úgy olvassa őket, mint egy második PC."
     },
     "this_is_optional": {
       "en": "This is optional.",
@@ -8392,8 +8392,8 @@
       "hu": " Az inventoryd, az értéke és minden más az Inventory oldalon bejelentkezés nélkül is működik. Csak a tároló egységeid tartalmához kell."
     },
     "your_password_goes_to_steam_only_and_is_never_saved_": {
-      "en": "Your password goes to Steam only and is never saved. DemoLab keeps a sign-in token, encrypted by Windows, until you sign out.",
-      "hu": "A jelszavad csak a Steamhez megy, és soha nem mentődik el. A DemoLab egy bejelentkezési tokent tart, Windowson titkosítva, amíg ki nem jelentkezel."
+      "en": "Your password goes to Steam only and is never saved. Gegenschlag keeps a sign-in token, encrypted by Windows, until you sign out.",
+      "hu": "A jelszavad csak a Steamhez megy, és soha nem mentődik el. A Gegenschlag egy bejelentkezési tokent tart, Windowson titkosítva, amíg ki nem jelentkezel."
     },
     "storage_units_are_only_read_when_you_ask_and_never_w": {
       "en": "Storage units are only read when you ask, and never while CS2 is running (it would kick your game).",
@@ -8660,8 +8660,8 @@
       "hu": "Ezek a tárgyak saját Steam Market eladásaikból árazódnak az elmúlt napból (ritkán eladott tárgyaknál az elmúlt hétből). A többi az árlistát használja."
     },
     "a_point_is_added_each_time_demolab_reads_this_invent": {
-      "en": "A point is added each time DemoLab reads this inventory (at most one an hour)",
-      "hu": "Minden alkalommal pont kerül hozzá, amikor a DemoLab beolvassa ezt az inventoryt (legfeljebb óránként egy)"
+      "en": "A point is added each time Gegenschlag reads this inventory (at most one an hour)",
+      "hu": "Minden alkalommal pont kerül hozzá, amikor a Gegenschlag beolvassa ezt az inventoryt (legfeljebb óránként egy)"
     },
     "since_the_point_before": {
       "en": "Since the point before",
@@ -8692,8 +8692,8 @@
       "hu": "A tároló egységek tartalma csak a tulajdonosának látható, és nincs beszámítva."
     },
     "optional_steam_shows_what_is_inside_storage_units_to": {
-      "en": "Optional. Steam shows what is inside storage units to CS2 alone, so signing in here is the only way to read them. DemoLab then reads them like a second PC, only when you ask. Close CS2 first: reading them would kick your game.",
-      "hu": "Opcionális. A Steam csak a CS2-nek mutatja meg a tároló egységek tartalmát, ezért itt bejelentkezni az egyetlen mód az olvasásukra. A DemoLab utána úgy olvassa őket, mint egy második PC, csak amikor kéred. Előbb zárd be a CS2-t: az olvasás kirúgna a játékból."
+      "en": "Optional. Steam shows what is inside storage units to CS2 alone, so signing in here is the only way to read them. Gegenschlag then reads them like a second PC, only when you ask. Close CS2 first: reading them would kick your game.",
+      "hu": "Opcionális. A Steam csak a CS2-nek mutatja meg a tároló egységek tartalmát, ezért itt bejelentkezni az egyetlen mód az olvasásukra. A Gegenschlag utána úgy olvassa őket, mint egy második PC, csak amikor kéred. Előbb zárd be a CS2-t: az olvasás kirúgna a játékból."
     },
     "not_counted_sign_in_to_steam_to_read_what_is_inside_": {
       "en": "Not counted. Sign in to Steam to read what is inside them.",
@@ -9348,8 +9348,8 @@
       "hu": "Térkép score"
     },
     "demolab_score": {
-      "en": "DemoLab score",
-      "hu": "DemoLab score"
+      "en": "Gegenschlag score",
+      "hu": "Gegenschlag score"
     },
     "kills_deaths": {
       "en": "Kills / deaths",
@@ -9672,8 +9672,8 @@
       "hu": "Kattints a nagyításhoz"
     },
     "demolab_opens_aim_botz_on_a_private_server_and_recor": {
-      "en": "DemoLab opens Aim Botz on a private server and records the session.",
-      "hu": "A DemoLab privát szerveren megnyitja az Aim Botzot, és rögzíti a sessiont."
+      "en": "Gegenschlag opens Aim Botz on a private server and records the session.",
+      "hu": "A Gegenschlag privát szerveren megnyitja az Aim Botzot, és rögzíti a sessiont."
     },
     "set_up_the_bots": {
       "en": "Set up the bots",
@@ -10340,8 +10340,8 @@
       "hu": "A HLAE frissítése előtt zárd be a CS2-t."
     },
     "demolab_is_still_reading_a_new_match_try_again_in_a_": {
-      "en": "DemoLab is still reading a new match. Try again in a moment.",
-      "hu": "A DemoLab még egy új meccset olvas. Próbáld újra egy pillanat múlva."
+      "en": "Gegenschlag is still reading a new match. Try again in a moment.",
+      "hu": "A Gegenschlag még egy új meccset olvas. Próbáld újra egy pillanat múlva."
     },
     "a_recording_is_already_running": {
       "en": "A recording is already running.",
@@ -10436,8 +10436,8 @@
       "hu": "Válassz legalább 2 klipet."
     },
     "secure_storage_is_unavailable_demolab_cannot_save_yo": {
-      "en": "Secure storage is unavailable. DemoLab cannot save your Steam sign-in.",
-      "hu": "A biztonságos tároló nem elérhető. A DemoLab nem tudja elmenteni a Steam bejelentkezésedet."
+      "en": "Secure storage is unavailable. Gegenschlag cannot save your Steam sign-in.",
+      "hu": "A biztonságos tároló nem elérhető. A Gegenschlag nem tudja elmenteni a Steam bejelentkezésedet."
     },
     "could_not_read_this_demo_var": {
       "en": "Could not read this demo: {error}",
@@ -10484,8 +10484,8 @@
       "hu": "{n} / {total} halál: {hint}"
     },
     "open_it_in_demolab": {
-      "en": "Open it in DemoLab",
-      "hu": "Nyisd meg a DemoLabban"
+      "en": "Open it in Gegenschlag",
+      "hu": "Nyisd meg a Gegenschlagban"
     },
     "died_alone": {
       "en": "died alone",
@@ -10660,8 +10660,8 @@
       "hu": "Az a kép túl nagy (legfeljebb 25 MB)."
     },
     "no_demolab_lineup_code_found_codes_start_with_dlu2_o": {
-      "en": "No DemoLab lineup code found. Codes start with DLU2- (or DLU1- for long ones).",
-      "hu": "Nem található DemoLab lineup kód. A kódok DLU2- kezdetűek (vagy DLU1- a hosszúakhoz)."
+      "en": "No Gegenschlag lineup code found. Codes start with DLU2- (or DLU1- for long ones).",
+      "hu": "Nem található Gegenschlag lineup kód. A kódok DLU2- kezdetűek (vagy DLU1- a hosszúakhoz)."
     },
     "this_code_is_incomplete_or_damaged_copy_it_again_all": {
       "en": "This code is incomplete or damaged. Copy it again, all of it.",
@@ -10938,8 +10938,8 @@
       "hu": "Csomagolt HLAE {version} telepítése…"
     },
     "demolab_var_is_downloaded_click_to_restart_demolab_a": {
-      "en": "DemoLab {version} is downloaded. Click to restart DemoLab and install it now, or it installs when you close DemoLab.",
-      "hu": "A DemoLab {version} letöltődött. Kattints a DemoLab újraindításához és az azonnali telepítéshez, vagy bezáráskor települ."
+      "en": "Gegenschlag {version} is downloaded. Click to restart Gegenschlag and install it now, or it installs when you close Gegenschlag.",
+      "hu": "A Gegenschlag {version} letöltődött. Kattints a Gegenschlag újraindításához és az azonnali telepítéshez, vagy bezáráskor települ."
     },
     "filter_matches_var_active": {
       "en": "Filter matches ({n} active)",
@@ -11330,8 +11330,8 @@
       "hu": "Bárki megnézheti, aki az oldalad linkjével rendelkezik"
     },
     "the_page_wears_your_demolab_theme_and_shows_your_ove": {
-      "en": "The page wears your DemoLab theme and shows your Overview stats. Your Steam picture and the theme’s picture (team logo or map) are uploaded too, once.",
-      "hu": "Az oldal a DemoLab témádat viseli és az Áttekintés statisztikáidat mutatja. A Steam képed és a téma képe (csapat logó vagy térkép) is feltöltődik egyszer."
+      "en": "The page wears your Gegenschlag theme and shows your Overview stats. Your Steam picture and the theme’s picture (team logo or map) are uploaded too, once.",
+      "hu": "Az oldal a Gegenschlag témádat viseli és az Áttekintés statisztikáidat mutatja. A Steam képed és a téma képe (csapat logó vagy térkép) is feltöltődik egyszer."
     },
     "qu_ax_keeps_the_video_for_good_catbox_keeps_files_as": {
       "en": "qu.ax keeps the video for good. Catbox keeps files as long as someone watches them now and then (it deletes them after 2 years without views).",
@@ -11903,12 +11903,12 @@
       "hu": "Demó parser figyelmeztetés"
     },
     "summary": {
-      "en": "Some demos may not have been read correctly. CS2 may have updated and DemoLab’s parser may need an update. Send these details to k0valik.",
-      "hu": "Lehet, hogy néhány demót nem sikerült megfelelően beolvasni. A CS2 frissülhetett, és a DemoLab parserének frissítésre lehet szüksége. Küldd el ezeket a részleteket k0valiknak."
+      "en": "Some demos may not have been read correctly. CS2 may have updated and Gegenschlag’s parser may need an update. Send these details to k0valik.",
+      "hu": "Lehet, hogy néhány demót nem sikerült megfelelően beolvasni. A CS2 frissülhetett, és a Gegenschlag parserének frissítésre lehet szüksége. Küldd el ezeket a részleteket k0valiknak."
     },
     "notify": {
-      "en": "A demo may not have been read correctly. CS2 may have updated — DemoLab’s parser may need an update.",
-      "hu": "Lehet, hogy egy demót nem sikerült megfelelően beolvasni. A CS2 frissülhetett – a DemoLab parserének frissítésre lehet szüksége."
+      "en": "A demo may not have been read correctly. CS2 may have updated — Gegenschlag’s parser may need an update.",
+      "hu": "Lehet, hogy egy demót nem sikerült megfelelően beolvasni. A CS2 frissülhetett – a Gegenschlag parserének frissítésre lehet szüksége."
     },
     "toast": {
       "en": "A demo may not have been read correctly. Check the parser warning in the top bar.",
@@ -12409,8 +12409,8 @@
       "hu": "Nem található"
     },
     "p2_choose_your_counter_strike_global_offensive_folder_if_d": {
-      "en": "Choose your Counter-Strike Global Offensive folder if DemoLab cannot find it automatically.",
-      "hu": "Válaszd ki a Counter-Strike Global Offensive mappát, ha a DemoLab nem találja meg automatikusan."
+      "en": "Choose your Counter-Strike Global Offensive folder if Gegenschlag cannot find it automatically.",
+      "hu": "Válaszd ki a Counter-Strike Global Offensive mappát, ha a Gegenschlag nem találja meg automatikusan."
     },
     "p2_custom_path_clear_the_field_to_return_to_automatic_dete": {
       "en": "Custom path. Clear the field to return to automatic detection.",
@@ -12425,12 +12425,12 @@
       "hu": "Indítsd el az ellenőrzést a legújabb meccseidért."
     },
     "p2_sign_in_once_through_steam_s_own_window_to_load_your_sc": {
-      "en": "Sign in once through Steam’s own window to load your Scrimmage, Rush, Premier, Competitive and Wingman match history. DemoLab never sees your password.",
-      "hu": "Jelentkezz be egyszer a Steam saját ablakában, hogy betöltődjön a Scrimmage, Rush, Premier, Competitive és Wingman meccstörténeted. A DemoLab soha nem látja a jelszavadat."
+      "en": "Sign in once through Steam’s own window to load your Scrimmage, Rush, Premier, Competitive and Wingman match history. Gegenschlag never sees your password.",
+      "hu": "Jelentkezz be egyszer a Steam saját ablakában, hogy betöltődjön a Scrimmage, Rush, Premier, Competitive és Wingman meccstörténeted. A Gegenschlag soha nem látja a jelszavadat."
     },
     "p2_demos_download_to_your_cs2_replays_folder_demolab_only_": {
-      "en": "Demos download to your CS2 replays folder. DemoLab only reads your own match history and never uploads your demos.",
-      "hu": "A demók a CS2 replays mappádba töltődnek le. A DemoLab csak a saját meccstörténetedet olvassa, és soha nem tölt fel demókat."
+      "en": "Demos download to your CS2 replays folder. Gegenschlag only reads your own match history and never uploads your demos.",
+      "hu": "A demók a CS2 replays mappádba töltődnek le. A Gegenschlag csak a saját meccstörténetedet olvassa, és soha nem tölt fel demókat."
     },
     "p2_custom_path": {
       "en": "Custom path",
@@ -12676,8 +12676,8 @@
       "hu": "Beépített presetek"
     },
     "builtin_hint": {
-      "en": "Read-only looks that ship with DemoLab.",
-      "hu": "Csak olvasható megjelenések, amelyek a DemoLabbal érkeznek."
+      "en": "Read-only looks that ship with Gegenschlag.",
+      "hu": "Csak olvasható megjelenések, amelyek a Gegenschlaggal érkeznek."
     },
     "custom_presets": {
       "en": "Custom presets",
@@ -13610,8 +13610,8 @@
       "hu": "Rendben"
     },
     "status_bundled": {
-      "en": "Bundled with DemoLab",
-      "hu": "A DemoLabbal csomagolva"
+      "en": "Bundled with Gegenschlag",
+      "hu": "A Gegenschlaggal csomagolva"
     },
     "status_managed": {
       "en": "Managed install",
@@ -13678,8 +13678,8 @@
       "hu": "Jelen van · verzió nem ellenőrzött"
     },
     "provenance_bundled": {
-      "en": "Included with DemoLab",
-      "hu": "A DemoLabbal együtt érkezik"
+      "en": "Included with Gegenschlag",
+      "hu": "A Gegenschlaggal együtt érkezik"
     },
     "provenance_managed": {
       "en": "Sidecar-managed download",
@@ -13730,8 +13730,8 @@
       "hu": "Útvonal"
     },
     "label_pinned_by": {
-      "en": "Pinned by DemoLab {version}",
-      "hu": "A DemoLab {version} rögzíti"
+      "en": "Pinned by Gegenschlag {version}",
+      "hu": "A Gegenschlag {version} rögzíti"
     },
     "label_group_summary": {
       "en": "{ready} ready · {attention} need attention",
@@ -13774,12 +13774,12 @@
       "hu": "Blokkolva: {reason}"
     },
     "action_bundled_note": {
-      "en": "Included with DemoLab — update or reinstall the app to repair.",
-      "hu": "A DemoLabbal együtt érkezik — javításhoz frissítsd vagy telepítsd újra az alkalmazást."
+      "en": "Included with Gegenschlag — update or reinstall the app to repair.",
+      "hu": "A Gegenschlaggal együtt érkezik — javításhoz frissítsd vagy telepítsd újra az alkalmazást."
     },
     "action_external_note": {
-      "en": "Not downloaded by DemoLab; install or configure it externally.",
-      "hu": "A DemoLab nem tölti le; telepítsd vagy állítsd be külsőleg."
+      "en": "Not downloaded by Gegenschlag; install or configure it externally.",
+      "hu": "A Gegenschlag nem tölti le; telepítsd vagy állítsd be külsőleg."
     },
     "action_future_note": {
       "en": "Automatic download is not available yet; no network request is made.",
@@ -13790,8 +13790,8 @@
       "hu": "Függőségek"
     },
     "center_release": {
-      "en": "Pinned by DemoLab {version}",
-      "hu": "A DemoLab {version} rögzíti"
+      "en": "Pinned by Gegenschlag {version}",
+      "hu": "A Gegenschlag {version} rögzíti"
     },
     "center_checked_at": {
       "en": "Last local check: {time}",
@@ -13826,8 +13826,8 @@
       "hu": "Bezárás"
     },
     "consent_note": {
-      "en": "Dependencies are checked locally. Downloads happen only after you click an Install/Update button and only from the exact pinned sources shown here, verified by size and SHA-256 into DemoLab's managed app-data folder. Nothing is downloaded automatically.",
-      "hu": "A függőségek ellenőrzése helyben történik. Letöltés csak a Telepítés/Frissítés gomb megnyomása után indul, kizárólag az itt látható rögzített forrásokból, méret- és SHA-256-ellenőrzéssel a DemoLab kezelt alkalmazásadat mappájába. Semmi sem töltődik le automatikusan."
+      "en": "Dependencies are checked locally. Downloads happen only after you click an Install/Update button and only from the exact pinned sources shown here, verified by size and SHA-256 into Gegenschlag's managed app-data folder. Nothing is downloaded automatically.",
+      "hu": "A függőségek ellenőrzése helyben történik. Letöltés csak a Telepítés/Frissítés gomb megnyomása után indul, kizárólag az itt látható rögzített forrásokból, méret- és SHA-256-ellenőrzéssel a Gegenschlag kezelt alkalmazásadat mappájába. Semmi sem töltődik le automatikusan."
     },
     "consent_modal_title": {
       "en": "Update selected dependencies?",
@@ -13882,8 +13882,8 @@
       "hu": "Függőségek"
     },
     "settings_desc": {
-      "en": "All runtime prerequisites and components pinned by this DemoLab release, checked locally.",
-      "hu": "A DemoLab kiadás által rögzített összes futásidejű előfeltétel és komponens, helyben ellenőrizve."
+      "en": "All runtime prerequisites and components pinned by this Gegenschlag release, checked locally.",
+      "hu": "A Gegenschlag kiadás által rögzített összes futásidejű előfeltétel és komponens, helyben ellenőrizve."
     },
     "settings_open": {
       "en": "Open Dependency Center",
@@ -13986,12 +13986,12 @@
       "hu": "A(z) {title} ezen az operációs rendszeren nem érhető el."
     },
     "message_bundled": {
-      "en": "{title} is included with DemoLab; update or reinstall the DemoLab release to repair it.",
-      "hu": "A(z) {title} a DemoLabbal együtt érkezik; javításhoz frissítsd vagy telepítsd újra a DemoLab kiadást."
+      "en": "{title} is included with Gegenschlag; update or reinstall the Gegenschlag release to repair it.",
+      "hu": "A(z) {title} a Gegenschlaggal együtt érkezik; javításhoz frissítsd vagy telepítsd újra a Gegenschlag kiadást."
     },
     "message_external": {
-      "en": "{title} is an external prerequisite and is not downloaded by DemoLab.",
-      "hu": "A(z) {title} külső előfeltétel, a DemoLab nem tölti le."
+      "en": "{title} is an external prerequisite and is not downloaded by Gegenschlag.",
+      "hu": "A(z) {title} külső előfeltétel, a Gegenschlag nem tölti le."
     },
     "label_download": {
       "en": "Download URL",
@@ -14054,8 +14054,8 @@
       "hu": "Függőségi diagnosztika másolva"
     },
     "onboarding_title": {
-      "en": "Set up DemoLab {version}",
-      "hu": "DemoLab {version} beállítása"
+      "en": "Set up Gegenschlag {version}",
+      "hu": "Gegenschlag {version} beállítása"
     },
     "onboarding_desc": {
       "en": "These pinned runtime components are not installed yet. Required components are preselected; optional ones are unchecked and stay off until you choose them. Nothing is downloaded automatically.",
@@ -14082,16 +14082,16 @@
       "hu": "Kijelöltek telepítése"
     },
     "release_title": {
-      "en": "DemoLab {from} → {to}: pinned component changes",
-      "hu": "DemoLab {from} → {to}: rögzített komponens változások"
+      "en": "Gegenschlag {from} → {to}: pinned component changes",
+      "hu": "Gegenschlag {from} → {to}: rögzített komponens változások"
     },
     "release_desc": {
-      "en": "Bundled components are already updated with this DemoLab release. Downloadable components need your confirmation and are never downloaded automatically.",
-      "hu": "A csomagolt komponensek már ezzel a DemoLab kiadással frissültek. A letölthető komponensek megerősítést igényelnek, és soha nem töltődnek le automatikusan."
+      "en": "Bundled components are already updated with this Gegenschlag release. Downloadable components need your confirmation and are never downloaded automatically.",
+      "hu": "A csomagolt komponensek már ezzel a Gegenschlag kiadással frissültek. A letölthető komponensek megerősítést igényelnek, és soha nem töltődnek le automatikusan."
     },
     "release_bundled_title": {
-      "en": "Included in this DemoLab release",
-      "hu": "Ebben a DemoLab kiadásban benne van"
+      "en": "Included in this Gegenschlag release",
+      "hu": "Ebben a Gegenschlag kiadásban benne van"
     },
     "release_download_title": {
       "en": "Pinned downloads",
@@ -14126,8 +14126,8 @@
       "hu": "Telepítsük a térképütközés-geometriát?"
     },
     "geometry_consent_desc": {
-      "en": "Integrity, Aim and community-baseline accuracy use map collision meshes for line-of-sight checks. Without them DemoLab falls back to the radar-based estimate.",
-      "hu": "Az Integrity, Aim és közösségi alapvonal pontossága térképütközés-hálókat használ a rálátás ellenőrzéséhez. Ezek nélkül a DemoLab a radar alapú becslésre vált."
+      "en": "Integrity, Aim and community-baseline accuracy use map collision meshes for line-of-sight checks. Without them Gegenschlag falls back to the radar-based estimate.",
+      "hu": "Az Integrity, Aim és közösségi alapvonal pontossága térképütközés-hálókat használ a rálátás ellenőrzéséhez. Ezek nélkül a Gegenschlag a radar alapú becslésre vált."
     },
     "geometry_consent_note": {
       "en": "The pack is downloaded once from the exact pinned release below and verified by size and SHA-256 before use; an existing local cache is kept. If you skip it, analysis continues with the radar fallback and you can install it later from Settings → Dependencies.",
@@ -14158,16 +14158,16 @@
       "hu": "Ehhez a térképhez nincs telepített térképgeometria, ezért az, hogy ki kit láthatott, a játékbeli radarból származik, ami többnyire akkor frissül, amikor egy ellenfelet meglőnek. A reakcióidő, a sebzésig eltelt idő, a crosshair elhelyezés, az első golyó és a spray számok durva becslések; az anomáliák figyelmeztetései kikapcsoltak, amíg nincs térképgeometria. Térképgeometria a Beállítások → Függőségek alatt telepíthető."
     },
     "release_bundled_note": {
-      "en": "Included in this DemoLab release — updated automatically, no download needed.",
-      "hu": "Ebben a DemoLab kiadásban benne van — automatikusan frissült, letöltés nem szükséges."
+      "en": "Included in this Gegenschlag release — updated automatically, no download needed.",
+      "hu": "Ebben a Gegenschlag kiadásban benne van — automatikusan frissült, letöltés nem szükséges."
     },
     "geometry_consent_downloading": {
       "en": "Downloading and verifying map geometry…",
       "hu": "Térképgeometria letöltése és ellenőrzése…"
     },
     "geometry_consent_downloading_hint": {
-      "en": "The archive is checked against the pinned size and SHA-256 before it is unpacked into DemoLab’s app-data folder.",
-      "hu": "Az archívum a rögzített méret- és SHA-256-ellenőrzés után kerül kicsomagolásra a DemoLab alkalmazásadat mappájába."
+      "en": "The archive is checked against the pinned size and SHA-256 before it is unpacked into Gegenschlag’s app-data folder.",
+      "hu": "Az archívum a rögzített méret- és SHA-256-ellenőrzés után kerül kicsomagolásra a Gegenschlag alkalmazásadat mappájába."
     },
     "preflight_recording_title": {
       "en": "Recording setup needs attention",

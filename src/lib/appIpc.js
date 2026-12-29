@@ -216,14 +216,14 @@ function registerAppIpc(ctx) {
 
   handle('update:state', () => updater.state());
   handle('update:check', async () => {
-    requireCapability('updater', 'DemoLab updates are only supported on Windows.');
+    requireCapability('updater', 'Gegenschlag updates are only supported on Windows.');
     const r = await updater.check();
     if (r.status === 'error') throw new Error(r.error);
     if (r.status === 'available' && r.installed && s().updates.auto) updater.download().catch(() => {});
     return updater.state();
   });
   handle('update:download', () => {
-    requireCapability('updater', 'DemoLab updates are only supported on Windows.');
+    requireCapability('updater', 'Gegenschlag updates are only supported on Windows.');
     return updater.download();
   });
   handle('update:page', () => {
@@ -232,9 +232,9 @@ function registerAppIpc(ctx) {
     return true;
   });
   handle('update:install', () => {
-    requireCapability('updater', 'DemoLab updates are only supported on Windows.');
+    requireCapability('updater', 'Gegenschlag updates are only supported on Windows.');
     if (getRecorder()) throw new Error('Wait until the recording is finished.');
-    if (getAutoRunning()) throw new Error('DemoLab is still reading a new match. Try again in a moment.');
+    if (getAutoRunning()) throw new Error('Gegenschlag is still reading a new match. Try again in a moment.');
     updater.install({ relaunch: true });
     setUpdating(true);
     setTimeout(() => app.quit(), 300);

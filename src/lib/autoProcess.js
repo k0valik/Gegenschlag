@@ -224,7 +224,7 @@ function createAutoProcess(ctx) {
           : null
       ]
         .filter(Boolean)
-        .join(' · ') || trMain('Open it in DemoLab')
+        .join(' · ') || trMain('Open it in Gegenschlag')
     );
     // In the app already: a toast there (sent with auto:done) is enough; just get attention otherwise.
     const win = getWin?.();
