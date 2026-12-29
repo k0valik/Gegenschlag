@@ -1,4 +1,4 @@
-/* global api, state, h, hL, loc, locFn, icon, ICONS, toast, spinner, modal, closeModal, trKey, renderHighlights, RecordingDirector, ClipPreview, ClipPreviewRender, ClipPreview2D */
+/* global api, state, h, hL, loc, locFn, icon, ICONS, toast, spinner, modal, closeModal, trKey, renderHighlights, RecordingDirector, ClipPreview, ClipPreviewRender, ClipPreview2D, ClipPreviewBatch, ClipTiming */
 'use strict';
 
 // Animated 3D blockout look-ahead for queued clips (Recording director / Highlight studio queue).
@@ -158,6 +158,223 @@ const ClipPreviewUI = (() => {
 
   let active = null;
   let loadToken = 0;
+
+  const previewCache = typeof ClipPreviewBatch !== 'undefined' && ClipPreviewBatch ? ClipPreviewBatch.createPreviewCache() : null;
+  let activeBatchController = null;
+  let lastBatchState = {
+    status: 'idle',
+    total: 0,
+    processed: 0,
+    completed: 0,
+    failed: 0,
+    reused: 0,
+    generated: 0,
+    cancelled: false,
+    currentIndex: -1,
+    currentKey: null,
+    errors: []
+  };
+
+  function currentPlanFingerprint() {
+    if (!previewCache || typeof ClipPreviewBatch === 'undefined' || !ClipPreviewBatch) return '';
+    const appState = typeof state !== 'undefined' && state ? state : null;
+    const rawTiming = appState && appState.settings ? appState.settings.clipTiming : null;
+    let timing = rawTiming || null;
+    if (timing && typeof ClipTiming !== 'undefined' && ClipTiming && typeof ClipTiming.normalize === 'function') {
+      try {
+        timing = ClipTiming.normalize(timing);
+      } catch {
+        timing = rawTiming;
+      }
+    }
+    return ClipPreviewBatch.planFingerprint({
+      previewVersion: typeof ClipPreview !== 'undefined' && ClipPreview ? ClipPreview.PREVIEW_VERSION : 1,
+      clipTiming: timing
+    });
+  }
+
+  function catalogPresetFor(catalog, presetId) {
+    const list = catalog && Array.isArray(catalog.presets) ? catalog.presets : [];
+    return list.find(preset => preset && preset.id === presetId) || { id: presetId, effects: {}, camera: null };
+  }
+
+  function cacheKeyForPreview({ item, preset = null, presetId, catalog = null, planFingerprint: planFp = null }) {
+    if (!previewCache || typeof ClipPreviewBatch === 'undefined' || !ClipPreviewBatch) return null;
+    const resolvedPreset = preset || catalogPresetFor(catalog, presetId);
+    return ClipPreviewBatch.cacheKey({
+      item,
+      preset: resolvedPreset,
+      presetId,
+      planFingerprint: planFp || currentPlanFingerprint()
+    });
+  }
+
+  function previewState({ item, presetId, catalog = null } = {}) {
+    if (!previewCache || !item || !presetId) return 'none';
+    const resolvedCatalog = catalog || (typeof state !== 'undefined' && state && state.hl ? state.hl.presetCatalog : null);
+    const key = cacheKeyForPreview({ item, presetId, catalog: resolvedCatalog });
+    const cached = key ? previewCache.peek(key) : null;
+    if (cached && cached.plan && Array.isArray(cached.plan.frames) && cached.plan.frames.length) return 'ready';
+    if (
+      activeBatchController &&
+      activeBatchController.state &&
+      activeBatchController.state.status === 'running' &&
+      activeBatchController.state.pendingKeys &&
+      activeBatchController.state.pendingKeys.has(key)
+    ) {
+      return 'pending';
+    }
+    return 'none';
+  }
+
+  function getCachedPreview(item, presetId, catalog, planFp = null) {
+    if (!previewCache) return null;
+    const key = cacheKeyForPreview({ item, presetId, catalog, planFingerprint: planFp });
+    if (!key) return null;
+    const entry = previewCache.get(key);
+    if (entry && entry.plan && Array.isArray(entry.plan.frames) && entry.plan.frames.length) return entry;
+    return null;
+  }
+
+  function buildPlanFromSource(source, preset) {
+    const plan = ClipPreview.buildPreviewPlan({
+      replay: source.replay,
+      highlight: source.highlight,
+      player: source.player,
+      recordingMetadata: source.recordingMetadata,
+      preset,
+      mapStatus: source.mapSource || null
+    });
+    if (!plan.frames || !plan.frames.length) throw new Error(trKey('clipPreview.no_frames_generated'));
+    return plan;
+  }
+
+  async function prepareGeneratedPreview({ plan, source }) {
+    const mapProvider = source && source.mapBlockout ? { resolve: () => source.mapBlockout } : null;
+    let scene = null;
+    try {
+      if (typeof ClipPreviewRender !== 'undefined' && ClipPreviewRender && typeof ClipPreviewRender.prepareScene === 'function') {
+        scene = ClipPreviewRender.prepareScene(plan, {
+          width: PREVIEW_WIDTH,
+          height: PREVIEW_HEIGHT,
+          ...(mapProvider ? { mapProvider } : {})
+        });
+      }
+    } catch {
+      scene = null;
+    }
+    let radarContext = null;
+    if (typeof ClipPreview2D !== 'undefined' && ClipPreview2D && typeof ClipPreview2D.resolveContext === 'function') {
+      try {
+        radarContext = await ClipPreview2D.resolveContext(plan, { stats: scene?.stats });
+      } catch {
+        radarContext = null;
+      }
+    }
+    return { scene, radarContext };
+  }
+
+  function storePreviewPlan({ item, presetId, preset, plan, source, planFingerprint: planFp = null }) {
+    if (!previewCache) return null;
+    const key = cacheKeyForPreview({ item, preset, presetId, planFingerprint: planFp });
+    if (!key) return null;
+    const demoPath =
+      (source && typeof source.demoPath === 'string' && source.demoPath) ||
+      (typeof item?.demoPath === 'string' && item.demoPath) ||
+      (item?.demo && typeof item.demo.path === 'string' ? item.demo.path : '');
+    const round =
+      source && source.highlight && source.highlight.round !== undefined
+        ? source.highlight.round
+        : item && item.highlight && item.highlight.round !== undefined
+          ? item.highlight.round
+          : null;
+    return previewCache.set(key, {
+      plan,
+      preset,
+      source: { demoPath, highlight: { round } },
+      mapBlockout: source && source.mapBlockout ? source.mapBlockout : null,
+      scene: null,
+      radarContext: null
+    });
+  }
+
+  const batchRunner =
+    previewCache && typeof ClipPreviewBatch !== 'undefined' && ClipPreviewBatch && typeof ClipPreviewBatch.createBatchRunner === 'function'
+      ? ClipPreviewBatch.createBatchRunner({
+          cache: previewCache,
+          previewPlan: async ({ item, presetId }) => {
+            if (typeof api === 'undefined' || !api || typeof api.previewPlan !== 'function') {
+              throw new Error('Preview IPC is unavailable.');
+            }
+            return api.previewPlan({ item, preset: presetId });
+          },
+          buildPlan: ({ source, preset }) => buildPlanFromSource(source, preset),
+          prepare: prepareGeneratedPreview,
+          yieldFn: () => new Promise(resolve => setTimeout(resolve, 0))
+        })
+      : null;
+
+  async function generateBatch({ jobs = [], catalog = null, onUpdate = null, planFingerprint = null } = {}) {
+    if (!batchRunner || typeof ClipPreviewBatch === 'undefined' || !ClipPreviewBatch) return null;
+    const resolvedCatalog = await ensureCatalog(catalog);
+    const planFp = planFingerprint || currentPlanFingerprint();
+    const list = [];
+    for (const raw of Array.isArray(jobs) ? jobs : []) {
+      const item = raw && raw.item ? raw.item : raw;
+      if (!item) continue;
+      const presetId = raw && raw.presetId ? raw.presetId : initialPresetId(item, resolvedCatalog);
+      if (!presetId) continue;
+      const preset = catalogPresetFor(resolvedCatalog, presetId);
+      list.push({
+        item,
+        presetId,
+        preset,
+        key: ClipPreviewBatch.cacheKey({ item, preset, presetId, planFingerprint: planFp })
+      });
+    }
+    const report = typeof onUpdate === 'function' ? onUpdate : null;
+    const controller = batchRunner.start(list, {
+      planFingerprint: planFp,
+      onProgress: snapshot => {
+        lastBatchState = snapshot;
+        if (report) report(snapshot);
+      }
+    });
+    activeBatchController = controller;
+    return controller;
+  }
+
+  function cancelBatch() {
+    if (activeBatchController) activeBatchController.cancel();
+  }
+
+  // Preset/queue changes stop pending batch work; completed entries stay cached under their old
+  // highlighted/preset fingerprint and can never be served for the changed preset.
+  function invalidatePending() {
+    cancelBatch();
+  }
+
+  function batchStatus() {
+    const source = activeBatchController && activeBatchController.state ? activeBatchController.state : lastBatchState;
+    return {
+      status: source.status || 'idle',
+      total: source.total || 0,
+      processed: source.processed || 0,
+      completed: source.completed || 0,
+      failed: source.failed || 0,
+      reused: source.reused || 0,
+      generated: source.generated || 0,
+      cancelled: !!source.cancelled,
+      currentIndex: source.currentIndex ?? -1,
+      currentKey: source.currentKey || null,
+      errors: Array.isArray(source.errors) ? source.errors.map(error => ({ ...error })) : []
+    };
+  }
+
+  function clearPreviewCache() {
+    cancelBatch();
+    if (previewCache) previewCache.clear();
+  }
 
   function stopPlayback() {
     if (!active) return;
@@ -332,7 +549,9 @@ const ClipPreviewUI = (() => {
       height: PREVIEW_HEIGHT,
       ...(session.mapProvider ? { mapProvider: session.mapProvider } : {})
     };
-    const scene = typeof ClipPreviewRender.prepareScene === 'function' ? ClipPreviewRender.prepareScene(plan, sceneOptions) : null;
+    const scene =
+      session.preparedScene ||
+      (typeof ClipPreviewRender.prepareScene === 'function' ? ClipPreviewRender.prepareScene(plan, sceneOptions) : null);
     session.renderScene = scene;
 
     function drawRadarFrame(frame) {
@@ -669,7 +888,13 @@ const ClipPreviewUI = (() => {
     startPlayback(session);
 
     // Resolve the shared 2D radar image/map transform in the background, then redraw the current frame.
-    if (radarCtx && typeof ClipPreview2D !== 'undefined' && ClipPreview2D && typeof ClipPreview2D.resolveContext === 'function') {
+    if (
+      !session.radarContext &&
+      radarCtx &&
+      typeof ClipPreview2D !== 'undefined' &&
+      ClipPreview2D &&
+      typeof ClipPreview2D.resolveContext === 'function'
+    ) {
       Promise.resolve()
         .then(() => ClipPreview2D.resolveContext(plan, { stats: scene?.stats }))
         .then(context => {
@@ -736,9 +961,57 @@ const ClipPreviewUI = (() => {
     }
   }
 
+  function activeSession({ root, item, catalog, onApply, presetId, preset, plan, source, mapProvider, preparedScene, radarContext }) {
+    return {
+      root,
+      item,
+      catalog,
+      onApply,
+      selectedId: presetId,
+      preset,
+      plan,
+      frames: plan.frames,
+      source,
+      mapProvider: mapProvider || null,
+      preparedScene: preparedScene || null,
+      radarContext: radarContext || null,
+      index: 0,
+      playheadSec: 0,
+      speed: DEFAULT_PLAYBACK_SPEED,
+      playing: false,
+      timer: null,
+      raf: 0,
+      lastTickMs: null
+    };
+  }
+
   async function loadPreset(presetId, root, item, catalog, onApply) {
     const token = ++loadToken;
     stopPlayback();
+    const planFp = currentPlanFingerprint();
+    const cached = getCachedPreview(item, presetId, catalog, planFp);
+    if (cached) {
+      const preset =
+        cached.preset && typeof cached.preset === 'object' && !Array.isArray(cached.preset)
+          ? cached.preset
+          : catalogPresetFor(catalog, presetId);
+      const mapProvider = cached.mapBlockout ? { resolve: () => cached.mapBlockout } : null;
+      active = activeSession({
+        root,
+        item,
+        catalog,
+        onApply,
+        presetId,
+        preset,
+        plan: cached.plan,
+        source: cached.source || { demoPath: item?.demo?.path || '', highlight: { round: item?.highlight?.round ?? null } },
+        mapProvider,
+        preparedScene: cached.scene || null,
+        radarContext: cached.radarContext || null
+      });
+      renderLoaded(root, active);
+      return;
+    }
     renderLoading(root, loc('clipPreview.loading'));
     try {
       const source = await api.previewPlan({ item, preset: presetId });
@@ -748,35 +1021,20 @@ const ClipPreviewUI = (() => {
         source.preset && typeof source.preset === 'object' && !Array.isArray(source.preset)
           ? source.preset
           : catalogPreset || { id: presetId, effects: {}, camera: null };
-      const plan = ClipPreview.buildPreviewPlan({
-        replay: source.replay,
-        highlight: source.highlight,
-        player: source.player,
-        recordingMetadata: source.recordingMetadata,
-        preset,
-        mapStatus: source.mapSource || null
-      });
+      const plan = buildPlanFromSource(source, preset);
       const mapProvider = source.mapBlockout ? { resolve: () => source.mapBlockout } : null;
-      if (!plan.frames || !plan.frames.length) throw new Error(trKey('clipPreview.no_frames_generated'));
-      active = {
+      storePreviewPlan({ item, presetId, preset, plan, source, planFingerprint: planFp });
+      active = activeSession({
         root,
         item,
         catalog,
         onApply,
-        selectedId: presetId,
+        presetId,
         preset,
         plan,
-        frames: plan.frames,
         source,
-        mapProvider,
-        index: 0,
-        playheadSec: 0,
-        speed: DEFAULT_PLAYBACK_SPEED,
-        playing: false,
-        timer: null,
-        raf: 0,
-        lastTickMs: null
-      };
+        mapProvider
+      });
       renderLoaded(root, active);
     } catch (error) {
       if (token !== loadToken) return;
@@ -823,6 +1081,12 @@ const ClipPreviewUI = (() => {
     playheadTimeAfterStep,
     playbackFrameIndex,
     summaryChips,
+    previewState,
+    batchStatus,
+    generateBatch,
+    cancelBatch,
+    invalidatePending,
+    clearPreviewCache,
     open,
     close: () => {
       loadToken++;

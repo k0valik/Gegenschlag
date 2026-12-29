@@ -204,6 +204,12 @@ const RecordingDirector = (() => {
     return typeof trKey === 'function' ? trKey(key, vars) : key;
   }
 
+  function invalidatePreviewBatch() {
+    if (typeof ClipPreviewUI !== 'undefined' && ClipPreviewUI && typeof ClipPreviewUI.invalidatePending === 'function') {
+      ClipPreviewUI.invalidatePending();
+    }
+  }
+
   function normalizePresetId(value) {
     if (typeof value !== 'string') return '';
     return value
@@ -722,6 +728,7 @@ const RecordingDirector = (() => {
     repaint();
     try {
       const catalog = normalizeCatalog(await api.presetsList());
+      invalidatePreviewBatch();
       st.presetCatalog = catalog;
       reconcileState(st, catalog);
       st.presetsError = null;
@@ -762,6 +769,7 @@ const RecordingDirector = (() => {
   function setDefaultPreset(id) {
     const st = currentState();
     if (!st || typeof id !== 'string' || !id) return;
+    invalidatePreviewBatch();
     st.defaultPresetId = id;
     repaint();
   }
@@ -769,6 +777,7 @@ const RecordingDirector = (() => {
   function applyDefaultToAll() {
     const st = currentState();
     if (!st || !st.queue || !st.queue.size) return;
+    invalidatePreviewBatch();
     const id = st.defaultPresetId || DEFAULT_PRESET_ID;
     for (const item of st.queue.values()) setQueuedPresets(st, item, [id]);
     toast(loc('recordingDirector.applied_all'), 'ok');
@@ -778,6 +787,7 @@ const RecordingDirector = (() => {
   function applyPresetToQueue(id) {
     const st = currentState();
     if (!st || typeof id !== 'string' || !id || !st.queue || !st.queue.size) return;
+    invalidatePreviewBatch();
     const preset = catalogEntry(st.presetCatalog, id);
     for (const item of st.queue.values()) setQueuedPresets(st, item, [id]);
     toast(
@@ -792,12 +802,14 @@ const RecordingDirector = (() => {
   function assignQueuedPreset(item, id) {
     const st = currentState();
     if (!st || !item || typeof id !== 'string' || !id) return;
+    invalidatePreviewBatch();
     setQueuedPresets(st, item, [id]);
   }
 
   function assignQueuedPresets(item, ids) {
     const st = currentState();
     if (!st || !item) return [];
+    invalidatePreviewBatch();
     return setQueuedPresets(st, item, ids);
   }
 
@@ -807,12 +819,14 @@ const RecordingDirector = (() => {
     const current = presetIdsFor(st, item);
     if (current.includes(id)) {
       if (current.length === 1) return current;
+      invalidatePreviewBatch();
       return setQueuedPresets(
         st,
         item,
         current.filter(value => value !== id)
       );
     }
+    invalidatePreviewBatch();
     return setQueuedPresets(st, item, [...current, id]);
   }
 

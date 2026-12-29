@@ -18558,6 +18558,22 @@ table.sb {
 .hl-queue .btn {
   min-height: 32px;
 }
+.hl-queue-batch-status {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.hl-queue-preview.is-ready {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line-2));
+}
+.hl-queue-preview-ready {
+  width: 6px;
+  height: 6px;
+  margin-left: 1px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: none;
+}
 
 /* Sidebar */
 .hl-side-head {

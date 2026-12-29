@@ -13257,6 +13257,42 @@
       "en": "Open the animated blockout preview for this queued clip",
       "hu": "Animált blockout előnézet megnyitása ehhez a sorba állított kliphez"
     },
+    "preview_cached_title": {
+      "en": "Preview ready — opens from cache",
+      "hu": "Előnézet kész — a gyorsítótárból nyílik"
+    },
+    "generate_previews": {
+      "en": "Generate previews",
+      "hu": "Előnézetek generálása"
+    },
+    "generate_previews_title": {
+      "en": "Generate previews for all queued clips using each clip's first selected preset",
+      "hu": "Előnézetek generálása minden sorba állított kliphez az első kiválasztott presettel"
+    },
+    "generating_previews": {
+      "en": "Generating previews…",
+      "hu": "Előnézetek generálása…"
+    },
+    "cancel_previews": {
+      "en": "Cancel previews",
+      "hu": "Előnézetek megszakítása"
+    },
+    "previews_progress": {
+      "en": "{done} / {total} previews",
+      "hu": "{done} / {total} előnézet"
+    },
+    "previews_done": {
+      "en": "Previews ready for {ready} of {total} clips.",
+      "hu": "{total} klipből {ready} előnézet kész."
+    },
+    "previews_done_with_errors": {
+      "en": "{ready} of {total} previews ready, {failed} failed.",
+      "hu": "{total} előnézetből {ready} kész, {failed} sikertelen."
+    },
+    "previews_cancelled": {
+      "en": "Preview generation cancelled; ready previews are kept.",
+      "hu": "Előnézet-generálás megszakítva; az elkészült előnézetek megmaradnak."
+    },
     "clip_presets": {
       "en": "Presets",
       "hu": "Presetek"

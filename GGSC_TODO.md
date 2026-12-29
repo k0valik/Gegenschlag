@@ -104,12 +104,13 @@ Track this as a follow-up to the live-economy stabilization work.
 
 ## Highlights / clip preview follow-ups
 
-- [ ] Optional batch “Generate previews” for queued highlights: precompute previews for all currently
-      queued clips using the selected preset in the background (progress/cancel), reusing the
-      ClipPreview prepared-scene/canvas/2D APIs. Cancelling must keep already fully generated
-      previews; changing presets should stop/invalidate pending generation. Persisting generated
-      previews across restarts is only worth it if artifacts stay small (~1–2 MB/clip), otherwise
-      regenerate on demand.
+- [x] Optional batch “Generate previews” for queued highlights: implemented in the Highlights queue
+      using each queued clip's first/active selected preset (matching the row Preview button) with
+      background chunking, progress and cancel. The cache keys include highlight identity + effective
+      preset fingerprint + preview schema/clip-timing fingerprint, and is a bounded in-memory session
+      LRU (20 entries / ~48 MB); no disk persistence, so previews regenerate after restart. Cancelling,
+      preset edits and queue clears stop pending work while completed previews stay cached; queued
+      Preview opens reuse cached plans/prepared scenes/radar context.
 - [ ] Review the upgraded Clip Preview visually in Electron on real demos/maps and tune synthetic
       blockout fallback/occlusion if needed before considering the in-app preview complete.
 

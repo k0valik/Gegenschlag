@@ -769,14 +769,71 @@ function hlRecordQueue() {
           state.hl.presetByKey?.delete(key);
           state.hl.queuePickerOpen?.delete(key);
         }
+        if (typeof ClipPreviewUI !== 'undefined' && ClipPreviewUI && typeof ClipPreviewUI.invalidatePending === 'function') {
+          ClipPreviewUI.invalidatePending();
+        }
         if (state.view === 'highlights') renderHighlights(false);
       }
     }
   );
 }
 
+function hlRefreshQueueBar() {
+  const view = $('#view-highlights');
+  if (!view || state.hl.director || state.view !== 'highlights') return;
+  const oldBar = view.querySelector('.hl-queue');
+  if (oldBar) oldBar.replaceWith(hlQueueBar());
+}
+
+function hlGenerateQueuePreviews() {
+  if (!state.hl.queue.size) return;
+  if (typeof ClipPreviewUI === 'undefined' || !ClipPreviewUI || typeof ClipPreviewUI.generateBatch !== 'function') return;
+  // Follow the row Preview button: multi-preset items use their first/active selected preset.
+  const jobs = [...state.hl.queue.values()].map(item => ({ item, presetId: hlPresetFor(item) }));
+  let notifiedStatus = null;
+  const pending = ClipPreviewUI.generateBatch({
+    jobs,
+    catalog: state.hl.presetCatalog,
+    onUpdate: snapshot => {
+      if (snapshot.status !== notifiedStatus) {
+        if (snapshot.status === 'done' || snapshot.status === 'failed') {
+          notifiedStatus = snapshot.status;
+          const ready = (snapshot.generated || 0) + (snapshot.reused || 0);
+          if (snapshot.failed) {
+            toast(
+              loc('recordingDirector.previews_done_with_errors', {
+                ready,
+                total: snapshot.total,
+                failed: snapshot.failed
+              }),
+              ready ? 'ok' : 'error'
+            );
+          } else {
+            toast(loc('recordingDirector.previews_done', { ready, total: snapshot.total }), 'ok');
+          }
+        } else if (snapshot.status === 'cancelled') {
+          notifiedStatus = snapshot.status;
+          toast(loc('recordingDirector.previews_cancelled'), 'ok');
+        }
+      }
+      hlRefreshQueueBar();
+    }
+  });
+  if (pending && typeof pending.catch === 'function') {
+    pending.catch(error => {
+      toast(error && error.message ? error.message : String(error), 'error');
+      hlRefreshQueueBar();
+    });
+  }
+}
+
 function hlQueueBar() {
   const queued = [...state.hl.queue.values()];
+  const batch =
+    typeof ClipPreviewUI !== 'undefined' && ClipPreviewUI && typeof ClipPreviewUI.batchStatus === 'function'
+      ? ClipPreviewUI.batchStatus()
+      : null;
+  const batchRunning = !!(batch && batch.status === 'running');
   const matches = new Set(queued.map(item => item.demo.id)).size;
   const players = new Set(queued.map(item => item.player.steamid)).size;
   const queueMetaKey =
@@ -813,8 +870,18 @@ function hlQueueBar() {
         ? hL(
             'div',
             { class: 'hl-queue-items' },
-            ...queued.map(item =>
-              hL(
+            ...queued.map(item => {
+              const previewPresetId = hlPresetFor(item);
+              const previewState =
+                typeof ClipPreviewUI !== 'undefined' && ClipPreviewUI && typeof ClipPreviewUI.previewState === 'function'
+                  ? ClipPreviewUI.previewState({
+                      item,
+                      presetId: previewPresetId,
+                      catalog: state.hl.presetCatalog
+                    })
+                  : 'none';
+              const previewReady = previewState === 'ready';
+              return hL(
                 'div',
                 { class: 'hl-queue-row' },
                 mapThumb(item.map),
@@ -838,16 +905,24 @@ function hlQueueBar() {
                 hL(
                   'button',
                   {
-                    class: 'btn hl-queue-preview',
+                    class: `btn hl-queue-preview${previewReady ? ' is-ready' : ''}`,
                     type: 'button',
-                    title: loc('recordingDirector.preview_title'),
+                    title: loc(previewReady ? 'recordingDirector.preview_cached_title' : 'recordingDirector.preview_title'),
                     'aria-label': locFn(
-                      () => `${trKey('recordingDirector.preview_title')}: ${mapName(item.map)} · R${item.highlight.round}`
+                      () =>
+                        `${trKey(previewReady ? 'recordingDirector.preview_cached_title' : 'recordingDirector.preview_title')}: ${mapName(item.map)} · R${item.highlight.round}`
                     ),
-                    onclick: () => ClipPreviewUI.open({ item, presetId: hlPresetFor(item) })
+                    onclick: () => ClipPreviewUI.open({ item, presetId: previewPresetId })
                   },
                   icon(ICONS.play),
-                  loc('recordingDirector.preview')
+                  loc('recordingDirector.preview'),
+                  previewReady
+                    ? hL('span', {
+                        class: 'hl-queue-preview-ready',
+                        title: loc('recordingDirector.preview_cached_title'),
+                        'aria-hidden': 'true'
+                      })
+                    : null
                 ),
                 hL(
                   'button',
@@ -863,11 +938,43 @@ function hlQueueBar() {
                   },
                   icon(ICONS.x)
                 )
-              )
-            )
+              );
+            })
           )
         : null
     ),
+    hL(
+      'button',
+      {
+        class: 'btn hl-queue-generate',
+        type: 'button',
+        disabled: !queued.length || batchRunning,
+        title: loc('recordingDirector.generate_previews_title'),
+        onclick: hlGenerateQueuePreviews
+      },
+      icon(ICONS.play),
+      loc(batchRunning ? 'recordingDirector.generating_previews' : 'recordingDirector.generate_previews')
+    ),
+    batchRunning
+      ? hL(
+          'span',
+          { class: 'hl-queue-batch-status', role: 'status', 'aria-live': 'polite' },
+          loc('recordingDirector.previews_progress', { done: batch.processed, total: batch.total })
+        )
+      : null,
+    batchRunning
+      ? hL(
+          'button',
+          {
+            class: 'btn hl-queue-cancel-previews',
+            type: 'button',
+            title: loc('recordingDirector.cancel_previews'),
+            onclick: () => ClipPreviewUI.cancelBatch()
+          },
+          icon(ICONS.x),
+          loc('recordingDirector.cancel_previews')
+        )
+      : null,
     hL('span', { class: 'spacer' }),
     hL(
       'button',
@@ -879,6 +986,9 @@ function hlQueueBar() {
           state.hl.queue.clear();
           state.hl.presetByKey?.clear();
           state.hl.queuePickerOpen?.clear();
+          if (typeof ClipPreviewUI !== 'undefined' && ClipPreviewUI && typeof ClipPreviewUI.invalidatePending === 'function') {
+            ClipPreviewUI.invalidatePending();
+          }
           renderHighlights(false);
         }
       },
