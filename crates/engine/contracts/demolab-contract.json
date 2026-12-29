@@ -26,6 +26,7 @@
     "economy-observations",
     "economy-adaptive",
     "economy-smoothing",
+    "economy-buy-planner",
     "vision-local-runtime"
   ],
   "methods": [
@@ -46,6 +47,7 @@
     "economy.forecast",
     "economy.observe",
     "economy.smooth",
+    "economy.plan",
     "economy.strategy",
     "vision.status",
     "vision.configure",
@@ -68,7 +70,8 @@
     "docs/obs-capture.md",
     "docs/ocr-inference-validation.md",
     "docs/economy-estimation-iteration4.md",
-    "docs/economy-estimation-iteration5.md"
+    "docs/economy-estimation-iteration5.md",
+    "docs/team-economy-planner.md"
   ],
   "obs": {
     "expectedVersion": "33.0.3",

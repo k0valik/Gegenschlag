@@ -2293,3 +2293,108 @@ fn saved_session_fixture_smooth_protocol_and_replay_summary_are_deterministic() 
     let (code, stderr, _history) = engine.finish();
     assert_eq!(code, 0, "stderr: {stderr}");
 }
+
+#[test]
+fn economy_plan_protocol_supports_explicit_inputs_session_source_and_validation() {
+    let tmp = TempDir::new().unwrap();
+    let mut engine = EngineProcess::spawn(&data_args(&tmp, true));
+
+    let explicit = json!({
+        "teamEconomy": {
+            "round": 4,
+            "side": "T",
+            "lossBonusIfLoss": 2400,
+            "lossBonusSource": "vision",
+            "players": [
+                {"playerId": "p1", "name": "p1", "side": "T", "source": "gsi", "cash": 5000, "weapons": ["weapon_glock"], "armor": 0, "helmet": false, "defuseKit": false, "alive": true},
+                {"playerId": "p2", "name": "p2", "side": "T", "source": "vision", "cash": 5000, "weapons": [], "armor": 0, "helmet": false, "defuseKit": false, "alive": true},
+                {"playerId": "p3", "name": "p3", "side": "T", "source": "vision", "cash": 5000, "weapons": [], "armor": 0, "helmet": false, "defuseKit": false, "alive": true},
+                {"playerId": "p4", "name": "p4", "side": "T", "source": "vision", "cash": 5000, "weapons": [], "armor": 0, "helmet": false, "defuseKit": false, "alive": true},
+                {"playerId": "p5", "name": "p5", "side": "T", "source": "vision", "cash": 5000, "weapons": [], "armor": 0, "helmet": false, "defuseKit": false, "alive": true}
+            ]
+        }
+    });
+    let first = engine.send_request("economy.plan", explicit.clone());
+    assert_eq!(first["ok"], true, "economy.plan: {first}");
+    let result = &first["result"];
+    assert_eq!(result["version"], "team-buy-planner-2025.12.1");
+    assert_eq!(result["rulesetVersion"], "cs2-2025.12");
+    assert_eq!(result["recommendedPlanKind"], "full_buy");
+    assert!(result["plans"].as_array().unwrap().len() >= 7);
+    assert!(result["ruleNotes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n.as_str().unwrap().contains("XM1014")));
+    let second = engine.send_request("economy.plan", explicit);
+    assert_eq!(
+        first["result"], second["result"],
+        "economy.plan must be deterministic"
+    );
+
+    // Explicit state input and partial config override work.
+    let state_input = json!({
+        "state": {
+            "modelVersion": "team-economy-reconstruction-2025.12.1",
+            "rulesetVersion": "cs2-2025.12",
+            "round": 4,
+            "side": "T",
+            "isHalfStart": false,
+            "isOvertime": false,
+            "knownPlayers": 1,
+            "unknownSlots": 4,
+            "lossBonusIfLoss": {"value": 2400, "confidence": "confirmed", "source": "vision"},
+            "players": [{
+                "playerId": "p1", "name": "p1", "side": "T",
+                "cash": {"value": 4000, "confidence": "confirmed", "source": "gsi"},
+                "armor": {"value": 0, "confidence": "confirmed", "source": "gsi"},
+                "helmet": {"value": false, "confidence": "confirmed", "source": "gsi"},
+                "defuseKit": {"value": false, "confidence": "confirmed", "source": "gsi"},
+                "weaponsConfidence": "unknown",
+                "grenadesConfidence": "unknown",
+                "equipmentValue": {"value": null, "confidence": "unknown", "source": "unknown"},
+                "alive": {"value": true, "confidence": "confirmed", "source": "gsi"},
+                "inventoryConfidence": "unknown"
+            }]
+        },
+        "config": {"scoring": {"currentRoundStrength": 2.0, "futureReadiness": 0.5}}
+    });
+    let custom = engine.send_request("economy.plan", state_input);
+    assert_eq!(custom["ok"], true, "custom plan: {custom}");
+    assert!(custom["result"]["coverage"]["partial"].as_bool().unwrap());
+
+    let bad = engine.send_request(
+        "economy.plan",
+        json!({"teamEconomy": {"side": "T"}, "config": {"scenarios": {"winRetentionRate": 2.0}}}),
+    );
+    assert_eq!(bad["ok"], false);
+    assert_eq!(bad["error"]["code"], "PLANNER_CONFIG_INVALID");
+
+    let missing = engine.send_request("economy.plan", json!({}));
+    assert_eq!(missing["ok"], false);
+    assert_eq!(missing["error"]["code"], "INVALID_REQUEST");
+
+    // Session-derived observation path once a GSI payload created a session.
+    let cfg_dir = tmp.path().join("cfg");
+    let (_configured, port, _bound) = configure_cfg(&mut engine, &cfg_dir);
+    assert_eq!(post_json(port, &fixture_value("live_player")), 200);
+    let _snapshot =
+        engine.wait_for_event_where("economy.snapshot", Duration::from_secs(5), |event| {
+            event["params"]["localPlayer"]["name"]["value"] == "alice"
+        });
+    let session_plan = engine.send_request("economy.plan", json!({}));
+    assert_eq!(session_plan["ok"], true, "session plan: {session_plan}");
+    assert_eq!(session_plan["result"]["side"], "CT");
+    assert_eq!(session_plan["result"]["round"], 5);
+    assert!(session_plan["result"]["coverage"]["partial"]
+        .as_bool()
+        .unwrap());
+    assert!(session_plan["result"]["caveats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c.as_str().unwrap().contains("partial team coverage")));
+
+    let (code, stderr, _history) = engine.finish();
+    assert_eq!(code, 0, "stderr: {stderr}");
+}

@@ -23,6 +23,7 @@ use gegenschlag_engine::capture::config::CaptureConfig;
 use gegenschlag_engine::capture::obs::ProvisionRequest;
 use gegenschlag_engine::capture::store::encode_data_uri;
 use gegenschlag_engine::capture::CaptureStore;
+use gegenschlag_engine::core::buy_planner::{plan_team_buy, PlannerConfig, TeamBuyPlanResult};
 use gegenschlag_engine::core::calibration::EconomyModel;
 use gegenschlag_engine::core::capture::GsiFrameSample;
 use gegenschlag_engine::core::economy_estimation::observations::ObservationLedger;
@@ -33,7 +34,11 @@ use gegenschlag_engine::core::loadout::{template_slots, TemplateTier};
 use gegenschlag_engine::core::overrides::{
     parse_overrides, validate_overrides_value, ManualOverrides,
 };
-use gegenschlag_engine::core::rules::{Side, RULESET_VERSION};
+use gegenschlag_engine::core::provenance::Source;
+use gegenschlag_engine::core::rules::{LossBonusTracker, Side, RULESET_VERSION};
+use gegenschlag_engine::core::team_economy::{
+    PlayerEconomyObservation, TeamEconomyObservation, TeamEconomyState,
+};
 use gegenschlag_engine::gsi::cfg::{check_cfg, remove_our_cfg, validate_sections, CFG_FILE_NAME};
 use gegenschlag_engine::gsi::listener::DEFAULT_QUEUE_CAPACITY;
 use gegenschlag_engine::gsi::{
@@ -106,6 +111,161 @@ fn strategy_error_to_protocol(
     err: gegenschlag_engine::core::economy_estimation::StrategyError,
 ) -> ProtocolError {
     ProtocolError::new("STRATEGY_ERROR", err.to_string(), None)
+}
+
+fn session_team_economy_observation(
+    tracker: &LiveTracker,
+    overrides: &ManualOverrides,
+) -> (TeamEconomyObservation, LossBonusTracker) {
+    let local_obs = tracker.local_observation.as_ref();
+    let local_manual = overrides.local_player.as_ref();
+    let manual_side = overrides
+        .team
+        .as_ref()
+        .and_then(|team| team.side())
+        .or_else(|| {
+            overrides
+                .enemy_team
+                .as_ref()
+                .and_then(|enemy| enemy.side())
+                .map(Side::opposite)
+        });
+    let side = local_obs
+        .and_then(|obs| obs.side)
+        .or_else(|| local_manual.and_then(|m| m.side))
+        .or(manual_side)
+        .or_else(|| tracker.local_side());
+    let mut players: Vec<PlayerEconomyObservation> = Vec::new();
+    let local_id = local_obs
+        .and_then(|obs| obs.steam_id.clone())
+        .or_else(|| tracker.local_steam_id.clone());
+    if local_obs.is_some() || local_manual.is_some() || local_id.is_some() {
+        let local_weapons = local_obs
+            .map(|obs| obs.weapons.clone())
+            .filter(|weapons| !weapons.is_empty())
+            .or_else(|| local_manual.and_then(|m| m.weapons.clone()));
+        let local_source = if local_obs.is_some() {
+            Source::Gsi
+        } else {
+            Source::Manual
+        };
+        players.push(PlayerEconomyObservation {
+            player_id: local_id.clone(),
+            name: local_obs
+                .and_then(|obs| obs.name.clone())
+                .or_else(|| local_manual.and_then(|m| m.name.clone())),
+            side,
+            slot: local_obs.and_then(|obs| obs.observer_slot),
+            source: local_source,
+            confidence: None,
+            cash: local_obs
+                .and_then(|obs| obs.money)
+                .or_else(|| local_manual.and_then(|m| m.money)),
+            weapons: local_weapons,
+            primary_origin: None,
+            armor: local_obs
+                .and_then(|obs| obs.armor)
+                .or_else(|| local_manual.and_then(|m| m.armor)),
+            helmet: local_obs
+                .and_then(|obs| obs.helmet)
+                .or_else(|| local_manual.and_then(|m| m.helmet)),
+            defuse_kit: local_obs
+                .and_then(|obs| obs.defuse_kit)
+                .or_else(|| local_manual.and_then(|m| m.defuse_kit)),
+            equipment_value: local_obs
+                .and_then(|obs| obs.equipment_value)
+                .or_else(|| local_manual.and_then(|m| m.equipment_value)),
+            alive: local_obs
+                .and_then(|obs| obs.alive)
+                .or_else(|| local_manual.and_then(|m| m.alive)),
+            assumptions: vec!["local player from live tracker/manual override".to_string()],
+        });
+    }
+    let mut seen_ids: std::collections::BTreeSet<String> = local_id.into_iter().collect();
+    for (sid, obs) in &tracker.allplayers {
+        if side.is_some() && obs.side.is_some() && obs.side != side {
+            continue;
+        }
+        let manual = overrides.teammates.as_ref().and_then(|map| map.get(sid));
+        let weapons = if !obs.weapons.is_empty() {
+            Some(obs.weapons.clone())
+        } else {
+            manual.and_then(|m| m.weapons.clone())
+        };
+        players.push(PlayerEconomyObservation {
+            player_id: Some(sid.clone()),
+            name: obs
+                .name
+                .clone()
+                .or_else(|| manual.and_then(|m| m.name.clone())),
+            side: obs.side.or(side),
+            slot: obs.observer_slot,
+            source: Source::Gsi,
+            confidence: None,
+            cash: obs.money.or_else(|| manual.and_then(|m| m.money)),
+            weapons,
+            primary_origin: None,
+            armor: obs.armor.or_else(|| manual.and_then(|m| m.armor)),
+            helmet: obs.helmet.or_else(|| manual.and_then(|m| m.helmet)),
+            defuse_kit: obs.defuse_kit.or_else(|| manual.and_then(|m| m.defuse_kit)),
+            equipment_value: obs
+                .equipment_value
+                .or_else(|| manual.and_then(|m| m.equipment_value)),
+            alive: obs.alive.or_else(|| manual.and_then(|m| m.alive)),
+            assumptions: vec!["observed allplayers/observer teammate state".to_string()],
+        });
+        seen_ids.insert(sid.clone());
+    }
+    if let Some(teammates) = overrides.teammates.as_ref() {
+        for (key, manual) in teammates {
+            let is_known = seen_ids.contains(key)
+                || (manual.name.is_some() && players.iter().any(|p| p.name == manual.name));
+            if is_known {
+                continue;
+            }
+            players.push(PlayerEconomyObservation {
+                player_id: if key.chars().all(|c| c.is_ascii_digit()) {
+                    Some(key.clone())
+                } else {
+                    None
+                },
+                name: manual.name.clone().or_else(|| Some(key.clone())),
+                side: manual.side.or(side),
+                slot: None,
+                source: Source::Manual,
+                confidence: None,
+                cash: manual.money,
+                weapons: manual.weapons.clone(),
+                primary_origin: None,
+                armor: manual.armor,
+                helmet: manual.helmet,
+                defuse_kit: manual.defuse_kit,
+                equipment_value: manual.equipment_value,
+                alive: manual.alive,
+                assumptions: vec!["manual teammate override".to_string()],
+            });
+        }
+    }
+    let team_loss_streak = match side {
+        Some(Side::CT) => tracker.loss_streak_ct,
+        Some(Side::T) => tracker.loss_streak_t,
+        None => None,
+    };
+    (
+        TeamEconomyObservation {
+            round: tracker.round_number,
+            side,
+            players,
+            loss_bonus_if_loss: None,
+            loss_bonus_source: None,
+            team_loss_streak,
+            assumptions: vec![
+                "session reconstruction uses live tracker local/allplayers state plus manual overrides; default live GSI exposes local player only"
+                    .to_string(),
+            ],
+        },
+        tracker.loss_tracker.clone(),
+    )
 }
 
 /// Main engine object.
@@ -520,7 +680,7 @@ impl Engine {
             "engineVersion": ENGINE_VERSION,
             "protocol": PROTOCOL_VERSION,
             "rulesetVersion": RULESET_VERSION,
-            "features": ["gsi", "sessions", "economy-ledger", "suggestions", "manual-overrides", "vision-stub", "rules-parity", "replay-frames", "enemy-priors", "calibration", "enemy-economy", "obs-capture", "economy-foundation", "economy-forecast", "economy-observations", "economy-adaptive", "economy-smoothing", "vision-local-runtime"],
+            "features": ["gsi", "sessions", "economy-ledger", "suggestions", "manual-overrides", "vision-stub", "rules-parity", "replay-frames", "enemy-priors", "calibration", "enemy-economy", "obs-capture", "economy-foundation", "economy-forecast", "economy-observations", "economy-adaptive", "economy-smoothing", "economy-buy-planner", "vision-local-runtime"],
             "modes": ["live"]
         })
     }
@@ -1334,6 +1494,69 @@ impl Engine {
             "exactPlayerCaps": exact_player_caps,
             "rounds": rounds,
         }))
+    }
+
+    /// Handle `economy.plan`: deterministic team economy reconstruction/buy
+    /// planner. Accepts an explicit `state`, a `teamEconomy` observation, or
+    /// derives the observation from the active session when omitted.
+    pub fn economy_plan(&self, params: &Value) -> Result<Value, ProtocolError> {
+        let config: PlannerConfig = match params.get("config") {
+            None | Some(Value::Null) => PlannerConfig::default(),
+            Some(value) => serde_json::from_value(value.clone()).map_err(|err| {
+                ProtocolError::invalid_request(format!("invalid planner config: {err}"))
+            })?,
+        };
+        config
+            .validate()
+            .map_err(|err| ProtocolError::new("PLANNER_CONFIG_INVALID", err, None))?;
+        let result: TeamBuyPlanResult = if let Some(value) = params.get("state") {
+            if value.is_null() {
+                return Err(ProtocolError::invalid_request(
+                    "state must be a TeamEconomyState object",
+                ));
+            }
+            let state: TeamEconomyState = serde_json::from_value(value.clone()).map_err(|err| {
+                ProtocolError::invalid_request(format!("invalid team economy state: {err}"))
+            })?;
+            plan_team_buy(&state, &config)
+        } else if let Some(value) = params.get("teamEconomy") {
+            if value.is_null() {
+                return Err(ProtocolError::invalid_request(
+                    "teamEconomy must be a TeamEconomyObservation object",
+                ));
+            }
+            let observation: TeamEconomyObservation = serde_json::from_value(value.clone())
+                .map_err(|err| {
+                    ProtocolError::invalid_request(format!(
+                        "invalid team economy observation: {err}"
+                    ))
+                })?;
+            let state = TeamEconomyState::from_observations(
+                &observation,
+                &config.rules,
+                &config.prices,
+                None,
+            );
+            plan_team_buy(&state, &config)
+        } else {
+            let session = self.session.as_ref().ok_or_else(|| {
+                ProtocolError::invalid_request(
+                    "no active session; provide state/teamEconomy or wait for a GSI payload",
+                )
+            })?;
+            let (observation, tracker) =
+                session_team_economy_observation(&session.tracker, &session.overrides_parsed);
+            let state = TeamEconomyState::from_observations(
+                &observation,
+                &config.rules,
+                &config.prices,
+                Some(&tracker),
+            );
+            plan_team_buy(&state, &config)
+        }
+        .map_err(|err| ProtocolError::new("PLANNER_ERROR", err, None))?;
+        serde_json::to_value(result)
+            .map_err(|err| ProtocolError::internal(format!("failed to serialize plan: {err}")))
     }
 
     /// Handle `economy.strategy` (registry/adaptive policy/overlay info).

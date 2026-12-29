@@ -66,6 +66,16 @@ are consolidated here so the current backlog lives in one place.
 
 - [ ] Wire real vision/OCR observation bridge/provider into `economy.observe` runtime (interfaces
       and stub payloads exist today).
+- [ ] Wire OCR scoreboard observations into team economy reconstruction and `economy.plan`
+      (Stage 1: confirmed cash rows + inferred/unknown teammate inventory; see
+      `crates/engine/docs/team-economy-planner.md`).
+- [ ] Implement Stage 3 player-aware recipient/donor priority model (`PlayerPriorityModel`:
+      weapon-specific performance/role/survival history) and Stage 4 empirical calibration of
+      planner scenario assumptions/scoring from demo/GSI corpus outcomes.
+- [ ] Extend planner context with opponent economy and scoreline/match-point/half-last-round
+      importance; keep deterministic explanations and incomplete-information caveats.
+- [ ] Wire `economy.plan` results into the live companion UI/popout in a later UI/UX pass (do not
+      redesign UI in the planner slice).
 - [ ] Feed saved-session replay/ledger into post-match smoothing automatically (currently only
       sample/custom JSON preview is wired).
 - [ ] Add an explicit scenario/horizon editor for caller-supplied branches.
