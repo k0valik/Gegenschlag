@@ -32,6 +32,7 @@ one dependency policy, and one runtime dependency manager:
 | [`12-persistence-inventory.md`](12-persistence-inventory.md) | Persistence/cache inventory + staged JSON→SQLite migration proposal (investigation) |
 | [`12-3d-replay-prepass-findings.md`](12-3d-replay-prepass-findings.md) | 3D replay prepass root causes, fixes and remaining work |
 | [`13-live-economy-companion.md`](13-live-economy-companion.md) | Live economy companion ADRs: noob-friendly companion UX, collapsed dev tooling, future suggestions/projections |
+| [`14-egress-audit.md`](14-egress-audit.md) | Network egress audit: destinations, triggers, defaults, legacy features, hardening recommendations |
 
 ## Working rules
 
