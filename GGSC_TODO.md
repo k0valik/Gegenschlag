@@ -88,6 +88,41 @@ are consolidated here so the current backlog lives in one place.
       observer-only sections from production storage/config while retaining the raw capture opt-in
       for future model work.
 
+## Synthetic GSI corpus from demos + economy validation (planned agent pass)
+
+Goal: stop waiting for live matches to build an economy-evaluation corpus. Reconstruct synthetic GSI
+payload streams from real CS2 demos, validate the reconstruction against the captured real session,
+then use the resulting corpus to check economy estimation logic and drive the companion UI/UX pass.
+
+- Local real demo source (read directly, do not duplicate all demos into the repo):
+  `/home/k0valik/snap/steam/common/.local/share/Steam/steamapps/common/Counter-Strike Global Offensive/game/csgo/replays/`
+  (currently 18 `.dem` files, ~3.47 GiB). The latest dust2 demo is also archived locally under
+  `demos/match730_003862422159674572850_1176476364_445.dem` (gitignored).
+- Real captured reference pair: `eval/gsi-captures/20261229T210545709Z-e05664/` (payloads/events/meta
+  from the same dust2 match) and the matching demo above.
+- Synthetic fixture outputs belong under gitignored `eval/gsi-corpus/`; do not commit raw demos or
+  large synthetic payloads. Reusable generator/correlation scripts and focused tests belong in the
+  repo after coordinator review.
+
+- [ ] Agent 1: build a demo→synthetic-GSI generator/correlation script using the canonical
+      `src/lib/parserAdapter.js`/`demoparser2` seam and the real captured payload schema. Reconstruct
+      map/round/team/round_wins/phase/bomb/player fields and event transitions possible from demo
+      events/ticks; label synthetic output clearly. Run it against the archived dust2 match and
+      produce a diff/correlation report vs the real captured payloads (round transitions, scores,
+      winners, bomb events, player/side/activity, fidelity limits such as live timing/deltas).
+      Generate similar fixture directories for the available real demos in the Steam replay folder,
+      without modifying or copying the original demos.
+- [ ] Agent 2: run economy estimate/forecast/observe/smooth/replay logic against the synthetic
+      corpus and the real captured session; identify wrong assumptions, calibration/threshold
+      problems, missing data paths, and edge cases; propose/implement targeted fixes with regression
+      tests and a findings summary.
+- [ ] Agent 3: economy companion UI/UX usability pass using real/synthetic scenarios. Keep the
+      existing developer tooling available but move/collapse it below the primary experience; make
+      live mode automatic (e.g. forecast/estimate updates without pressing a “Forecast now” button),
+      surface plain-language actionable state/confidence/context for friends, and preserve the
+      engine/debug surfaces underneath. Validate against the corpus rather than synthetic-only happy
+      paths.
+
 ## Economy companion UI/UX rework (planned; ADR-E)
 
 Product direction recorded in `docs/plan/13-live-economy-companion.md` (D-031): the most prominent
