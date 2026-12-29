@@ -72,6 +72,22 @@ are consolidated here so the current backlog lives in one place.
 - [ ] Verify strict real-engine smoke coverage (calibrated `horizonSteps`, planted branches,
       player-aware `economy.smooth`) against the pinned release binary and Windows/CS2 runtime.
 
+## Economy live GSI capture / persistence
+
+- [ ] Tune and document production GSI cfg timing/delta behavior: heartbeat, timeout, buffer/throttle,
+      CS2 `previously`/`added` change blocks, and the cost of observer/allplayers sections. Capture
+      meaningful state changes without flooding storage or processing; keep the broad all-sections
+      profile as an explicit debug/testing mode.
+- [ ] Bound GSI session persistence for normal/friend installs: do not keep unbounded raw
+      `payloads.ndjson` files (session retention is currently unlimited by default and the debug
+      profile can grow to hundreds of MB). Define dev/debug vs normal retention; add default
+      session/age/byte caps, background pruning or compression, and a clear/usage UI. Prefer
+      persisting compact derived facts (meta/events/selected snapshots) for normal users and keep
+      full raw GSI capture opt-in for calibration/debugging.
+- [ ] Trim the persisted GSI fields/sections after collecting real live payloads; drop unused or
+      observer-only sections from production storage/config while retaining the raw capture opt-in
+      for future model work.
+
 ## Economy companion UI/UX rework (deferred)
 
 The Economy companion/popout currently surfaces protocol/debug/machine-readable data intended for

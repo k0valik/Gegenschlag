@@ -17,6 +17,9 @@ uploads or network calls are involved.
    - `gamestate_integration_Gegenschlag.cfg` is written into the detected CS2 `game/csgo/cfg`
      folder by the sidecar's `gsi.configure` call (normally via **Economy → GSI setup & connection →
      Install / repair GSI config**).
+   - Timing/delta settings currently used: `timeout 5.0`, `buffer 0.1`, `throttle 0.1`,
+     `heartbeat 15.0`. GSI sends `previously`/`added` blocks for changed/added data when the endpoint
+     acknowledges payloads; keep the sidecar running so CS2 gets HTTP 2xx responses.
    - For the initial live debug-collection pass, the cfg is deliberately configured with **all 18
      known GSI sections** so we can see what CS2 actually emits: `provider`, `map`,
      `map_round_wins`, `round`, `player_id`, `player_state`, `player_match_stats`,
@@ -73,7 +76,11 @@ Windows uses `<userData>` = `%APPDATA%\Gegenschlag`; macOS uses
 `~/Library/Application Support/Gegenschlag`.
 
 - Each match/map boundary creates a session; sessions are kept locally by default
-  (`retention.maxSessions` is `null` unless `GEGENSCHLAG_MAX_SESSIONS` is set).
+  (`retention.maxSessions` is `null` unless `GEGENSCHLAG_MAX_SESSIONS` is set). There is currently
+  **no byte/age cap** and the all-sections debug profile can produce very large `payloads.ndjson`
+  files (possibly hundreds of MB after long sessions). This broad capture is a debug/testing mode,
+  not the intended default for friends' installs; bounded production retention/trimming is tracked
+  in `GGSC_TODO.md` under “Economy live GSI capture / persistence”.
 - Raw GSI payloads are stored with the `auth` block stripped before persistence. The sidecar never
   writes tokens/passwords into payloads or logs.
 - App diagnostics are appended to `<userData>/gegenschlag.log` (Linux:
