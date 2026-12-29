@@ -34,6 +34,12 @@ uploads or network calls are involved.
      minimal live profile (8 sections, or the observer profile when its Observer-mode checkbox is
      on). Do not press it during this debug pass after installing the all-sections profile, or it
      will overwrite the broad cfg; keep `gsi.json`/the cfg untouched until after the matches.
+   - **Example all-sections cfg in repo:** copy
+     [`docs/examples/gamestate_integration_Gegenschlag.cfg`](../examples/gamestate_integration_Gegenschlag.cfg)
+     to `<CS2>/game/csgo/cfg/gamestate_integration_Gegenschlag.cfg` (find the CS2 folder via your
+     Steam library), replace `REPLACE_WITH_TOKEN_FROM_gsi.json` with the `token` value from
+     `gsi.json` (open Economy once so the sidecar creates `gsi.json`), and start/restart CS2.
+     Keep the port `3791` matching `gsi.json`/Economy config if you changed it.
    - **Restart CS2 after the cfg is written** (CS2 only reads `gamestate_integration_*.cfg` at
      startup). Reference extracts are saved at
      `prior-art/gsi-research/gsi-valve-wiki.md` and
@@ -110,6 +116,22 @@ The stored sessions are the primary dataset for:
 - enemy-economy/forecast/ledger analysis and threshold calibration,
 - post-match review/highlight evidence linking by map/round/time.
 
+## Windows (packaged app / test collection)
+
+- Install the Windows release installer, launch **Gegenschlag**, and open **Economy** once. The
+  packaged app bundles `gegenschlag-engine.exe` under its resources, so the sidecar should start
+  without a separate Cargo build. Verify the engine is running and the GSI listener is on
+  `127.0.0.1:3791`; this also creates `gsi.json` with the auth token.
+- Copy `docs/examples/gamestate_integration_Gegenschlag.cfg` to the CS2 cfg folder, e.g.
+  `C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive\game\csgo\cfg\`
+  (use the actual Steam library/install folder), replace the token placeholder with the `token`
+  from `%APPDATA%\Gegenschlag\gegenschlag\gsi.json`, and start/restart CS2. Do not press
+  Economy's **Install / repair GSI config** after the manual all-sections file is in place.
+- Play matches with the app open. Sessions and the app log live under
+  `%APPDATA%\Gegenschlag\gegenschlag\sessions\` and
+  `%APPDATA%\Gegenschlag\gegenschlag.log`. Archive only `sessions` + `gegenschlag.log` (never
+  `gsi.json` or `capture.json`) for analysis, e.g. zip those two paths from
+  `%APPDATA%\Gegenschlag`.
 For a normal live session, the eventual trimmed config should prefer the minimal live-player
 sections; during this initial debug pass the all-sections profile is intentional so we can compare
 what CS2 emits in real play and what only appears in observer/GOTV contexts.

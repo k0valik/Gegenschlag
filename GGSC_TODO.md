@@ -88,19 +88,29 @@ are consolidated here so the current backlog lives in one place.
       observer-only sections from production storage/config while retaining the raw capture opt-in
       for future model work.
 
-## Economy companion UI/UX rework (deferred)
+## Economy companion UI/UX rework (planned; ADR-E)
 
-The Economy companion/popout currently surfaces protocol/debug/machine-readable data intended for
-LLM/agent consumption rather than a human-facing product UI. Once the live economy engine protocol
-and companion feature set are finalized, treat this as one substantial UI/UX rework:
+Product direction recorded in `docs/plan/13-live-economy-companion.md` (D-031): the most prominent
+live-economy surface is a **plain-language, noob-friendly in-match companion for friends**, not the
+current developer/protocol dashboard. Live suggestions/projections will keep growing, so the UI
+needs a product hierarchy rather than accumulating debug panels.
 
-- [ ] Define the human-facing information hierarchy and labels.
-- [ ] Replace raw agent-oriented dumps as the default view; keep raw protocol/debug data behind an
-      explicit diagnostic/export path.
-- [ ] Review visual polish in both the main Economy page and compact popout.
-- [ ] Do not treat the present companion layout/content as final.
+- [ ] Make the primary live surface a noob-friendly companion: easy economy state, contextual
+      what-to-do guidance, concise confidence/source context; no raw knobs/protocol as the default
+      experience.
+- [ ] Push developer/diagnostic controls (raw protocol/snapshot, session/replay/smoothing tools,
+      GSI/OBS config, capture/debug knobs, manual override tooling) to the bottom and/or collapsed
+      Config/Developer panels (closed by default); keep them available for maintainers.
+- [ ] Plan and add live guidance features incrementally: buy/force decisions, who should drop a
+      weapon to whom, future projections/scenario outlooks; partially automated with explainable
+      context and preserved manual correction.
+- [ ] Review visual polish and shared concepts across the main Economy page and compact popout;
+      keep localization/Hunglish labels concise without repetitive annotation spam.
+- [ ] Keep engine protocol/debug surfaces intact; build product-facing view models on top rather
+      than removing debug capability.
 
-Track this as a follow-up to the live-economy stabilization work.
+Track implementation as a follow-up to live-engine data/protocol stabilization; raw GSI/session
+debug capture remains separate and opt-in.
 
 ## Highlights / clip preview follow-ups
 

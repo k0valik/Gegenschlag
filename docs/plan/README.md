@@ -31,6 +31,7 @@ one dependency policy, and one runtime dependency manager:
 | [`11-parser-capabilities.md`](11-parser-capabilities.md) | Exploratory parser capability map (JS demoparser2 vs Rust awpy) + Interesting Facts catalogue |
 | [`12-persistence-inventory.md`](12-persistence-inventory.md) | Persistence/cache inventory + staged JSON→SQLite migration proposal (investigation) |
 | [`12-3d-replay-prepass-findings.md`](12-3d-replay-prepass-findings.md) | 3D replay prepass root causes, fixes and remaining work |
+| [`13-live-economy-companion.md`](13-live-economy-companion.md) | Live economy companion ADRs: noob-friendly companion UX, collapsed dev tooling, future suggestions/projections |
 
 ## Working rules
 

@@ -150,3 +150,13 @@ Status values: **LOCKED** (agreed), **PROPOSED** (recommended, confirm before im
   not a requirement; do not spend parser/fixture/schema effort supporting them or adding
   compatibility branches. Optional event/prop availability can still vary by source and CS2 patch
   within scope; record it per source in the parser capability map / contract audit.
+
+## Live economy companion
+
+- **D-031 (LOCKED direction)** The most prominent live-economy surface is a **noob-friendly in-match
+  companion for friends**, not the current developer/protocol dashboard: plain-language state and
+to-do guidance, with future partially automated buy/force suggestions, drop targets, projections and
+  scenario outlooks. Keep raw protocol/debug/session/config knobs available but demote them to the
+  bottom or collapsed Config/Developer panels. Guidance is advisory, local-only and
+  confidence-contextual, with manual overrides preserved. See
+  [`13-live-economy-companion.md`](13-live-economy-companion.md) (ADR-E01..E04).
