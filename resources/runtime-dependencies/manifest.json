@@ -2,7 +2,7 @@
   "schema": 1,
   "release": {
     "name": "Gegenschlag",
-    "version": "0.1.0"
+    "version": "0.1.1"
   },
   "dependencies": [
     {
