@@ -501,9 +501,167 @@ function resolveReplay3d(opts) {
   return result('replay3d', chosen, list, warnings);
 }
 
+function pathStat(fsImpl, file) {
+  try {
+    return fsImpl.statSync(file);
+  } catch {
+    return null;
+  }
+}
+
+function pathIsDir(fsImpl, dir) {
+  const stat = pathStat(fsImpl, dir);
+  return !!stat && stat.isDirectory();
+}
+
+function pathIsFile(fsImpl, file) {
+  const stat = pathStat(fsImpl, file);
+  return !!stat && stat.isFile();
+}
+
+function readPackageJsonAt(dir, fsImpl) {
+  try {
+    const parsed = JSON.parse(fsImpl.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    return isObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function packageNameParts(packageName) {
+  if (typeof packageName !== 'string' || !packageName || packageName.includes('\\') || packageName.includes('\0')) return null;
+  const parts = packageName.split('/');
+  if (packageName.startsWith('@')) {
+    if (parts.length !== 2 || !parts[0].slice(1) || !parts[1]) return null;
+  } else if (parts.length !== 1 || !parts[0]) {
+    return null;
+  }
+  if (parts.some(part => !part || part === '.' || part === '..')) return null;
+  return parts;
+}
+
+function nodeModulesSearchRoots(startDir) {
+  const roots = [];
+  let current = path.resolve(startDir);
+  while (true) {
+    const base = path.basename(current);
+    roots.push(base === 'node_modules' ? current : path.join(current, 'node_modules'));
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return [...new Set(roots)];
+}
+
+function packageDirCandidates(packageName, { root = '', fromDirs = [], fsImpl = fs } = {}) {
+  const parts = packageNameParts(packageName);
+  if (!parts) return { direct: [], virtualStore: [] };
+  const direct = [];
+  const seen = new Set();
+  const add = (dir, list) => {
+    if (!dir) return;
+    const resolved = path.resolve(dir);
+    if (seen.has(resolved)) return;
+    seen.add(resolved);
+    list.push(resolved);
+  };
+  if (root) add(path.join(path.resolve(root), 'node_modules', ...parts), direct);
+  for (const fromDir of fromDirs || []) {
+    if (!fromDir) continue;
+    for (const modulesDir of nodeModulesSearchRoots(fromDir)) add(path.join(modulesDir, ...parts), direct);
+  }
+  const virtualStore = [];
+  const storeDir = root ? path.join(path.resolve(root), 'node_modules', '.pnpm') : '';
+  if (storeDir && pathIsDir(fsImpl, storeDir)) {
+    let entries = [];
+    try {
+      entries = fsImpl.readdirSync(storeDir, { withFileTypes: true });
+    } catch {
+      entries = [];
+    }
+    const names = entries
+      .filter(entry => !entry?.isDirectory || entry.isDirectory())
+      .map(entry => (typeof entry === 'string' ? entry : entry?.name))
+      .filter(Boolean)
+      .sort();
+    for (const name of names) add(path.join(storeDir, name, 'node_modules', ...parts), virtualStore);
+  }
+  return { direct, virtualStore };
+}
+
+// Resolves an installed package directory using Node's normal module-resolution layout:
+// 1. root node_modules (hoisted/pnpm direct symlink), 2. module search paths from an anchor package
+// (handles pnpm's virtual store siblings and nested packaged node_modules), 3. pnpm's virtual store.
+function resolvePackageDir(packageName, { root = '', fromDirs = [], fsImpl = fs, preferVersion = '' } = {}) {
+  const { direct, virtualStore } = packageDirCandidates(packageName, { root, fromDirs, fsImpl });
+  const directDir = direct.find(dir => pathIsDir(fsImpl, dir));
+  if (directDir) return directDir;
+  const existing = virtualStore.filter(dir => pathIsDir(fsImpl, dir));
+  if (!existing.length) return '';
+  if (preferVersion) {
+    const expected = String(preferVersion);
+    const matching = existing.find(dir => String(readPackageJsonAt(dir, fsImpl)?.version || '') === expected);
+    if (matching) return matching;
+    const unknownVersion = existing.find(dir => !readPackageJsonAt(dir, fsImpl)?.version);
+    if (unknownVersion) return unknownVersion;
+  }
+  return existing[0];
+}
+
+function parseNodeModulesRelPath(relPath) {
+  if (typeof relPath !== 'string' || !relPath || relPath.includes('\\') || relPath.includes('\0')) return null;
+  if (relPath.startsWith('/') || /^[A-Za-z]:/.test(relPath)) return null;
+  const parts = relPath.split('/');
+  if (parts.some(part => !part || part === '.' || part === '..')) return null;
+  if (parts[0] !== 'node_modules') return null;
+  let packageParts;
+  let rest;
+  if (parts[1]?.startsWith('@')) {
+    if (parts.length < 4) return null;
+    packageParts = parts.slice(1, 3);
+    rest = parts.slice(3);
+  } else {
+    if (parts.length < 3) return null;
+    packageParts = parts.slice(1, 2);
+    rest = parts.slice(2);
+  }
+  if (packageParts.some(part => !part || part === '.' || part === '..') || rest.some(part => !part)) return null;
+  return { packageName: packageParts.join('/'), packageParts, fileParts: rest };
+}
+
+// Resolves a `node_modules/<package>/<file>` manifest path through hoisted, nested packaged and
+// pnpm virtual-store layouts without loading the module. Returns the concrete file path when found.
+function resolveNodeModuleFile(relPath, { root = '', fromDirs = [], fsImpl = fs, preferVersion = '' } = {}) {
+  const parsed = parseNodeModulesRelPath(relPath);
+  if (!parsed) return { path: '', packageDir: '', packageName: '', fileRel: '', candidates: [] };
+  const packageDir = resolvePackageDir(parsed.packageName, { root, fromDirs, fsImpl, preferVersion });
+  const candidates = [];
+  const seen = new Set();
+  const add = candidate => {
+    if (!candidate) return;
+    const resolved = path.resolve(candidate);
+    if (seen.has(resolved)) return;
+    seen.add(resolved);
+    candidates.push(resolved);
+  };
+  if (root) add(path.join(path.resolve(root), 'node_modules', ...parsed.packageParts, ...parsed.fileParts));
+  if (packageDir) add(path.join(packageDir, ...parsed.fileParts));
+  const found = candidates.find(candidate => pathIsFile(fsImpl, candidate)) || '';
+  return {
+    path: found,
+    packageDir,
+    packageName: parsed.packageName,
+    fileRel: parsed.fileParts.join('/'),
+    candidates
+  };
+}
+
 function resolveParser(options = {}) {
   const opts = normalizeOptions(options);
-  const packageDir = opts.repoRoot ? path.join(opts.repoRoot, 'node_modules', '@laihoe', 'demoparser2') : '';
+  const fsImpl = options.fsImpl || fs;
+  const packageDir = opts.repoRoot
+    ? resolvePackageDir('@laihoe/demoparser2', { root: opts.repoRoot, fsImpl, preferVersion: options.version || '' })
+    : '';
   const packageJson = packageDir ? path.join(packageDir, 'package.json') : '';
   const exists = !!(packageJson && opts.exists(packageJson));
   const item = packageDir ? { path: path.resolve(packageDir), tier: 'bundled', source: 'npm', label: 'upstream npm package' } : null;
@@ -652,6 +810,8 @@ module.exports = {
   resolveGegenschlag,
   resolveReplay3d,
   resolveParser,
+  resolvePackageDir,
+  resolveNodeModuleFile,
   resolveGeometry,
   geometryDirFor,
   resolveObs,

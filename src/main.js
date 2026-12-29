@@ -51,6 +51,8 @@ const { registerUtilityIpc } = require('./lib/utilityIpc');
 const { registerClipsIpc } = require('./lib/clipsIpc');
 const { registerAppIpc } = require('./lib/appIpc');
 const { createRuntimeDependencyManager } = require('./lib/runtimeDependencyManager');
+const { createElectronFetch } = require('./lib/electronFetchTransport');
+const { requiresCs2AssetGuard, blockedReasonForAsset } = require('./lib/runtimeDependencyGuard');
 const { registerRuntimeDependencyIpc } = require('./lib/runtimeDependencyIpc');
 const { registerRecordingIpc } = require('./lib/recordingIpc');
 const { registerPreviewIpc } = require('./lib/previewIpc');
@@ -194,6 +196,12 @@ finishKey = createFinishKey({
 const syncFinishKey = () => finishKey.sync();
 function isCs2Running() {
   return cs2Ownership.isBusy() || sessions.isActive() || hlae.cs2Pids().length > 0;
+}
+function isCs2RunningForDependencyUpdate() {
+  const owner = cs2Ownership.current();
+  // The dependency manager's own assetUpdate claim is not an external CS2 session; exclude it so
+  // progress snapshots are not falsely labeled "Close CS2 before updating recording assets."
+  return (cs2Ownership.isBusy() && owner !== 'assetUpdate') || sessions.isActive() || hlae.cs2Pids().length > 0;
 }
 let dependenciesManager = null;
 let encoderReady = Promise.resolve();
@@ -957,13 +965,15 @@ app.whenReady().then(() => {
     getSettings: () => s(),
     getEnv: () => env,
     getGegenschlagStatus: () => economyLive?.getStatus() || null,
-    fetchImpl: (url, init) => net.fetch(url, init),
-    getBlockedReason: () => {
-      if (recorder || cs2Ownership.is('recording')) return 'Wait until the recording is finished.';
-      if (isCs2Running()) return 'Close CS2 before updating recording assets.';
-      return '';
-    },
-    claimUpdate: () => {
+    fetchImpl: createElectronFetch({ net }),
+    getBlockedReason: ({ effective } = {}) =>
+      blockedReasonForAsset(effective, {
+        recordingActive: !!recorder || cs2Ownership.is('recording'),
+        cs2Running: isCs2RunningForDependencyUpdate()
+      }),
+    claimUpdate: ({ effectives = [] } = {}) => {
+      if (!effectives.some(requiresCs2AssetGuard)) return null;
+      if (recorder || cs2Ownership.is('recording')) throw new Error('Wait until the recording is finished.');
       if (!cs2Ownership.canClaim('assetUpdate') || hlae.cs2Pids().length > 0)
         throw new Error('Close CS2 before updating recording assets.');
       cs2Ownership.claim('assetUpdate');

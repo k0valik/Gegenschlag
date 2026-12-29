@@ -9,6 +9,7 @@ const {
   isObject,
   platformKey,
   resolvePlatform,
+  resolveAll,
   assertManifest,
   validateManifest,
   diffManifests,
@@ -150,6 +151,29 @@ function createRuntimeDependencyManager(options = {}) {
 
   const emitUpdate = payload => emit('dependencies:update', payload);
   const dependencyIds = new Set(manifest.dependencies.map(dep => dep.id));
+
+  function blockedReasonFor(id, effective) {
+    if (typeof getBlockedReason !== 'function') return '';
+    let raw;
+    try {
+      raw = getBlockedReason({ id, effective });
+    } catch {
+      return '';
+    }
+    if (typeof raw === 'string') return raw.trim();
+    if (isObject(raw)) return String(raw[id] || '').trim();
+    return '';
+  }
+
+  function blockedReasonsFor(effectives) {
+    const reasons = {};
+    for (const effective of effectives) {
+      const reason = blockedReasonFor(effective.id, effective);
+      if (reason) reasons[effective.id] = reason;
+    }
+    return reasons;
+  }
+
   let probes = null;
   let snapshot = null;
   let operations = {};
@@ -387,7 +411,7 @@ function createRuntimeDependencyManager(options = {}) {
       records: store.records(),
       probes: probes || {},
       operations,
-      blockedReason: getBlockedReason() || '',
+      blockedReason: blockedReasonsFor(resolveAll(manifest, key)),
       declined: prefs.declined
     });
     const seen = seenManifestSnapshot();
@@ -497,7 +521,8 @@ function createRuntimeDependencyManager(options = {}) {
     const { ids, force } = normalizedInput(input);
     if (!ids.length) throw new Error('Choose at least one runtime dependency to update.');
     if (updating) throw new Error('Another dependency update is already running.');
-    const blocked = String(getBlockedReason() || '').trim();
+    const requested = ids.map(id => ({ id, effective: resolvePlatform(manifest, id, key) }));
+    const blocked = requested.map(entry => blockedReasonFor(entry.id, entry.effective)).find(Boolean);
     if (blocked) throw new Error(blocked);
     updating = true;
     let releaseClaim = null;
@@ -506,7 +531,7 @@ function createRuntimeDependencyManager(options = {}) {
     const failed = [];
     try {
       if (claimUpdate) {
-        const release = claimUpdate();
+        const release = claimUpdate({ ids, effectives: requested.map(entry => entry.effective) });
         if (typeof release === 'function') releaseClaim = release;
       }
       for (const id of ids) {
@@ -582,6 +607,12 @@ function createRuntimeDependencyManager(options = {}) {
           failed.push({ id, error: message });
           emitUpdate({ type: 'error', ids: [id], asset: id, ...(code ? { code } : {}), message });
         }
+      }
+      if (releaseClaim) {
+        try {
+          releaseClaim();
+        } catch {}
+        releaseClaim = null;
       }
       await refresh({ includeHello: false });
       const outcome = { updated, failed, results, state: snapshot };

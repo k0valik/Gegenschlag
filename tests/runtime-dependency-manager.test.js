@@ -82,10 +82,11 @@ function makeManager(overrides = {}) {
     emit: (channel, payload) => events.push({ channel, payload }),
     now: () => 1700000000000,
     getBlockedReason: overrides.getBlockedReason,
+    claimUpdate: overrides.claimUpdate,
     probe: {
       async probeAll(currentManifest, key, opts = {}) {
         probeCalls.push({ key, includeHello: !!opts.includeHello });
-        return readyProbes(state);
+        return { ...readyProbes(state), ...overrides.probes };
       }
     },
     onUpdated: overrides.onUpdated
@@ -262,6 +263,71 @@ test('manager blocks updates while recording/CS2 active and reports sidecar fail
     await assert.rejects(failing.manager.update({}), /Choose at least one/);
   } finally {
     failing.cleanup();
+  }
+});
+
+test('per-asset blocked reasons leave non-recording updates unblocked and failed updates release their own claim', async () => {
+  const { requiresCs2AssetGuard, blockedReasonForAsset } = require('../src/lib/runtimeDependencyGuard');
+  let owner = 'idle';
+  let claimCalls = 0;
+  let releaseCalls = 0;
+  const getBlockedReason = ({ effective } = {}) =>
+    blockedReasonForAsset(effective, {
+      recordingActive: owner === 'recording',
+      cs2Running: owner !== 'idle' && owner !== 'assetUpdate'
+    });
+  const claimUpdate = ({ effectives = [] } = {}) => {
+    claimCalls += 1;
+    if (!effectives.some(requiresCs2AssetGuard)) return null;
+    if (owner !== 'idle') throw new Error('Close CS2 before updating recording assets.');
+    owner = 'assetUpdate';
+    return () => {
+      releaseCalls += 1;
+      owner = 'idle';
+    };
+  };
+  const h = makeManager({
+    getBlockedReason,
+    claimUpdate,
+    probes: {
+      obs: { ok: false, missingFiles: ['obs'] }
+    },
+    fetchImpl: async () => {
+      throw new Error('Network request failed: Redirect was cancelled');
+    }
+  });
+  try {
+    owner = 'watch';
+    const blockedState = await h.manager.getState();
+    assert.equal(blockedState.summary.byId.hlae.state, 'blocked');
+    assert.equal(blockedState.summary.byId.hlae.blockedReason, 'Close CS2 before updating recording assets.');
+    assert.equal(blockedState.summary.byId.ffmpeg.state, 'blocked');
+    assert.equal(blockedState.summary.byId.geometry.state, 'missing');
+    assert.equal(blockedState.summary.byId.geometry.blocked, false);
+    assert.equal(blockedState.summary.byId.obs.state, 'missing');
+    assert.equal(blockedState.summary.byId.obs.blocked, false);
+    await assert.rejects(h.manager.update({ id: 'hlae' }), /Close CS2 before updating recording assets/);
+
+    owner = 'idle';
+    claimCalls = 0;
+    const obsOutcome = await h.manager.update({ id: 'obs' });
+    assert.equal(claimCalls, 1);
+    assert.equal(releaseCalls, 0, 'non-recording updates do not claim the CS2 asset-update guard');
+    assert.match(obsOutcome.failed[0].error, /Redirect was cancelled/);
+    assert.equal(obsOutcome.state.summary.byId.obs.state, 'error');
+    assert.equal(obsOutcome.state.summary.byId.obs.blocked, false);
+    assert.equal(obsOutcome.state.summary.byId.hlae.blocked, false);
+
+    claimCalls = 0;
+    const hlaeOutcome = await h.manager.update({ id: 'hlae' });
+    assert.equal(claimCalls, 1);
+    assert.equal(releaseCalls, 1);
+    assert.equal(owner, 'idle');
+    assert.equal(hlaeOutcome.state.summary.byId.hlae.state, 'error');
+    assert.equal(hlaeOutcome.state.summary.byId.hlae.blocked, false);
+    assert.equal(hlaeOutcome.state.summary.byId.obs.blocked, false);
+  } finally {
+    h.cleanup();
   }
 });
 

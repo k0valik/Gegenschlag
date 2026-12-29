@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { OWNER_MODES, ACTIVE_MODES, createCs2Ownership } = require('../src/lib/cs2Ownership');
+const { requiresCs2AssetGuard, blockedReasonForAsset } = require('../src/lib/runtimeDependencyGuard');
 test('CS2 ownership exposes the single-owner lifecycle modes and starts idle', () => {
   assert.deepEqual(OWNER_MODES, ['idle', 'watch', 'practice', 'training', 'scenarioRecord', 'recording', 'assetUpdate']);
   assert.deepEqual(ACTIVE_MODES, ['watch', 'practice', 'training', 'scenarioRecord', 'recording', 'assetUpdate']);
@@ -109,7 +110,7 @@ test('record vs training/watch/practice/scenarioRecord/assetUpdate conflicts fol
 test('runtime dependency updates use the shared assetUpdate ownership claim and CS2 pid safety', () => {
   const ownership = createCs2Ownership();
   const main = fs.readFileSync(path.join(__dirname, '../src/main.js'), 'utf8');
-  assert.match(main, /claimUpdate:\s*\(\)\s*=>/);
+  assert.match(main, /claimUpdate:\s*\([^)]*\)\s*=>/);
   assert.match(main, /cs2Ownership\.claim\('assetUpdate'\)/);
   assert.match(main, /cs2Ownership\.release\('assetUpdate'\)/);
   assert.match(main, /Close CS2 before updating recording assets\./);
@@ -210,11 +211,36 @@ test('main wires the single-owner guard, awaited viewer stop and consistent CS2-
   assert.match(appIpc, /cs2Running: isCs2Running\(\)/);
   assert.match(main, /isGameRunning: \(\) => isCs2Running\(\)/);
   assert.doesNotMatch(main, /getCs2Running:/);
-  assert.match(main, /claimUpdate: \(\) => \{/);
+  assert.match(main, /claimUpdate: \([^)]*\) => \{/);
   assert.match(main, /app\.on\('window-all-closed', async \(\) => \{[\s\S]*?await sessions\.stop\(\{ timeoutMs: 1500 \}\)/);
   const finish = finishKey.slice(finishKey.indexOf('async function finishNow('), finishKey.indexOf('function sync('));
   assert.match(finish, /await sessions\.stop\(\)/);
   assert.match(finish, /sessions\.isActive\(\)/);
   assert.match(main, /createTrainingService\(/);
   assert.match(main, /createFinishKey\(/);
+});
+
+test('recording/CS2 update guards apply only to recording feature-gated assets', () => {
+  const manifest = require('../resources/runtime-dependencies/manifest.json');
+  const { resolvePlatform } = require('../src/lib/runtimeDependencyManifest');
+  const hlae = resolvePlatform(manifest, 'hlae', 'win32-x64');
+  const ffmpeg = resolvePlatform(manifest, 'ffmpeg', 'win32-x64');
+  const obs = resolvePlatform(manifest, 'obs', 'linux-x64');
+  const geometry = resolvePlatform(manifest, 'geometry', 'win32-x64');
+  const ocr = resolvePlatform(manifest, 'ocr-small', 'win32-x64');
+  const cs2 = resolvePlatform(manifest, 'cs2', 'win32-x64');
+  const fraglightEngine = resolvePlatform(manifest, 'fraglight-engine', 'win32-x64');
+  assert.equal(requiresCs2AssetGuard(hlae), true);
+  assert.equal(requiresCs2AssetGuard(ffmpeg), true);
+  assert.equal(requiresCs2AssetGuard(obs), false);
+  assert.equal(requiresCs2AssetGuard(geometry), false);
+  assert.equal(requiresCs2AssetGuard(ocr), false);
+  assert.equal(requiresCs2AssetGuard(cs2), false, 'external prerequisites are never updated by download');
+  assert.equal(requiresCs2AssetGuard(fraglightEngine), false, 'bundled components are never updated by download');
+  assert.equal(blockedReasonForAsset(hlae, { recordingActive: true, cs2Running: true }), 'Wait until the recording is finished.');
+  assert.equal(blockedReasonForAsset(hlae, { cs2Running: true }), 'Close CS2 before updating recording assets.');
+  assert.equal(blockedReasonForAsset(hlae, {}), '');
+  assert.equal(blockedReasonForAsset(obs, { recordingActive: true, cs2Running: true }), '');
+  assert.equal(blockedReasonForAsset(geometry, { cs2Running: true }), '');
+  assert.equal(blockedReasonForAsset(ocr, { cs2Running: true }), '');
 });

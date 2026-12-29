@@ -15,6 +15,7 @@ const {
   extractTarXzArchive,
   extractDebArchive,
   createRuntimeDependencyDownloader,
+  isAllowedRedirectUrl,
   crc32
 } = require('../src/lib/runtimeDependencyDownload');
 
@@ -879,5 +880,73 @@ test('install/extraction failures roll back and preserve the previous working in
     assert.equal(fs.readdirSync(store.tempRoot).length, 0, 'staging cleaned after failed swap');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('OBS GitHub release redirects with signed encoded query parameters are allowlisted', async () => {
+  const obsLocation =
+    'https://release-assets.githubusercontent.com/github-production-release-asset-13233158/98e44fcc' +
+    '?sp=r&sv=2018-11-09&sr=b&spr=https&se=2026-12-29T01%3A43%3A52Z' +
+    '&rscd=attachment%3B+filename%3DOBS-Studio-33.0.3-Ubuntu-26.04-x86_64.deb' +
+    '&rsct=application%2Foctet-stream&sig=abc%2Fdef%3D';
+  assert.equal(isAllowedRedirectUrl(obsLocation, 'obs', '33.0.3'), true);
+  assert.equal(
+    isAllowedRedirectUrl('https://github.com/obsproject/obs-studio/releases/download/33.0.3/OBS-Studio.deb?x=1', 'obs', '33.0.3'),
+    true
+  );
+  assert.equal(
+    isAllowedRedirectUrl('https://release-assets.githubusercontent.com/github-production-release-asset/x%2F..%2Fevil', 'obs', '33.0.3'),
+    false
+  );
+  assert.equal(
+    isAllowedRedirectUrl('https://release-assets.githubusercontent.com/x?rsct=application%2Foctet-stream', 'evil', '33.0.3'),
+    false
+  );
+
+  const payload = Buffer.from('fake OBS installer payload');
+  const assetUrl = 'https://github.com/obsproject/obs-studio/releases/download/33.0.3/OBS-Studio-33.0.3-Windows-x64.zip';
+  const effective = {
+    id: 'obs',
+    title: 'OBS Studio',
+    delivery: 'download',
+    executor: 'builtin-download',
+    origin: 'obs',
+    tag: '33.0.3',
+    repository: 'obsproject/obs-studio',
+    version: '33.0.3',
+    source: 'https://github.com/obsproject/obs-studio/releases/tag/33.0.3',
+    license: 'GPL-2.0-or-later',
+    managedDir: 'dependencies/obs',
+    supported: true,
+    download: {
+      url: assetUrl,
+      size: payload.length,
+      sha256: sha256(payload),
+      archive: 'file',
+      fileName: 'OBS-Studio-33.0.3-Windows-x64.zip'
+    }
+  };
+  const h = makeDownloader({
+    payload,
+    fetchImpl: (url, init) => {
+      assert.equal(init.redirect, 'manual');
+      if (url === assetUrl) return response('', { status: 302, headers: { location: obsLocation } });
+      assert.equal(url, obsLocation);
+      return response(payload, { headers: { 'content-length': String(payload.length) } });
+    }
+  });
+  try {
+    const result = await h.downloader.downloadAndInstall(effective);
+    assert.equal(result.ok, true);
+    assert.deepEqual(
+      h.calls.map(call => call.url),
+      [assetUrl, obsLocation]
+    );
+    assert.equal(
+      fs.readFileSync(path.join(h.dir, 'dependencies', 'obs', 'OBS-Studio-33.0.3-Windows-x64.zip'), 'utf8'),
+      payload.toString('utf8')
+    );
+  } finally {
+    h.cleanup();
   }
 });

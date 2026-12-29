@@ -9,7 +9,7 @@ const { execFileSync } = require('child_process');
 const { resolveAll, safeRelative, isObject } = require('./runtimeDependencyManifest');
 const hlae = require('./hlae');
 const ffmpeg = require('./ffmpeg');
-const { resolveRuntimePath, resolveParser, geometryDirFor } = require('./runtimePaths');
+const { resolveRuntimePath, resolveParser, resolvePackageDir, resolveNodeModuleFile, geometryDirFor } = require('./runtimePaths');
 const { resolveRecordingHelperInfo } = require('./recordingHelper');
 const { INSTALL_MARKER } = require('./runtimeDependencyDownload');
 
@@ -243,18 +243,49 @@ function createRuntimeDependencyProbe(options = {}) {
   }
 
   async function probeDemoparser2(effective, manifest) {
-    const parserInfo = resolveParser({ repoRoot: root, platform, arch, env });
+    const raw = rawEntry(manifest, 'demoparser2');
+    const expectedVersion = String(effective.version || raw?.pin?.version || '').trim();
+    const parserInfo = resolveParser({
+      repoRoot: root,
+      platform,
+      arch,
+      env,
+      fsImpl,
+      ...(expectedVersion ? { version: expectedVersion } : {})
+    });
     const parserWarnings = parserInfo.warnings || [];
     const targetPath = effective.bundled?.path || '';
-    const resolved = resolveBundledPath(targetPath, fsOptions);
-    const raw = rawEntry(manifest, 'demoparser2');
+    const parserPackageDir =
+      resolvePackageDir('@laihoe/demoparser2', {
+        root,
+        fsImpl,
+        ...(expectedVersion ? { preferVersion: expectedVersion } : {})
+      }) || parserInfo.path;
+    let parserPackageRealDir = parserPackageDir;
+    try {
+      if (parserPackageDir && typeof fsImpl.realpathSync === 'function') parserPackageRealDir = fsImpl.realpathSync(parserPackageDir);
+    } catch {}
+    const anchorDirs = [...new Set([parserPackageRealDir, parserPackageDir].filter(Boolean))];
+    const binary = resolveNodeModuleFile(targetPath, {
+      root,
+      fromDirs: anchorDirs,
+      fsImpl,
+      ...(expectedVersion ? { preferVersion: expectedVersion } : {})
+    });
+    const resolved = binary.path;
     const requiredRaw = Array.isArray(raw?.probe?.requiredFiles) ? raw.probe.requiredFiles : [];
-    const missing = requiredRaw.filter(rel => safeRelative(rel) && !fileExists(path.join(root, ...rel.split('/')), fsImpl));
-    if (!parserInfo.exists || !resolved || !fileExists(resolved, fsImpl)) {
+    const missing = requiredRaw.filter(rel => {
+      if (!safeRelative(rel)) return false;
+      const found = resolveNodeModuleFile(rel, { root, fromDirs: anchorDirs, fsImpl }).path;
+      return !fileExists(found || path.join(root, ...rel.split('/')), fsImpl);
+    });
+    if (!parserInfo.exists || !resolved) {
       return {
         ok: false,
         missingFiles: [path.basename(targetPath) || targetPath, ...missing],
-        error: `Demo parser package is not present (${targetPath})`,
+        error: parserInfo.exists
+          ? `Demo parser platform binary is not present (${targetPath})`
+          : `Demo parser package is not present (${targetPath})`,
         path: resolved || parserInfo.path,
         ...(parserWarnings.length ? { warnings: parserWarnings } : {})
       };
@@ -273,10 +304,43 @@ function createRuntimeDependencyProbe(options = {}) {
       const pkg = JSON.parse(fsImpl.readFileSync(path.join(root, 'package.json'), 'utf8'));
       version = pkg?.dependencies?.['@laihoe/demoparser2'] || '';
     } catch {}
-    try {
-      const pkg = JSON.parse(fsImpl.readFileSync(path.join(root, 'node_modules', '@laihoe', 'demoparser2', 'package.json'), 'utf8'));
-      if (pkg?.version) version = String(pkg.version);
-    } catch {}
+    const parserPkg = parserPackageDir ? readJsonFile(path.join(parserPackageDir, 'package.json'), fsImpl) : null;
+    const installedVersion = parserPkg?.version ? String(parserPkg.version) : '';
+    if (installedVersion) version = installedVersion;
+    if (expectedVersion && installedVersion && installedVersion !== expectedVersion) {
+      return {
+        ok: true,
+        incompatible: true,
+        reason: 'version-mismatch',
+        error: `Demo parser package version ${installedVersion} does not match pinned ${expectedVersion}`,
+        version: installedVersion,
+        path: resolved,
+        ...(parserWarnings.length ? { warnings: parserWarnings } : {})
+      };
+    }
+    const platformPkg = binary.packageDir ? readJsonFile(path.join(binary.packageDir, 'package.json'), fsImpl) : null;
+    if (platformPkg?.name && binary.packageName && String(platformPkg.name) !== binary.packageName) {
+      return {
+        ok: true,
+        incompatible: true,
+        reason: 'platform-package-mismatch',
+        error: `Demo parser platform package ${platformPkg.name} does not match expected ${binary.packageName}`,
+        version: installedVersion || String(platformPkg.version || ''),
+        path: resolved,
+        ...(parserWarnings.length ? { warnings: parserWarnings } : {})
+      };
+    }
+    if (expectedVersion && platformPkg?.version && String(platformPkg.version) !== expectedVersion) {
+      return {
+        ok: true,
+        incompatible: true,
+        reason: 'version-mismatch',
+        error: `Demo parser platform package version ${platformPkg.version} does not match pinned ${expectedVersion}`,
+        version: installedVersion || String(platformPkg.version),
+        path: resolved,
+        ...(parserWarnings.length ? { warnings: parserWarnings } : {})
+      };
+    }
     const sha256 = hashOf(resolved);
     const size = fileSize(resolved);
     return {

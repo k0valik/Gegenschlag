@@ -76,16 +76,31 @@ function headerValue(res, name) {
   return null;
 }
 
+function hasUnsafeUrlPath(parsed) {
+  // Reject traversal/encoded separators in the path only. GitHub's signed CDN redirect query
+  // legitimately contains percent-encoded values such as `application%2Foctet-stream`.
+  const rawPath = parsed.pathname || '';
+  if (/[\\]/.test(rawPath)) return true;
+  if (/(?:%2e|%2f|%5c)/i.test(rawPath)) return true;
+  return /(?:^|\/)\.\.(?:\/|$)/.test(rawPath);
+}
+
+function hasRawPathTraversal(url) {
+  const rawPath = String(url).split(/[?#]/, 1)[0];
+  return /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(rawPath);
+}
+
 function isAllowedInitialUrl(url, origin, tag) {
   const allowed = ORIGINS[origin];
   if (!allowed) return false;
   if (typeof tag !== 'string' || !tag || /[\\/]/.test(tag)) return false;
   if (typeof url !== 'string' || !url.startsWith('https://')) return false;
-  if (/[\\]/.test(url) || /(?:%2e|%2f|%5c)/i.test(url) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(url)) return false;
+  if (/[\\]/.test(url) || hasRawPathTraversal(url)) return false;
   if (!url.startsWith(`${allowed.downloadPrefix}${tag}/`)) return false;
   try {
     const parsed = new URL(url);
     if (parsed.username || parsed.password || parsed.protocol !== 'https:') return false;
+    if (hasUnsafeUrlPath(parsed)) return false;
     return parsed.pathname.startsWith(new URL(`${allowed.downloadPrefix}${tag}/`).pathname);
   } catch {
     return false;
@@ -101,7 +116,7 @@ function isAllowedRedirectUrl(url, origin, tag) {
     return false;
   }
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return false;
-  if (/[\\]/.test(url) || /(?:%2e|%2f|%5c)/i.test(url) || /\/\.\.(?:\/|$)/.test(url)) return false;
+  if (/[\\]/.test(url) || hasRawPathTraversal(url) || hasUnsafeUrlPath(parsed)) return false;
   const hosts = REDIRECT_HOSTS[origin];
   if (!hosts || !hosts.includes(parsed.hostname)) return false;
   if (url.includes('releases/latest')) return false;

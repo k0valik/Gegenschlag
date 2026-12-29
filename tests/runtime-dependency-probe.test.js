@@ -384,3 +384,134 @@ test('geometry probe requires a managed install marker and rejects drift', async
     fs.rmSync(fixture.temp, { recursive: true, force: true });
   }
 });
+
+test('demoparser2 probe resolves pnpm virtual-store optional platform package through real module resolution', async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'demoparser-pnpm-probe-'));
+  try {
+    const appRoot = path.join(temp, 'repo');
+    writeFile(path.join(appRoot, 'package.json'), JSON.stringify({ dependencies: { '@laihoe/demoparser2': '0.42.3' } }));
+    const shimReal = path.join(appRoot, 'node_modules', '.pnpm', '@laihoe+demoparser2@0.42.3', 'node_modules', '@laihoe', 'demoparser2');
+    writeFile(path.join(shimReal, 'package.json'), JSON.stringify({ name: '@laihoe/demoparser2', version: '0.42.3', main: 'index.js' }));
+    writeFile(path.join(shimReal, 'index.js'), 'module.exports = {};');
+    const shimLink = path.join(appRoot, 'node_modules', '@laihoe', 'demoparser2');
+    fs.mkdirSync(path.dirname(shimLink), { recursive: true });
+    fs.symlinkSync(shimReal, shimLink, process.platform === 'win32' ? 'junction' : 'dir');
+
+    const oldPlatformRoot = path.join(
+      appRoot,
+      'node_modules',
+      '.pnpm',
+      '@laihoe+demoparser2-linux-x64-gnu@0.42.0',
+      'node_modules',
+      '@laihoe',
+      'demoparser2-linux-x64-gnu'
+    );
+    writeFile(
+      path.join(oldPlatformRoot, 'package.json'),
+      JSON.stringify({ name: '@laihoe/demoparser2-linux-x64-gnu', version: '0.42.0', main: 'demoparser2.linux-x64-gnu.node' })
+    );
+    writeFile(path.join(oldPlatformRoot, 'demoparser2.linux-x64-gnu.node'), 'old parser binary');
+
+    const platformRoot = path.join(
+      appRoot,
+      'node_modules',
+      '.pnpm',
+      '@laihoe+demoparser2-linux-x64-gnu@0.42.3',
+      'node_modules',
+      '@laihoe',
+      'demoparser2-linux-x64-gnu'
+    );
+    const parserBytes = Buffer.from('pnpm linux parser binary');
+    writeFile(
+      path.join(platformRoot, 'package.json'),
+      JSON.stringify({ name: '@laihoe/demoparser2-linux-x64-gnu', version: '0.42.3', main: 'demoparser2.linux-x64-gnu.node' })
+    );
+    const binaryFile = writeFile(path.join(platformRoot, 'demoparser2.linux-x64-gnu.node'), parserBytes);
+
+    const probe = createRuntimeDependencyProbe({
+      root: appRoot,
+      resourcesPath: path.join(temp, 'resources'),
+      userData: path.join(temp, 'userdata'),
+      platform: 'linux',
+      arch: 'x64',
+      env: {}
+    });
+    const result = await probe.probeDependency(realManifest, 'demoparser2', 'linux-x64');
+    assert.equal(result.ok, true);
+    assert.equal(result.version, '0.42.3');
+    assert.equal(result.path, binaryFile);
+    assert.equal(result.sha256, sha(parserBytes));
+    assert.match(result.path, /@laihoe\+demoparser2-linux-x64-gnu@0\.42\.3/);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('demoparser2 probe resolves nested packaged node_modules, verifies pins and reports missing binaries', async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'demoparser-packaged-probe-'));
+  try {
+    const appRoot = path.join(temp, 'repo');
+    writeFile(path.join(appRoot, 'package.json'), JSON.stringify({ dependencies: { '@laihoe/demoparser2': '0.42.3' } }));
+    const shimDir = path.join(appRoot, 'node_modules', '@laihoe', 'demoparser2');
+    writeFile(path.join(shimDir, 'package.json'), JSON.stringify({ name: '@laihoe/demoparser2', version: '0.42.3', main: 'index.js' }));
+    writeFile(path.join(shimDir, 'index.js'), 'module.exports = {};');
+    const platformDir = path.join(shimDir, 'node_modules', '@laihoe', 'demoparser2-win32-x64-msvc');
+    const parserBytes = Buffer.from('nested packaged parser binary');
+    writeFile(
+      path.join(platformDir, 'package.json'),
+      JSON.stringify({ name: '@laihoe/demoparser2-win32-x64-msvc', version: '0.42.3', main: 'demoparser2.win32-x64-msvc.node' })
+    );
+    const binaryFile = writeFile(path.join(platformDir, 'demoparser2.win32-x64-msvc.node'), parserBytes);
+
+    const probe = createRuntimeDependencyProbe({
+      root: appRoot,
+      resourcesPath: path.join(temp, 'resources'),
+      userData: path.join(temp, 'userdata'),
+      platform: 'win32',
+      arch: 'x64',
+      env: {}
+    });
+    let result = await probe.probeDependency(realManifest, 'demoparser2', 'win32-x64');
+    assert.equal(result.ok, true);
+    assert.equal(result.version, '0.42.3');
+    assert.equal(result.path, binaryFile);
+    assert.equal(result.sha256, sha(parserBytes));
+
+    // Hoisted layout still resolves directly from root node_modules.
+    const hoistedRoot = path.join(temp, 'hoisted');
+    writeFile(path.join(hoistedRoot, 'package.json'), JSON.stringify({ dependencies: { '@laihoe/demoparser2': '0.42.3' } }));
+    writeFile(
+      path.join(hoistedRoot, 'node_modules', '@laihoe', 'demoparser2', 'package.json'),
+      JSON.stringify({ name: '@laihoe/demoparser2', version: '0.42.3', main: 'index.js' })
+    );
+    const hoistedBinary = writeFile(
+      path.join(hoistedRoot, 'node_modules', '@laihoe', 'demoparser2-linux-x64-gnu', 'demoparser2.linux-x64-gnu.node'),
+      parserBytes
+    );
+    const hoistedProbe = createRuntimeDependencyProbe({
+      root: hoistedRoot,
+      platform: 'linux',
+      arch: 'x64',
+      env: {}
+    });
+    result = await hoistedProbe.probeDependency(realManifest, 'demoparser2', 'linux-x64');
+    assert.equal(result.ok, true);
+    assert.equal(result.path, hoistedBinary);
+
+    fs.rmSync(binaryFile);
+    result = await probe.probeDependency(realManifest, 'demoparser2', 'win32-x64');
+    assert.equal(result.ok, false);
+    assert.ok(result.missingFiles.includes('demoparser2.win32-x64-msvc.node'));
+    assert.match(result.error, /platform binary is not present/);
+
+    writeFile(binaryFile, parserBytes);
+    writeFile(path.join(shimDir, 'package.json'), JSON.stringify({ name: '@laihoe/demoparser2', version: '0.42.0', main: 'index.js' }));
+    result = await probe.probeDependency(realManifest, 'demoparser2', 'win32-x64');
+    assert.equal(result.ok, true);
+    assert.equal(result.incompatible, true);
+    assert.equal(result.reason, 'version-mismatch');
+    assert.match(result.error, /does not match pinned 0\.42\.3/);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
