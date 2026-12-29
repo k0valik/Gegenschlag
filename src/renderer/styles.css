@@ -19612,11 +19612,109 @@ table.sb {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  flex: 0 1 220px;
-  min-width: 150px;
+  flex: 0 1 300px;
+  min-width: 190px;
 }
 .director-queue-select {
   width: 100%;
+}
+.director-queue-picker {
+  min-width: 0;
+}
+.director-queue-picker-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 34px;
+  padding: 6px 9px;
+  border: 1px solid var(--line-2);
+  border-radius: 9px;
+  background: var(--bg-2);
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+  list-style: none;
+}
+.director-queue-picker-toggle::-webkit-details-marker {
+  display: none;
+}
+.director-queue-picker-toggle:focus-visible {
+  outline: none;
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line-2));
+  box-shadow: var(--focus-ring);
+}
+.director-queue-picker-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.director-queue-picker-count {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.director-queue-picker-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 5px;
+  padding: 10px;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  background: var(--panel);
+  max-height: 310px;
+  overflow: auto;
+}
+.director-preset-checklist {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 3px 8px;
+}
+.director-preset-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 7px;
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.director-preset-check:hover {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+.director-preset-check.on {
+  background: color-mix(in srgb, var(--accent-soft) 60%, transparent);
+}
+.director-preset-check input {
+  accent-color: var(--accent);
+  margin: 0;
+}
+.director-effect-cell-override {
+  gap: 6px;
+}
+.director-inherit-btn {
+  min-height: 30px;
+  padding: 3px 7px;
+  font-size: 11px;
+}
+.director-effect-toggle.overridden,
+.director-select.overridden {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line-2));
+}
+.director-preset-base {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+.director-preset-card.is-composed {
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--line));
+}
+.hl-queue-row-presets {
+  color: var(--muted);
 }
 .director-empty {
   display: flex;

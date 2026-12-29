@@ -645,3 +645,34 @@ test('preview modal drives animated frames, preset regeneration, scrubber and ap
     for (const timer of timers) clearTimeout(timer);
   }
 });
+
+test('clip preview consumes effective composed presets including camera overrides', () => {
+  const customPresets = [
+    presets.normalizePreset({
+      id: 'combo-orbit',
+      name: 'Combo orbit',
+      base: 'death-orbit',
+      effects: { slowmo: true, hud: 'none' },
+      camera: { durationSec: 2, distance: 200, fovStart: 85 }
+    }),
+    presets.normalizePreset({ id: 'combo-pov', name: 'Combo POV', base: 'death-orbit', camera: null })
+  ];
+  const composed = presets.resolvePreset('combo-orbit', { customPresets });
+  assert.deepEqual(composed.effects, { slowmo: true, hud: 'none' });
+  const plan = build({ preset: composed });
+  assert.equal(plan.preset.id, 'combo-orbit');
+  assert.deepEqual(plan.preset.effects, { slowmo: true, hud: 'none' });
+  assert.equal(plan.preset.camera.mode, 'orbit');
+  assert.equal(plan.cameraPlan.mode, 'orbit');
+  assert.equal(plan.cameraPlan.used, true);
+  assert.equal(plan.cameraSpec.durationSec, 2);
+  assert.equal(plan.cameraSpec.distance, 200);
+  assert.equal(plan.cameraSpec.fovStart, 85);
+
+  const pov = presets.resolvePreset('combo-pov', { customPresets });
+  assert.equal('camera' in pov, false);
+  const povPlan = build({ preset: pov });
+  assert.equal(povPlan.cameraPlan.mode, 'pov');
+  assert.equal(povPlan.cameraPlan.used, false);
+  assert.equal(povPlan.cameraSpec, null);
+});

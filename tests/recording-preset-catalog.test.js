@@ -83,7 +83,7 @@ test('preset catalog saves, updates, lists and deletes custom presets with clamp
     );
     assert.deepEqual(saved, {
       id: 'my-look',
-      version: 4,
+      version: 5,
       name: 'My Look',
       description: 'Custom description',
       effects: { slowmo: true, flashColor: 'gold', fov: 120, potato: true, motionBlur: 'cinematic', viewmodelFov: 68 },
@@ -107,7 +107,7 @@ test('preset catalog saves, updates, lists and deletes custom presets with clamp
     );
     assert.deepEqual(phased, {
       id: 'phase-look',
-      version: 4,
+      version: 5,
       name: 'Phase look',
       effects: { hud: 'none' },
       camera: {
@@ -129,7 +129,7 @@ test('preset catalog saves, updates, lists and deletes custom presets with clamp
     );
     assert.deepEqual(updated, {
       id: 'my-look',
-      version: 4,
+      version: 5,
       name: 'Renamed',
       effects: { slowmo: false, hud: 'killfeed', fov: 60 }
     });
@@ -263,7 +263,7 @@ test('main registers presets IPC against app.getPath(userData) and returns ok en
     assert.equal(saved.ok, true);
     assert.deepEqual(saved.value, {
       id: 'ipc-look',
-      version: 4,
+      version: 5,
       name: 'IPC Look',
       effects: { damage: true, hud: 'match', fov: 120, motionBlur: 'smooth', viewmodelFov: 54 }
     });
@@ -340,4 +340,66 @@ test('preload exposes presetsList/presetsSave/presetsDelete over the preset chan
 
   const failing = loadPreloadApi(() => ({ ok: false, error: 'Built-in presets cannot be deleted.' }));
   await assert.rejects(failing.api.presetsDelete('pov-only'), /Built-in presets cannot be deleted/);
+});
+
+test('preset catalog saves and lists composed presets with effective fields plus definition', () => {
+  const dir = tempDir('demolab-catalog-composed-');
+  try {
+    const saved = presetCatalog.savePreset(
+      {
+        id: 'combo',
+        name: 'Combo',
+        base: 'frag-pop',
+        effects: { slowmo: false, hud: 'none' },
+        camera: null
+      },
+      { dir }
+    );
+    assert.deepEqual(saved, {
+      id: 'combo',
+      version: 5,
+      name: 'Combo',
+      base: 'frag-pop',
+      effects: { slowmo: false, hud: 'none' },
+      camera: null
+    });
+    let catalog = presetCatalog.listCatalog({ dir });
+    assert.deepEqual(catalog.customIds, ['combo']);
+    const listed = catalog.presets.find(preset => preset.id === 'combo');
+    assert.deepEqual(listed.effects, {
+      slowmo: false,
+      hud: 'none',
+      killFlash: true,
+      flashColor: 'pink',
+      hsZoom: true
+    });
+    assert.equal('camera' in listed, false, 'camera:null removes the inherited camera');
+    assert.deepEqual(listed.definition, saved);
+    // Saving the same composed id without fields clears old modifiers; it does not inherit from itself.
+    const updated = presetCatalog.savePreset({ id: 'combo', name: 'Renamed', effects: { keys: true } }, { dir });
+    assert.equal('base' in updated, false);
+    assert.deepEqual(updated.effects, { keys: true });
+    assert.equal('camera' in updated, false);
+    catalog = presetCatalog.listCatalog({ dir });
+    assert.deepEqual(catalog.presets.find(preset => preset.id === 'combo').effects, { keys: true });
+
+    // Conflicting compositions and deletes of in-use bases keep stable error codes.
+    presetCatalog.savePreset({ id: 'base-one', name: 'Base one', effects: { hud: 'match' } }, { dir });
+    presetCatalog.savePreset({ id: 'child-one', name: 'Child one', base: 'base-one', effects: { slowmo: true } }, { dir });
+    assert.throws(
+      () => presetCatalog.savePreset({ id: 'bad-cam', name: 'Bad', base: 'death-orbit', camera: { mode: 'pan' } }, { dir }),
+      error => error.code === 'preset_camera_conflict' && /Conflicting camera modes/.test(error.message)
+    );
+    assert.throws(
+      () => presetCatalog.savePreset({ id: 'loop', name: 'Loop', base: 'loop', effects: {} }, { dir }),
+      error => error.code === 'preset_cycle'
+    );
+    assert.throws(
+      () => presetCatalog.deletePreset('base-one', { dir }),
+      error => error.code === 'preset_in_use' && /child-one/.test(error.message)
+    );
+    assert.deepEqual(presetCatalog.listCatalog({ dir }).customIds, ['base-one', 'child-one', 'combo']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

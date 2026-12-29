@@ -60,23 +60,38 @@ function savePreset(preset, options = {}) {
   }
   const name = typeof preset.name === 'string' ? preset.name.trim() : '';
   if (!name) throw catalogError('preset_name_required', 'Give the preset a name.');
+  const definition = {
+    id,
+    name,
+    description: preset.description,
+    effects: preset.effects
+  };
+  if (typeof preset.base === 'string' && preset.base.trim()) definition.base = preset.base.trim();
+  if (Object.prototype.hasOwnProperty.call(preset, 'camera')) definition.camera = preset.camera;
   try {
-    return saveCustomPreset(
-      {
-        id,
-        name,
-        description: preset.description,
-        effects: preset.effects,
-        camera: preset.camera
-      },
-      { dir }
-    );
+    return saveCustomPreset(definition, { dir });
   } catch (error) {
     if (error && error.code === 'builtin_preset_id') {
       throw catalogError('builtin_preset_id', 'Built-in presets cannot be overwritten.');
     }
     if (error && error.code === 'preset_storage_path') {
       throw catalogError('preset_storage_path', 'A preset storage folder is required.');
+    }
+    if (
+      error &&
+      [
+        'preset_invalid',
+        'preset_id_invalid',
+        'preset_base_not_found',
+        'preset_cycle',
+        'preset_depth',
+        'preset_camera_conflict',
+        'preset_camera_mode_required',
+        'preset_phases_mode_conflict',
+        'preset_camera_option_conflict'
+      ].includes(error.code)
+    ) {
+      throw catalogError(error.code, error.message);
     }
     throw catalogError('preset_save_failed', 'Could not save the preset.');
   }
@@ -96,6 +111,9 @@ function deletePreset(id, options = {}) {
   } catch (error) {
     if (error && error.code === 'preset_storage_path') {
       throw catalogError('preset_storage_path', 'A preset storage folder is required.');
+    }
+    if (error && error.code === 'preset_in_use') {
+      throw catalogError('preset_in_use', error.message);
     }
     throw catalogError('preset_delete_failed', 'Could not delete the preset.');
   }

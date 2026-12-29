@@ -171,19 +171,31 @@ test('queue keys, preset selection and catalog reconciliation keep custom select
     catalog
   );
   assert.equal(reconciled.defaultPresetId, 'pov-only');
-  assert.deepEqual([...reconciled.assignments.entries()], [['["demo-1","p1","cand-1"]', 'my-look']]);
+  assert.deepEqual([...reconciled.assignments.entries()], [['["demo-1","p1","cand-1"]', ['my-look']]]);
   hlState.defaultPresetId = reconciled.defaultPresetId;
   hlState.presetByKey = reconciled.assignments;
 
   assert.equal(RecordingDirector.presetIdFor(hlState, itemA), 'my-look');
+  assert.deepEqual(RecordingDirector.presetIdsFor(hlState, itemA), ['my-look']);
   assert.equal(RecordingDirector.presetIdFor(hlState, itemB), 'pov-only');
 
-  // A deleted custom preset falls back to the default; an invalid default falls back to pov-only.
-  hlState.presetByKey.set(RecordingDirector.queueKey(itemA), 'deleted-look');
-  hlState.defaultPresetId = 'deleted-look';
-  assert.equal(RecordingDirector.presetIdFor(hlState, itemA), 'pov-only');
-  hlState.presetByKey.set(RecordingDirector.queueKey(itemA), 'frag-pop');
+  // Multiple presets per queued clip stay ordered/deduplicated and keep at least one selection.
+  hlState.presetByKey.set(RecordingDirector.queueKey(itemA), ['frag-pop', 'my-look', 'frag-pop', 'deleted-look']);
+  assert.deepEqual(RecordingDirector.presetIdsFor(hlState, itemA), ['frag-pop', 'my-look']);
   assert.equal(RecordingDirector.presetIdFor(hlState, itemA), 'frag-pop');
+
+  // A deleted custom preset falls back to the default; an invalid default falls back to pov-only.
+  hlState.presetByKey.set(RecordingDirector.queueKey(itemA), ['deleted-look']);
+  hlState.defaultPresetId = 'deleted-look';
+  assert.deepEqual(RecordingDirector.presetIdsFor(hlState, itemA), ['pov-only']);
+  hlState.presetByKey.set(RecordingDirector.queueKey(itemA), ['frag-pop']);
+  assert.equal(RecordingDirector.presetIdFor(hlState, itemA), 'frag-pop');
+
+  // String selections and reconcileSelections normalize to array form as well.
+  const stringCurrent = { defaultPresetId: 'frag-pop', assignments: new Map([[RecordingDirector.queueKey(itemA), 'my-look']]) };
+  const stringReconciled = RecordingDirector.reconcileSelections(stringCurrent, catalog);
+  assert.deepEqual([...stringReconciled.assignments.entries()], [[RecordingDirector.queueKey(itemA), ['my-look']]]);
+  assert.equal(stringReconciled.defaultPresetId, 'frag-pop');
 });
 
 test('validateDraft normalizes ids, clamps effects, strips unknown fields and rejects invalid drafts', () => {
@@ -443,7 +455,7 @@ test('director page renders localized queue rows, built-in cards and custom acti
   };
   const { state, translator, tree } = renderWithContext(st => {
     st.hl.queue.set(RecordingDirector.queueKey(item), item);
-    st.hl.presetByKey.set(RecordingDirector.queueKey(item), 'my-look');
+    st.hl.presetByKey.set(RecordingDirector.queueKey(item), ['my-look']);
   });
   const text = allText(tree).join('\n');
   assert.match(text, new RegExp(translator.t('recordingDirector.open')));
@@ -458,12 +470,28 @@ test('director page renders localized queue rows, built-in cards and custom acti
   assert.match(text, new RegExp(translator.t('recordingDirector.queue_count', { n: 1 })));
 
   const selects = findBy(tree, node => node.tag === 'select');
-  assert(selects.length >= 2, 'default and per-clip preset selects render');
-  const queueSelect = selects.find(select => select.attrs['aria-label'] === translator.t('recordingDirector.clip_preset_title'));
-  assert(queueSelect, 'queue row has a preset selector');
+  const defaultSelect = selects.find(select => select.attrs.id === 'directorDefaultPreset');
+  assert(defaultSelect, 'default preset selector renders');
+  const queuePicker = findBy(tree, node => node.tag === 'details' && String(node.attrs.class || '').includes('director-queue-picker'))[0];
+  assert(queuePicker, 'queue row has a multi-preset picker');
+  const queueChecks = findBy(queuePicker, node => node.tag === 'input' && node.attrs.type === 'checkbox');
   assert.deepEqual(
-    queueSelect.children.map(option => option.attrs.value),
+    queueChecks.map(input => input.attrs.value),
     [...presets.BUILTIN_PRESETS.map(preset => preset.id), 'my-look']
+  );
+  const checked = queueChecks.filter(input => input.attrs.checked);
+  assert.deepEqual(
+    checked.map(input => input.attrs.value),
+    ['my-look']
+  );
+  assert.equal(checked[0].attrs.disabled, true, 'the last selected preset cannot be unchecked');
+  const summary = findBy(queuePicker, node => node.tag === 'summary')[0];
+  assert.ok(summary);
+  assert.match(summary.attrs['aria-label'], /My Look/);
+  assert.ok(
+    allText(summary)
+      .join(' ')
+      .includes(translator.t('recordingDirector.selected_presets_var', { n: 1 }))
   );
   assert.match(
     text,
@@ -491,7 +519,7 @@ test('director page renders localized queue rows, built-in cards and custom acti
   const customButtons = findBy(customCard, node => node.tag === 'button');
   customButtons.find(button => allText(button).join('').includes(translator.t('common.delete'))).attrs.onclick();
   assert.equal(state.hl.queue.size, 1);
-  assert.equal(state.hl.presetByKey.get(RecordingDirector.queueKey(item)), 'my-look');
+  assert.deepEqual(state.hl.presetByKey.get(RecordingDirector.queueKey(item)), ['my-look']);
 });
 
 test('director page renders loading/error/empty states and the custom preset editor', () => {
@@ -727,6 +755,25 @@ test('Slice 6 clean-plate HUD and multi-phase camera normalize, summarize and lo
 
 test('validateDraft normalizes bounded camera phases and keeps legacy single-bag shape', () => {
   const catalog = { builtinIds: ['pov-only'], effectFields: presets.EFFECT_FIELDS, cameraFields: presets.CAMERA_FIELDS };
+  // Mixing multi-phase camera and a top-level single mode is rejected instead of silently picking one.
+  const conflictingPhase = RecordingDirector.validateDraft(
+    {
+      id: 'phase-conflict',
+      name: 'Phase conflict',
+      camera: { phases: [{ mode: 'orbit' }], mode: 'pan' }
+    },
+    { catalog }
+  );
+  assert.deepEqual(conflictingPhase, { ok: false, errorKey: 'recordingDirector.preset_conflict_phases_mode' });
+  const fallback = RecordingDirector.validateDraft(
+    {
+      id: 'fallback',
+      name: 'Fallback',
+      camera: { phases: [{ mode: 'bogus' }], mode: 'PAN', panDeg: 999 }
+    },
+    { catalog }
+  );
+  assert.deepEqual(fallback, { ok: false, errorKey: 'recordingDirector.preset_conflict_phases_mode' });
   const phased = RecordingDirector.validateDraft(
     {
       id: 'phase-look',
@@ -739,7 +786,6 @@ test('validateDraft normalizes bounded camera phases and keeps legacy single-bag
           { mode: 'static', durationSec: 0.1 },
           { mode: 'zoom' }
         ],
-        mode: 'pan',
         rawXml: '<ignored/>'
       }
     },
@@ -759,16 +805,6 @@ test('validateDraft normalizes bounded camera phases and keeps legacy single-bag
       }
     }
   });
-  // If no phase is valid, fall back to the top-level single camera bag.
-  const fallback = RecordingDirector.validateDraft(
-    {
-      id: 'fallback',
-      name: 'Fallback',
-      camera: { phases: [{ mode: 'bogus' }], mode: 'PAN', panDeg: 999 }
-    },
-    { catalog }
-  );
-  assert.deepEqual(fallback.payload.camera, { mode: 'pan', panDeg: 180 });
   const legacy = RecordingDirector.validateDraft({ id: 'legacy', name: 'Legacy', camera: { mode: 'ORBIT', speed: 0.8 } }, { catalog });
   assert.deepEqual(legacy.payload.camera, { mode: 'orbit', speed: 0.8 });
   assert.equal('phases' in legacy.payload.camera, false);
@@ -862,4 +898,235 @@ test('director editor renders clean-plate HUD and bounded multi-phase camera con
   singleButton.attrs.onclick();
   assert.equal(bounded.state.hl.directorEditing.camera.mode, 'pan');
   assert.equal(Object.keys(bounded.state.hl.directorEditing.camera).length, 1);
+});
+
+test('validateDraft supports base presets, additive modifiers, camera inheritance/removal and conflict codes', () => {
+  const catalog = {
+    builtinIds: presets.BUILTIN_PRESETS.map(preset => preset.id),
+    presets: [
+      ...presets.listBuiltinPresets(),
+      {
+        id: 'combo',
+        version: 5,
+        name: 'Combo',
+        effects: { slowmo: false },
+        definition: { id: 'combo', version: 5, name: 'Combo', base: 'frag-pop', effects: { slowmo: false } }
+      },
+      {
+        id: 'cycle-a',
+        version: 5,
+        name: 'Cycle A',
+        effects: {},
+        definition: { id: 'cycle-a', version: 5, name: 'Cycle A', base: 'cycle-b', effects: {} }
+      },
+      {
+        id: 'cycle-b',
+        version: 5,
+        name: 'Cycle B',
+        effects: {},
+        definition: { id: 'cycle-b', version: 5, name: 'Cycle B', base: 'cycle-a', effects: {} }
+      }
+    ],
+    effectFields: presets.EFFECT_FIELDS,
+    cameraFields: presets.CAMERA_FIELDS
+  };
+  const derived = RecordingDirector.validateDraft(
+    {
+      id: 'my-combo',
+      name: 'My combo',
+      base: 'frag-pop',
+      effects: { slowmo: false, hud: 'none', damage: false }
+    },
+    { catalog }
+  );
+  assert.deepEqual(derived, {
+    ok: true,
+    payload: {
+      id: 'my-combo',
+      name: 'My combo',
+      base: 'frag-pop',
+      effects: { slowmo: false, hud: 'none', damage: false }
+    }
+  });
+  const inheritedCamera = RecordingDirector.validateDraft(
+    { id: 'my-cam', name: 'My cam', base: 'death-orbit', effects: {}, camera: { durationSec: 2, distance: 200 } },
+    { catalog }
+  );
+  assert.equal(inheritedCamera.ok, true);
+  assert.deepEqual(inheritedCamera.payload.camera, { durationSec: 2, distance: 200 });
+  const removedCamera = RecordingDirector.validateDraft(
+    { id: 'my-pov', name: 'My POV', base: 'death-orbit', effects: {}, camera: null },
+    { catalog }
+  );
+  assert.equal(removedCamera.ok, true);
+  assert.equal(removedCamera.payload.camera, null);
+  const addedCamera = RecordingDirector.validateDraft(
+    { id: 'new-pan', name: 'New pan', base: 'pov-only', effects: {}, camera: { mode: 'PAN', panDeg: 90 } },
+    { catalog }
+  );
+  assert.equal(addedCamera.ok, true);
+  assert.deepEqual(addedCamera.payload.camera, { mode: 'pan', panDeg: 90 });
+
+  assert.deepEqual(RecordingDirector.validateDraft({ id: 'x', name: 'X', base: 'nope', effects: {} }, { catalog }), {
+    ok: false,
+    errorKey: 'recordingDirector.preset_conflict_base_missing'
+  });
+  assert.deepEqual(RecordingDirector.validateDraft({ id: 'cycle-a', name: 'A', base: 'cycle-b', effects: {} }, { catalog }), {
+    ok: false,
+    errorKey: 'recordingDirector.preset_conflict_cycle'
+  });
+  assert.deepEqual(
+    RecordingDirector.validateDraft({ id: 'bad-cam', name: 'Bad', base: 'death-orbit', effects: {}, camera: { mode: 'pan' } }, { catalog }),
+    { ok: false, errorKey: 'recordingDirector.preset_conflict_camera' }
+  );
+  assert.deepEqual(
+    RecordingDirector.validateDraft({ id: 'bad-phase', name: 'Bad', camera: { phases: [{ mode: 'orbit' }], mode: 'pan' } }, { catalog }),
+    { ok: false, errorKey: 'recordingDirector.preset_conflict_phases_mode' }
+  );
+  assert.deepEqual(RecordingDirector.validateDraft({ id: 'bad-opt', name: 'Bad', camera: { mode: 'orbit', panDeg: 90 } }, { catalog }), {
+    ok: false,
+    errorKey: 'recordingDirector.preset_conflict_camera_option'
+  });
+  assert.deepEqual(
+    RecordingDirector.validateDraft(
+      { id: 'no-mode', name: 'No mode', base: 'pov-only', effects: {}, camera: { durationSec: 2 } },
+      { catalog }
+    ),
+    { ok: false, errorKey: 'recordingDirector.preset_conflict_camera_mode' }
+  );
+});
+
+test('editor creates custom presets from a base with inherited values, overrides, resets and camera actions', () => {
+  const { context, state } = renderWithContext();
+  const director = context.__director;
+  director.startCreateFrom(presets.getBuiltinPreset('frag-pop'));
+  assert.equal(state.hl.directorEditing.base, 'frag-pop');
+  assert.deepEqual({ ...state.hl.directorEditing.effects }, {});
+  assert.equal(state.hl.directorEditing.camera, undefined);
+  let tree = director.render();
+  const baseSelect = findBy(tree, node => node.tag === 'select' && node.attrs.id === 'directorPresetBase')[0];
+  assert.ok(baseSelect);
+  assert.equal(baseSelect.value, 'frag-pop');
+  assert.deepEqual(
+    baseSelect.children.map(option => option.attrs.value),
+    ['', ...presets.BUILTIN_PRESETS.map(preset => preset.id), 'my-look']
+  );
+  const slowmoToggle = findBy(
+    tree,
+    node => node.tag === 'button' && allText(node).join('').includes(context.loc('recordingDirector.effect_slowmo'))
+  )[0];
+  assert.equal(slowmoToggle.attrs['aria-pressed'], 'true', 'inherited slow-motion is visible');
+  assert.equal(findBy(tree, node => node.tag === 'button' && String(node.attrs.class || '').includes('director-inherit-btn')).length, 0);
+  slowmoToggle.attrs.onclick();
+  assert.equal(state.hl.directorEditing.effects.slowmo, false, 'toggling an inherited effect writes an explicit override');
+  tree = director.render();
+  const inheritBtn = findBy(tree, node => node.tag === 'button' && String(node.attrs.class || '').includes('director-inherit-btn'))[0];
+  assert.ok(inheritBtn, 'overridden effect can be reset to inherit');
+  inheritBtn.attrs.onclick();
+  assert.equal('slowmo' in state.hl.directorEditing.effects, false);
+  const hudSelect = findBy(
+    director.render(),
+    node => node.tag === 'select' && node.attrs['aria-label'] === context.loc('recordingDirector.effect_hud')
+  )[0];
+  assert(hudSelect);
+  assert.equal(hudSelect.children[0].attrs.value, '');
+  assert.ok(
+    allText(hudSelect.children[0])
+      .join('')
+      .includes(context.loc('recordingDirector.inherit_base_var', { value: context.loc('recordingDirector.option_default') }))
+  );
+  hudSelect.attrs.onchange({ target: { value: 'none' } });
+  assert.equal(state.hl.directorEditing.effects.hud, 'none');
+
+  // Inherited camera from a camera base can be overridden then removed or reset to base.
+  director.startCreateFrom(presets.getBuiltinPreset('death-orbit'));
+  tree = director.render();
+  const editorText = allText(tree).join('\n');
+  assert.ok(editorText.includes(context.loc('recordingDirector.camera_inherited')));
+  const overrideBtn = findBy(tree, node => node.tag === 'button' && String(node.attrs.class || '').includes('director-camera-override'))[0];
+  assert.ok(overrideBtn);
+  overrideBtn.attrs.onclick();
+  assert.equal(state.hl.directorEditing.camera.mode, 'orbit');
+  assert.equal(state.hl.directorEditing.camera.orbitDeg, 120);
+  tree = director.render();
+  const removeBtn = findBy(tree, node => node.tag === 'button' && String(node.attrs.class || '').includes('director-camera-remove'))[0];
+  assert.ok(removeBtn);
+  removeBtn.attrs.onclick();
+  assert.equal(state.hl.directorEditing.camera, null);
+  tree = director.render();
+  assert.ok(allText(tree).join('\n').includes(context.loc('recordingDirector.camera_removed')));
+  const useBaseBtn = findBy(tree, node => node.tag === 'button' && String(node.attrs.class || '').includes('director-camera-use-base'))[0];
+  assert.ok(useBaseBtn);
+  useBaseBtn.attrs.onclick();
+  assert.equal(state.hl.directorEditing.camera, undefined);
+});
+
+test('director queue supports multi-preset selection, applies defaults as single presets and shows composed bases', () => {
+  const item = {
+    demo: { id: 'demo-1', date: 1767225600000, customName: null },
+    map: 'de_mirage',
+    score: null,
+    player: { steamid: 'p1', name: 'Player' },
+    highlight: { id: 'cand-1', round: 3, title: '3K' }
+  };
+  const key = RecordingDirector.queueKey(item);
+  const { context, state, translator, tree } = renderWithContext(st => {
+    st.hl.queue.set(key, item);
+    st.hl.presetByKey.set(key, ['frag-pop', 'clean-plate']);
+    st.hl.defaultPresetId = 'frag-pop';
+    st.hl.presetCatalog.presets.push({
+      id: 'combo',
+      version: 5,
+      name: 'Combo',
+      effects: { slowmo: true },
+      definition: { id: 'combo', version: 5, name: 'Combo', base: 'frag-pop', effects: { slowmo: true } }
+    });
+  });
+  const picker = findBy(tree, node => node.tag === 'details' && String(node.attrs.class || '').includes('director-queue-picker'))[0];
+  const checked = findBy(picker, node => node.tag === 'input' && node.attrs.type === 'checkbox' && node.attrs.checked).map(
+    input => input.attrs.value
+  );
+  assert.deepEqual(checked, ['frag-pop', 'clean-plate']);
+  const summary = findBy(picker, node => node.tag === 'summary')[0];
+  assert.match(allText(summary).join(' '), new RegExp(translator.t('recordingPresets.frag_pop_name')));
+  assert.match(allText(summary).join(' '), new RegExp(translator.t('recordingPresets.clean_plate_name')));
+  assert.ok(
+    allText(summary)
+      .join(' ')
+      .includes(translator.t('recordingDirector.selected_presets_var', { n: 2 }))
+  );
+  assert.ok(
+    allText(tree)
+      .join('\n')
+      .includes(translator.t('recordingDirector.based_on_var', { name: translator.t('recordingPresets.frag_pop_name') }))
+  );
+  assert.equal(
+    findBy(tree, node => node.tag === 'button' && allText(node).join('').includes(translator.t('recordingDirector.use_as_base'))).length,
+    presets.BUILTIN_PRESETS.length + 2,
+    'every built-in and custom card can seed a new custom preset'
+  );
+
+  const director = context.__director;
+  const next = director.toggleQueuedPreset(item, 'clean-plate');
+  assert.deepEqual([...next], ['frag-pop']);
+  assert.deepEqual([...director.toggleQueuedPreset(item, 'frag-pop')], ['frag-pop'], 'last preset stays selected');
+  assert.deepEqual([...director.toggleQueuedPreset(item, 'clean-plate')], ['frag-pop', 'clean-plate']);
+  assert.deepEqual([...director.assignQueuedPresets(item, ['frag-pop', 'frag-pop', 'combo'])], ['frag-pop', 'combo']);
+  assert.deepEqual([...state.hl.presetByKey.get(key)], ['frag-pop', 'combo']);
+
+  director.applyDefaultToAll();
+  assert.deepEqual([...state.hl.presetByKey.get(key)], ['frag-pop']);
+  director.applyPresetToQueue('clean-plate');
+  assert.deepEqual([...state.hl.presetByKey.get(key)], ['clean-plate']);
+
+  // Clicking "New from this" opens a fresh create draft based on the card preset.
+  const comboCard = findBy(tree, node => node.tag === 'article' && allText(node).join(' ').includes('Combo'))[0];
+  const newFromCombo = findBy(
+    comboCard,
+    node => node.tag === 'button' && allText(node).join('').includes(translator.t('recordingDirector.use_as_base'))
+  )[0];
+  newFromCombo.attrs.onclick();
+  assert.equal(state.hl.directorEditing.base, 'combo');
+  assert.equal(state.hl.directorEditing.mode, 'create');
+  assert.deepEqual({ ...state.hl.directorEditing.effects }, {});
 });

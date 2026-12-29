@@ -6,7 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const PRESET_VERSION = 4;
+const PRESET_VERSION = 5;
 const DEFAULT_PRESET_ID = 'pov-only';
 const PRESET_FILENAME = 'camera-presets.json';
 const MAX_ID_LENGTH = 64;
@@ -14,7 +14,9 @@ const MAX_NAME_LENGTH = 80;
 const MAX_DESCRIPTION_LENGTH = 240;
 const MAX_LOCALE_KEY_LENGTH = 160;
 const MAX_CAMERA_PHASES = 3;
+const MAX_COMPOSITION_DEPTH = 8;
 const CAMERA_SPEED_DEFAULT = 0.4;
+const CAMERA_MODE_ONLY_FIELDS = Object.freeze({ orbitDeg: 'orbit', panDeg: 'pan' });
 
 // Ordered whitelist. Field names follow FragLight's JSON contract (`sidecar/src/preset.rs` /
 // `request.rs`) and cover Slice 3B effects, Slice 5 look effects (`effects.v2`) and the Slice 6
@@ -167,8 +169,109 @@ function normalizeCamera(input) {
 
 function cameraOfPreset(preset) {
   if (!preset || typeof preset !== 'object' || Array.isArray(preset)) return null;
+  /* istanbul ignore next: camera null is an explicit composition removal, not a camera bag */
   const camera = normalizeCamera(preset.camera);
   return Object.keys(camera).length ? camera : null;
+}
+
+function hasOwn(source, key) {
+  return !!source && typeof source === 'object' && Object.prototype.hasOwnProperty.call(source, key);
+}
+
+// Partial camera bag used only by composed presets (`base` + additive camera overrides). Unlike a
+// standalone camera bag, `mode` may be omitted so fields can be layered onto the inherited camera;
+// validation/merge later verifies the mode or supplies the inherited one.
+function normalizeCameraBagOverride(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
+  const bag = {};
+  for (const key of CAMERA_KEYS) {
+    if (!hasOwn(input, key)) continue;
+    const normalized = normalizeFieldValue(CAMERA_FIELDS[key], input[key]);
+    if (normalized !== undefined) bag[key] = normalized;
+  }
+  return bag;
+}
+
+function normalizeCameraOverride(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  if (hasOwn(input, 'phases')) {
+    const phases = [];
+    const rawPhases = Array.isArray(input.phases) ? input.phases : [];
+    for (let index = 0; index < rawPhases.length && index < MAX_CAMERA_PHASES; index++) {
+      const bag = normalizeCameraBagOverride(rawPhases[index]);
+      if (Object.keys(bag).length) phases.push(bag);
+    }
+    if (phases.length) return { phases };
+    const fallback = normalizeCameraBagOverride(input);
+    return Object.keys(fallback).length ? fallback : null;
+  }
+  const bag = normalizeCameraBagOverride(input);
+  return Object.keys(bag).length ? bag : null;
+}
+
+function metadataFields(input, builtin, catalog) {
+  const out = {};
+  const nameKey = normalizeText(
+    input.nameKey !== undefined ? input.nameKey : (builtin?.nameKey ?? catalog?.nameKey),
+    MAX_LOCALE_KEY_LENGTH
+  );
+  const descriptionKey = normalizeText(
+    input.descriptionKey !== undefined ? input.descriptionKey : (builtin?.descriptionKey ?? catalog?.descriptionKey),
+    MAX_LOCALE_KEY_LENGTH
+  );
+  const name = normalizeText(input.name !== undefined ? input.name : catalog?.name, MAX_NAME_LENGTH);
+  const description = normalizeText(input.description !== undefined ? input.description : catalog?.description, MAX_DESCRIPTION_LENGTH);
+  if (nameKey) out.nameKey = nameKey;
+  if (descriptionKey) out.descriptionKey = descriptionKey;
+  if (name) out.name = name;
+  if (description) out.description = description;
+  return out;
+}
+
+function cameraError(code, message) {
+  return presetError(code, message);
+}
+
+function assertRawPresetConflicts(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return;
+  const hasBase = typeof input.base === 'string' && input.base.trim() !== '';
+  if (!hasOwn(input, 'camera') || !input.camera || typeof input.camera !== 'object' || Array.isArray(input.camera)) return;
+  const raw = input.camera;
+  const rawPhases = Array.isArray(raw.phases) ? raw.phases : null;
+  const hasMode = typeof raw.mode === 'string' && raw.mode.trim() !== '';
+  if (rawPhases && rawPhases.length && hasMode) {
+    throw cameraError(
+      'preset_phases_mode_conflict',
+      'Conflicting camera settings: choose either camera phases or a single camera mode, not both.'
+    );
+  }
+  if (!hasBase) return;
+  if (hasOwn(raw, 'mode') && hasMode && !normalizeFieldValue(CAMERA_FIELDS.mode, raw.mode)) {
+    throw cameraError('preset_camera_conflict', `Unsupported camera mode "${String(raw.mode)}".`);
+  }
+  for (const phase of rawPhases || []) {
+    if (!phase || typeof phase !== 'object' || Array.isArray(phase)) continue;
+    const mode = phase.mode;
+    if (typeof mode === 'string' && mode.trim() && !normalizeFieldValue(CAMERA_FIELDS.mode, mode)) {
+      throw cameraError('preset_camera_conflict', `Unsupported camera phase mode "${mode}".`);
+    }
+  }
+}
+
+function validateCameraOptionConflicts(camera) {
+  if (!camera || typeof camera !== 'object' || Array.isArray(camera)) return;
+  const phases = Array.isArray(camera.phases) ? camera.phases : camera.mode ? [camera] : [];
+  for (const phase of phases) {
+    if (!phase || typeof phase !== 'object') continue;
+    for (const [field, mode] of Object.entries(CAMERA_MODE_ONLY_FIELDS)) {
+      if (phase[field] !== undefined && phase.mode !== mode) {
+        throw cameraError(
+          'preset_camera_option_conflict',
+          `Conflicting camera settings: "${field}" is only valid with camera mode "${mode}" (got "${phase.mode || 'none'}").`
+        );
+      }
+    }
+  }
 }
 
 const BUILTIN_DEFS = [
@@ -329,76 +432,254 @@ function catalogEntryFor(id, customPresets = []) {
 }
 
 function normalizePreset(input, { customPresets = [] } = {}) {
-  if (typeof input === 'string') {
-    const builtin = getBuiltinPreset(input);
-    if (builtin) return builtin;
-    const id = normalizeId(input, '');
-    const custom = id ? catalogEntryFor(id, customPresets) : null;
-    if (custom) return normalizePreset(custom, { customPresets });
-    return clonePreset(BUILTIN_MAP[DEFAULT_PRESET_ID]);
-  }
+  if (typeof input === 'string') return resolvePreset(input, { customPresets });
   if (!input || typeof input !== 'object' || Array.isArray(input)) return clonePreset(BUILTIN_MAP[DEFAULT_PRESET_ID]);
 
+  const rawBase = typeof input.base === 'string' && input.base.trim() ? input.base.trim() : null;
+  const hasBase = rawBase !== null;
+  const baseId = hasBase ? normalizeId(rawBase, '') : '';
   const id = normalizeId(input.id, DEFAULT_PRESET_ID);
-  const hasEffects = Object.prototype.hasOwnProperty.call(input, 'effects') && input.effects !== undefined && input.effects !== null;
-  const hasCamera = Object.prototype.hasOwnProperty.call(input, 'camera') && input.camera !== undefined && input.camera !== null;
+  const hasEffects = hasOwn(input, 'effects') && input.effects !== undefined && input.effects !== null;
+  const hasCamera = hasOwn(input, 'camera') && input.camera !== undefined && input.camera !== null;
+  const hasCameraProp = hasOwn(input, 'camera') && input.camera !== undefined;
   const builtin = BUILTIN_MAP[id];
-  if (builtin && !hasEffects && !hasCamera) return clonePreset(builtin);
+  if (builtin && !hasEffects && !hasCamera && !hasBase) return clonePreset(builtin);
   const catalog = catalogEntryFor(id, customPresets);
+  const metadata = metadataFields(input, builtin, catalog);
 
-  const nameKey = normalizeText(
-    input.nameKey !== undefined ? input.nameKey : (builtin?.nameKey ?? catalog?.nameKey),
-    MAX_LOCALE_KEY_LENGTH
-  );
-  const descriptionKey = normalizeText(
-    input.descriptionKey !== undefined ? input.descriptionKey : (builtin?.descriptionKey ?? catalog?.descriptionKey),
-    MAX_LOCALE_KEY_LENGTH
-  );
-  const name = normalizeText(input.name !== undefined ? input.name : catalog?.name, MAX_NAME_LENGTH);
-  const description = normalizeText(input.description !== undefined ? input.description : catalog?.description, MAX_DESCRIPTION_LENGTH);
-  const effects = normalizeEffects(input.effects !== undefined ? input.effects : catalog?.effects);
-  const camera = normalizeCamera(input.camera !== undefined ? input.camera : catalog?.camera);
+  let effects;
+  if (hasOwn(input, 'effects') && input.effects !== undefined) effects = normalizeEffects(input.effects);
+  else if (hasBase) effects = {};
+  else effects = normalizeEffects(catalog?.effects);
 
-  // Normalized presets are always the current schema version; version-1/2/3 documents are accepted as
-  // input and normalize to version 4 without a migration layer (ADR-0002).
+  let camera;
+  if (hasCameraProp) {
+    if (input.camera === null) {
+      // Explicit camera removal is only meaningful when composing over a base preset.
+      if (hasBase) camera = null;
+    } else if (hasBase) {
+      const override = normalizeCameraOverride(input.camera);
+      if (override) camera = override;
+    } else {
+      const normalizedCamera = normalizeCamera(input.camera);
+      if (Object.keys(normalizedCamera).length) camera = normalizedCamera;
+    }
+  } else if (!hasBase) {
+    const fallbackCamera = normalizeCamera(catalog?.camera);
+    if (Object.keys(fallbackCamera).length) camera = fallbackCamera;
+  }
+
+  // Normalized definitions are always the current schema version; older documents are accepted as
+  // input and normalize to version 5 without a migration layer (ADR-0002). Derived presets keep
+  // their base id and additive modifier bags so chains resolve deterministically at use time.
   const preset = { id, version: PRESET_VERSION };
-  if (nameKey) preset.nameKey = nameKey;
-  if (descriptionKey) preset.descriptionKey = descriptionKey;
-  if (name) preset.name = name;
-  if (description) preset.description = description;
+  for (const key of ['nameKey', 'descriptionKey', 'name', 'description']) {
+    if (metadata[key]) preset[key] = metadata[key];
+  }
+  if (hasBase) preset.base = baseId || rawBase.slice(0, MAX_ID_LENGTH);
   preset.effects = effects;
-  if (Object.keys(camera).length) preset.camera = camera;
+  if (camera === null) preset.camera = null;
+  else if (camera && Object.keys(camera).length) preset.camera = camera;
   return preset;
 }
 
-function resolvePreset(idOrObject, { customPresets = [] } = {}) {
+function metadataFromDefinition(def) {
+  const out = {};
+  for (const key of ['nameKey', 'descriptionKey', 'name', 'description']) {
+    if (typeof def[key] === 'string' && def[key]) out[key] = def[key];
+  }
+  return out;
+}
+
+function effectiveFromDefinition(def) {
+  const effective = { id: def.id, version: PRESET_VERSION, ...metadataFromDefinition(def) };
+  effective.effects = normalizeEffects(def.effects);
+  if (def.camera && typeof def.camera === 'object') {
+    const camera = normalizeCamera(def.camera);
+    if (Object.keys(camera).length) effective.camera = camera;
+  }
+  return effective;
+}
+
+function mergeDerivedCamera(baseCamera, hasCameraProp, overrideCamera) {
+  if (!hasCameraProp) return baseCamera ? normalizeCamera(baseCamera) : undefined;
+  if (overrideCamera === null) return undefined;
+  if (!overrideCamera || typeof overrideCamera !== 'object' || Array.isArray(overrideCamera)) {
+    throw cameraError('preset_camera_mode_required', 'A camera override needs a valid camera mode or camera phases.');
+  }
+  const baseExplicitPhases = !!(baseCamera && Array.isArray(baseCamera.phases));
+  const overridePhases = Array.isArray(overrideCamera.phases) && overrideCamera.phases.length ? overrideCamera.phases : null;
+  if (overridePhases) {
+    if (baseCamera) {
+      if (!baseExplicitPhases) {
+        throw cameraError(
+          'preset_camera_conflict',
+          `Conflicting camera modes: base uses a single "${baseCamera.mode}" camera while the override uses camera phases.`
+        );
+      }
+      if (overridePhases.length !== baseCamera.phases.length) {
+        throw cameraError(
+          'preset_camera_conflict',
+          `Conflicting camera phases: base has ${baseCamera.phases.length} phase(s), override has ${overridePhases.length}.`
+        );
+      }
+      return {
+        phases: overridePhases.map((phase, index) => {
+          const basePhase = baseCamera.phases[index];
+          if (phase.mode && phase.mode !== basePhase.mode) {
+            throw cameraError(
+              'preset_camera_conflict',
+              `Conflicting camera modes in phase ${index + 1}: base "${basePhase.mode}" vs override "${phase.mode}".`
+            );
+          }
+          return normalizeCameraBag({ ...basePhase, ...phase, mode: basePhase.mode });
+        })
+      };
+    }
+    return {
+      phases: overridePhases.map((phase, index) => {
+        const bag = normalizeCameraBag(phase);
+        if (!bag.mode) throw cameraError('preset_camera_mode_required', `Camera phase ${index + 1} needs a valid camera mode.`);
+        return bag;
+      })
+    };
+  }
+  if (baseExplicitPhases) {
+    throw cameraError(
+      'preset_camera_conflict',
+      'Conflicting camera settings: base uses camera phases while the override uses a single camera mode.'
+    );
+  }
+  if (baseCamera) {
+    if (overrideCamera.mode && overrideCamera.mode !== baseCamera.mode) {
+      throw cameraError(
+        'preset_camera_conflict',
+        `Conflicting camera modes: base "${baseCamera.mode}" vs override "${overrideCamera.mode}".`
+      );
+    }
+    return normalizeCameraBag({ ...baseCamera, ...overrideCamera, mode: baseCamera.mode });
+  }
+  if (!overrideCamera.mode) {
+    throw cameraError('preset_camera_mode_required', 'A camera override needs a camera mode or a base preset with a camera.');
+  }
+  const bag = normalizeCameraBag(overrideCamera);
+  if (!bag.mode) throw cameraError('preset_camera_mode_required', 'A camera override needs a valid camera mode.');
+  return bag;
+}
+
+function buildCustomMap(customPresets) {
+  const map = new Map();
+  for (const item of Array.isArray(customPresets) ? customPresets : []) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    let normalized;
+    try {
+      assertRawPresetConflicts(item);
+      normalized = normalizePreset(item);
+    } catch {
+      continue;
+    }
+    if (!normalized.id || BUILTIN_MAP[normalized.id]) continue;
+    map.set(normalized.id, normalized);
+  }
+  return map;
+}
+
+function resolveDefinition(def, customMap, stack, depth, maxDepth) {
+  if (!def.base) {
+    const effective = effectiveFromDefinition(def);
+    validateCameraOptionConflicts(effective.camera);
+    return effective;
+  }
+  if (depth >= maxDepth) {
+    throw presetError('preset_depth', `Preset composition chain is too deep (maximum ${maxDepth} levels).`);
+  }
+  const baseId = normalizeId(def.base, '');
+  if (!baseId) throw presetError('preset_base_not_found', `Base preset "${def.base}" was not found.`);
+  if (baseId === def.id || stack.includes(baseId)) {
+    throw presetError('preset_cycle', `Preset composition cycle detected: ${[...stack, def.id, baseId].join(' -> ')}.`);
+  }
+  const baseDef = BUILTIN_MAP[baseId] || customMap.get(baseId) || null;
+  if (!baseDef) throw presetError('preset_base_not_found', `Base preset "${baseId}" was not found.`);
+  const baseResolved = resolveDefinition(baseDef, customMap, [...stack, def.id], depth + 1, maxDepth);
+  const camera = mergeDerivedCamera(baseResolved.camera, hasOwn(def, 'camera'), def.camera);
+  const effective = { id: def.id, version: PRESET_VERSION, ...metadataFromDefinition(def) };
+  effective.effects = normalizeEffects({ ...baseResolved.effects, ...def.effects });
+  if (camera) effective.camera = camera;
+  validateCameraOptionConflicts(effective.camera);
+  return effective;
+}
+
+function resolvePreset(idOrObject, { customPresets = [], maxDepth = MAX_COMPOSITION_DEPTH } = {}) {
+  const customMap = buildCustomMap(customPresets);
+  const limit = Number.isInteger(maxDepth) && maxDepth > 0 ? maxDepth : MAX_COMPOSITION_DEPTH;
   if (typeof idOrObject === 'string') {
     const id = normalizeId(idOrObject, '');
     if (!id) return clonePreset(BUILTIN_MAP[DEFAULT_PRESET_ID]);
     const builtin = BUILTIN_MAP[id];
     if (builtin) return clonePreset(builtin);
-    const custom = catalogEntryFor(id, customPresets);
-    if (custom) return normalizePreset(custom, { customPresets });
+    const def = customMap.get(id);
+    if (def) return resolveDefinition(def, customMap, [], 0, limit);
     return clonePreset(BUILTIN_MAP[DEFAULT_PRESET_ID]);
   }
   if (!idOrObject || typeof idOrObject !== 'object' || Array.isArray(idOrObject)) {
     return clonePreset(BUILTIN_MAP[DEFAULT_PRESET_ID]);
   }
-  const hasEffects =
-    Object.prototype.hasOwnProperty.call(idOrObject, 'effects') && idOrObject.effects !== undefined && idOrObject.effects !== null;
-  const hasCamera =
-    Object.prototype.hasOwnProperty.call(idOrObject, 'camera') && idOrObject.camera !== undefined && idOrObject.camera !== null;
-  if (!hasEffects && !hasCamera) {
+  const hasEffects = hasOwn(idOrObject, 'effects') && idOrObject.effects !== undefined && idOrObject.effects !== null;
+  const hasCameraProp = hasOwn(idOrObject, 'camera') && idOrObject.camera !== undefined;
+  const hasBase = typeof idOrObject.base === 'string' && idOrObject.base.trim() !== '';
+  if (!hasEffects && !hasCameraProp && !hasBase) {
     const id = normalizeId(idOrObject.id, '');
     if (id) {
       const builtin = BUILTIN_MAP[id];
       if (builtin) return clonePreset(builtin);
-      const custom = catalogEntryFor(id, customPresets);
-      if (custom) return normalizePreset(custom, { customPresets });
+      const def = customMap.get(id);
+      if (def) return resolveDefinition(def, customMap, [], 0, limit);
     }
     return clonePreset(BUILTIN_MAP[DEFAULT_PRESET_ID]);
   }
-  return normalizePreset(idOrObject, { customPresets });
+  assertRawPresetConflicts(idOrObject);
+  const def = normalizePreset(idOrObject, { customPresets });
+  return resolveDefinition(def, customMap, [], 0, limit);
+}
+
+function validatePresetDefinition(preset, { customPresets = [], selfId = null } = {}) {
+  try {
+    if (!preset || typeof preset !== 'object' || Array.isArray(preset)) {
+      return { ok: false, code: 'preset_invalid', message: 'Preset data is invalid.' };
+    }
+    assertRawPresetConflicts(preset);
+    if (preset.base !== undefined && preset.base !== null && typeof preset.base !== 'string') {
+      throw presetError('preset_base_not_found', 'Base preset was not found.');
+    }
+    const rawBase = typeof preset.base === 'string' ? preset.base.trim() : '';
+    const self = normalizeId(selfId || preset.id || '', '');
+    const otherCustoms = (Array.isArray(customPresets) ? customPresets : []).filter(
+      item => item && typeof item === 'object' && !Array.isArray(item) && normalizeId(item.id, '') !== self
+    );
+    const normalized = normalizePreset(preset, { customPresets: otherCustoms });
+    if (rawBase) {
+      const baseId = normalizeId(rawBase, '');
+      if (!baseId) throw presetError('preset_base_not_found', `Base preset "${rawBase}" was not found.`);
+      const selfIdFinal = self || normalized.id;
+      if (baseId === selfIdFinal) {
+        throw presetError('preset_cycle', `Preset composition cycle detected: ${selfIdFinal} -> ${baseId}.`);
+      }
+    }
+    const list = [];
+    for (const item of otherCustoms) {
+      const def = normalizePreset(item);
+      if (!def.id || BUILTIN_MAP[def.id] || def.id === normalized.id) continue;
+      list.push(def);
+    }
+    list.push(normalized);
+    const resolved = resolvePreset(normalized, { customPresets: list });
+    return { ok: true, preset: normalized, resolved };
+  } catch (error) {
+    if (error && typeof error.code === 'string' && error.code) {
+      return { ok: false, code: error.code, message: error.message };
+    }
+    throw error;
+  }
 }
 
 // Accepts the preset reference shapes used by queue items, jobs and highlight views:
@@ -429,12 +710,30 @@ function presetFilePath(options = {}) {
   return null;
 }
 
-function validateStoredPreset(item, customPresets) {
-  if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
-  const normalized = normalizePreset(item);
-  if (BUILTIN_MAP[normalized.id]) return null;
-  if (!normalized.id) return null;
-  return normalizePreset(normalized, { customPresets });
+function normalizeStoredPresets(list) {
+  const byId = new Map();
+  for (const item of Array.isArray(list) ? list : []) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    try {
+      assertRawPresetConflicts(item);
+    } catch {
+      continue;
+    }
+    const rawBase = typeof item.base === 'string' ? item.base.trim() : '';
+    if (rawBase && !normalizeId(rawBase, '')) continue;
+    const normalized = normalizePreset(item);
+    if (BUILTIN_MAP[normalized.id] || !normalized.id) continue;
+    byId.set(normalized.id, normalized);
+  }
+  const candidates = [...byId.values()];
+  const valid = [];
+  for (const def of candidates.sort((a, b) => a.id.localeCompare(b.id))) {
+    try {
+      resolvePreset(def, { customPresets: candidates });
+      valid.push(def);
+    } catch {}
+  }
+  return valid;
 }
 
 function readCustomPresets(options = {}) {
@@ -453,44 +752,58 @@ function readCustomPresets(options = {}) {
     return [];
   }
   const list = Array.isArray(parsed?.presets) ? parsed.presets : Array.isArray(parsed) ? parsed : [];
-  const byId = new Map();
-  for (const item of list) {
-    const normalized = validateStoredPreset(item, [...byId.values()]);
-    if (normalized) byId.set(normalized.id, normalized);
-  }
-  return [...byId.values()].sort((a, b) => a.id.localeCompare(b.id));
+  return normalizeStoredPresets(list);
 }
 
 function writeCustomPresets(presets, options = {}) {
   const file = presetFilePath(options);
   if (!file) throw presetError('preset_storage_path', 'A preset storage directory or file is required.');
-  const byId = new Map();
-  for (const item of Array.isArray(presets) ? presets : []) {
-    const normalized = validateStoredPreset(item, [...byId.values()]);
-    if (normalized) byId.set(normalized.id, normalized);
-  }
-  const normalized = [...byId.values()].sort((a, b) => a.id.localeCompare(b.id));
+  const normalized = normalizeStoredPresets(presets);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, `${JSON.stringify({ version: PRESET_VERSION, presets: normalized }, null, 2)}\n`);
   return normalized;
 }
 
 function listPresets(options = {}) {
-  return [...listBuiltinPresets(), ...readCustomPresets(options)];
+  const custom = readCustomPresets(options);
+  const presets = [...listBuiltinPresets()];
+  for (const def of custom) {
+    try {
+      const effective = resolvePreset(def, { customPresets: custom });
+      if (def.base) effective.definition = clonePreset(def);
+      presets.push(effective);
+    } catch {}
+  }
+  return presets;
 }
 
 function saveCustomPreset(preset, options = {}) {
   const file = presetFilePath(options);
   if (!file) throw presetError('preset_storage_path', 'A preset storage directory or file is required.');
-  const normalized = normalizePreset(preset);
-  if (BUILTIN_MAP[normalized.id]) {
-    throw presetError('builtin_preset_id', `Cannot overwrite built-in recording preset "${normalized.id}".`);
+  if (!preset || typeof preset !== 'object' || Array.isArray(preset)) {
+    throw presetError('preset_invalid', 'Preset data is invalid.');
+  }
+  const id = normalizeId(preset.id, '');
+  if (!id) throw presetError('preset_id_invalid', 'Choose a preset ID using lowercase letters, numbers, dashes or underscores.');
+  if (BUILTIN_MAP[id]) {
+    throw presetError('builtin_preset_id', `Cannot overwrite built-in recording preset "${id}".`);
   }
   const current = readCustomPresets(options);
-  const next = current.filter(item => item.id !== normalized.id);
-  next.push(normalized);
+  const check = validatePresetDefinition({ ...preset, id }, { customPresets: current, selfId: id });
+  if (!check.ok) throw presetError(check.code, check.message);
+  const next = current.filter(item => item.id !== id);
+  next.push(check.preset);
   writeCustomPresets(next, options);
-  return clonePreset(normalized);
+  return clonePreset(check.preset);
+}
+
+function definitionUsesBase(def, targetId, byId, seen = new Set()) {
+  if (!def || !def.base || seen.has(def.id)) return false;
+  seen.add(def.id);
+  const baseId = normalizeId(def.base, '');
+  if (baseId === targetId) return true;
+  const baseDef = byId.get(baseId);
+  return baseDef ? definitionUsesBase(baseDef, targetId, byId, seen) : false;
 }
 
 function deleteCustomPreset(id, options = {}) {
@@ -499,8 +812,13 @@ function deleteCustomPreset(id, options = {}) {
   const normalized = normalizeId(id, '');
   if (!normalized || BUILTIN_MAP[normalized]) return false;
   const current = readCustomPresets(options);
+  if (!current.some(item => item.id === normalized)) return false;
+  const byId = new Map(current.map(item => [item.id, item]));
+  const dependents = current.filter(item => item.id !== normalized && definitionUsesBase(item, normalized, byId));
+  if (dependents.length) {
+    throw presetError('preset_in_use', `Preset "${normalized}" is used as a base by: ${dependents.map(item => item.id).join(', ')}.`);
+  }
   const next = current.filter(item => item.id !== normalized);
-  if (next.length === current.length) return false;
   writeCustomPresets(next, options);
   return true;
 }
@@ -509,6 +827,8 @@ module.exports = {
   PRESET_VERSION,
   DEFAULT_PRESET_ID,
   PRESET_FILENAME,
+  MAX_COMPOSITION_DEPTH,
+  CAMERA_MODE_ONLY_FIELDS,
   EFFECT_FIELDS,
   EFFECT_KEYS,
   CAMERA_FIELDS,
@@ -530,6 +850,7 @@ module.exports = {
   cameraOfPreset,
   normalizePreset,
   resolvePreset,
+  validatePresetDefinition,
   presetRefOf,
   resolveJobPreset,
   getBuiltinPreset,

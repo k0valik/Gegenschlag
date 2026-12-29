@@ -267,3 +267,85 @@ test('recording-ui.js loads as a classic page module after app.js and wires the 
   }
   assert.equal(typeof handler, 'function', 'api.onRecord is subscribed at module load');
 });
+
+test('highlight queue records one expanded clip per selected preset and keeps output metadata distinct', () => {
+  const RecordingDirector = require('../src/renderer/recording-director');
+  const highlights = read('src/renderer/highlights.js');
+  const itemA = {
+    demo: { id: 'demo-1', path: '/demos/a.dem', customName: null, date: 1 },
+    map: 'de_mirage',
+    score: null,
+    player: { steamid: 'p1', name: 'A' },
+    highlight: { id: 'cand-1', round: 1, title: '3K' }
+  };
+  const itemB = {
+    demo: { id: 'demo-2', path: '/demos/b.dem', customName: null, date: 2 },
+    map: 'de_inferno',
+    score: null,
+    player: { steamid: 'p2', name: 'B' },
+    highlight: { id: 'cand-2', round: 5, title: 'Clutch' }
+  };
+  const keyA = RecordingDirector.queueKey(itemA);
+  const keyB = RecordingDirector.queueKey(itemB);
+  const st = {
+    recording: null,
+    recordStarting: false,
+    view: 'highlights',
+    hl: {
+      queue: new Map([
+        [keyA, itemA],
+        [keyB, itemB]
+      ]),
+      presetByKey: new Map([
+        [keyA, ['frag-pop', 'my-look']],
+        [keyB, ['pov-only']]
+      ]),
+      defaultPresetId: 'pov-only',
+      presetCatalog: {
+        presets: [
+          { id: 'pov-only', effects: {} },
+          { id: 'frag-pop', effects: { slowmo: true } },
+          { id: 'my-look', name: 'My Look', effects: { slowmo: true } }
+        ],
+        builtinIds: ['pov-only', 'frag-pop'],
+        defaultPresetId: 'pov-only',
+        effectFields: {}
+      }
+    }
+  };
+  let captured;
+  const context = vm.createContext({
+    state: st,
+    RecordingDirector,
+    hlPresetsFor: item => RecordingDirector.presetIdsFor(st.hl, item),
+    hlPresetFor: item => RecordingDirector.presetIdFor(st.hl, item),
+    hlQueueKey: item => RecordingDirector.queueKey(item),
+    hlClipKeys: () => new Set(),
+    hlIsClipped: () => false,
+    confirmRecord: (hls, ctx) => {
+      captured = { hls, context: ctx };
+    },
+    renderHighlights: () => {}
+  });
+  const start = highlights.indexOf('function hlRecordQueue() {');
+  const end = highlights.indexOf('function hlQueueBar() {');
+  vm.runInContext(highlights.slice(start, end), context);
+  context.hlRecordQueue();
+  assert.equal(captured.hls.length, 3, 'two presets for one highlight expand to two queued clips');
+  assert.equal(captured.hls[0].id, 'cand-1');
+  assert.equal(captured.hls[1].id, 'cand-1');
+  assert.equal(captured.hls[2].id, 'cand-2');
+  assert.match(captured.hls[1].title, /My Look/, 'multi-preset confirmation labels identify the preset');
+  const items = captured.context.itemsFor(captured.hls);
+  assert.deepEqual(
+    Array.from(items, item => [item.demoPath, item.candidateId, item.steamid, item.presetId]),
+    [
+      ['/demos/a.dem', 'cand-1', 'p1', 'frag-pop'],
+      ['/demos/a.dem', 'cand-1', 'p1', 'my-look'],
+      ['/demos/b.dem', 'cand-2', 'p2', 'pov-only']
+    ]
+  );
+  captured.context.onStarted(captured.hls);
+  assert.equal(st.hl.queue.size, 0);
+  assert.equal(st.hl.presetByKey.size, 0);
+});

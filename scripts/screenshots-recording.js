@@ -174,7 +174,7 @@ const PRELUDE = `
     picks.forEach((it, index) => {
       const key = RecordingDirector.queueKey(it);
       state.hl.queue.set(key, it);
-      state.hl.presetByKey.set(key, presets[index % presets.length]);
+      state.hl.presetByKey.set(key, [presets[index % presets.length]]);
     });
     state.hl.defaultPresetId = (seed.queue && seed.queue.defaultPresetId) || presets[0];
     state.hl.queueOpen = true;

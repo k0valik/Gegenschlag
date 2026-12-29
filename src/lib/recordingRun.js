@@ -53,7 +53,8 @@ async function finalizeJob({ job, partFiles, settings = {}, emit = () => {}, ffm
   fs.mkdirSync(out, { recursive: true });
   const h = job.highlight || {};
   const date = new Date(job.demoDate).toISOString().slice(0, 10);
-  const base = safeName(`${date} ${String(job.map || '').replace(/^de_/, '')} R${h.round} ${h.title || ''}`);
+  const outputSuffix = job.outputSuffix ? ` [${safeName(job.outputSuffix)}]` : '';
+  const base = safeName(`${date} ${String(job.map || '').replace(/^de_/, '')} R${h.round} ${h.title || ''}${outputSuffix}`);
   let file = path.join(out, `${base}.mp4`);
   for (let n = 2; fs.existsSync(file); n++) file = path.join(out, `${base} (${n}).mp4`);
 

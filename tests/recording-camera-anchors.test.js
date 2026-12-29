@@ -942,3 +942,61 @@ test('extractCameraAnchors unions roles and windows for camera.phases determinis
   });
   assert.deepEqual(invalid, [null]);
 });
+
+test('composed camera presets resolve into effective anchor planning and camera request fields', () => {
+  const { core, highlight, player } = fixture();
+  const customPresets = [
+    {
+      id: 'combo-cam',
+      version: 5,
+      name: 'Combo cam',
+      base: 'death-orbit',
+      effects: { slowmo: true },
+      camera: { durationSec: 2, distance: 200 }
+    }
+  ];
+  const resolved = require('../src/lib/recordingPresets').resolvePreset('combo-cam', { customPresets });
+  assert.equal(resolved.camera.mode, 'orbit');
+  assert.equal(resolved.camera.durationSec, 2);
+  assert.equal(resolved.camera.distance, 200);
+  assert.equal(needsCameraAnchors(resolved), true);
+  const parser = makeParser();
+  const anchors = extractCameraAnchors({
+    file: '/demos/match.dem',
+    core,
+    highlight,
+    player,
+    preset: resolved,
+    parser,
+    tickrate: 64
+  });
+  assert(parser.calls.length >= 1, 'anchor extraction uses the resolved composed camera');
+  assert(anchors[0]);
+  const job = {
+    demoPath: '/demos/match.dem',
+    demoId: 'demo-1',
+    demoDate: Date.UTC(2026, 0, 2),
+    map: 'de_mirage',
+    player,
+    highlight: { ...highlight, segments: [{ start: 1000, end: 1300 }], kills: [] },
+    preset: 'combo-cam',
+    recordingMetadata: { clips: [{ cameraAnchors: anchors[0] }] }
+  };
+  const request = buildRecordingRequest({
+    jobs: [job],
+    settings: { hlae: { width: 1920, height: 1080, fps: 60 }, commands: { setup: '' } },
+    ctx: {
+      runId: 'run-combo',
+      workDir: '/tmp/work',
+      hlaeDir: '/hlae',
+      cs2Dir: '/CS2',
+      csgoDir: '/CS2/game/csgo',
+      ffmpegPath: '/ffmpeg',
+      customPresets
+    }
+  });
+  assert.equal(request.jobs[0].clips[0].preset.camera.mode, 'orbit');
+  assert.equal(request.jobs[0].clips[0].preset.camera.durationSec, 2);
+  assert.equal(request.jobs[0].clips[0].preset.camera.distance, 200);
+  assert.equal(request.jobs[0].clips[0].cameraAnchors.anchor.killTick, 1200);
+});

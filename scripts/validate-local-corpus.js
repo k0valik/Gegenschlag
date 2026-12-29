@@ -255,7 +255,7 @@ function handoffCheck({ ranked, core, label }) {
       lane: view.lane || null,
       tags: Array.isArray(view.tags) ? view.tags.map(t => (typeof t === 'string' ? t : t?.label || t?.key || '')).filter(Boolean) : [],
       presetId: 'pov-only',
-      presetVersion: 4,
+      presetVersion: 5,
       kills: Array.isArray(view.kills)
         ? view.kills.map(k => ({ tick: k.tick, victim: k.victim || null, weapon: k.weapon || null, headshot: !!k.headshot }))
         : [],

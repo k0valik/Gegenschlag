@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { runRecording, RecordingRun, Cancelled, finalizeJob, safeName } = require('../src/lib/recordingRun');
+const { getBuiltinPreset } = require('../src/lib/recordingPresets');
 
 const fixture = path.join(__dirname, 'fixtures', 'fake-recording-engine.js');
 
@@ -158,7 +159,7 @@ test('runRecording maps request, forwards events and finalizes multi-segment cli
       assert.equal(clip.height, 720);
       assert.equal(clip.fps, 30);
       assert.equal(clip.presetId, 'pov-only');
-      assert.equal(clip.presetVersion, 4);
+      assert.equal(clip.presetVersion, 5);
       assert.deepEqual(clip.presetEffects, {});
     }
     assert.equal(fs.readFileSync(clips[0].file, 'utf8'), 'part:job-1:clip-1-1+part:job-1:clip-1-2');
@@ -231,7 +232,7 @@ test('runRecording passes presets to the sidecar request and keeps them in clip 
       effects: { slowmo: true, flashColor: 'gold' }
     });
     assert.equal(clips[0].presetId, 'frag-pop');
-    assert.equal(clips[0].presetVersion, 4);
+    assert.equal(clips[0].presetVersion, 5);
     assert.deepEqual(clips[0].presetEffects, { slowmo: true, killFlash: true, flashColor: 'pink', hsZoom: true });
     assert.equal(clips[1].presetId, 'my-look');
     assert.deepEqual(clips[1].presetEffects, { slowmo: true, flashColor: 'gold' });
@@ -240,7 +241,7 @@ test('runRecording passes presets to the sidecar request and keeps them in clip 
   }
 });
 
-test('runRecording forwards Slice 5 preset effects and keeps presetVersion 4 in clip metadata', async () => {
+test('runRecording forwards Slice 5 preset effects and keeps presetVersion 5 in clip metadata', async () => {
   const setup = setupEnv('happy');
   try {
     const jobs = [
@@ -270,10 +271,10 @@ test('runRecording forwards Slice 5 preset effects and keeps presetVersion 4 in 
     );
     assert.deepEqual(request.jobs[1].clips[0].preset, { id: 'potato-pop', effects: { potato: true } });
     assert.equal(clips[0].presetId, 'cinematic-pop');
-    assert.equal(clips[0].presetVersion, 4);
+    assert.equal(clips[0].presetVersion, 5);
     assert.deepEqual(clips[0].presetEffects, cinematicEffects);
     assert.equal(clips[1].presetId, 'potato-pop');
-    assert.equal(clips[1].presetVersion, 4);
+    assert.equal(clips[1].presetVersion, 5);
     assert.deepEqual(clips[1].presetEffects, { potato: true });
   } finally {
     setup.cleanup();
@@ -336,7 +337,7 @@ test('runRecording keeps basic and default/off Slice 5 presets working without e
     });
     const clips = await controller.done;
     assert.equal(clips.length, 2);
-    assert.equal(clips[0].presetVersion, 4);
+    assert.equal(clips[0].presetVersion, 5);
     assert.deepEqual(clips[1].presetEffects, { potato: false, motionBlur: 'off' });
     const request = JSON.parse(fs.readFileSync(setup.dumpFile, 'utf8'));
     assert.deepEqual(request.jobs[1].clips[0].preset, {
@@ -387,7 +388,7 @@ test('runRecording persists presetCamera and sidecar camera metadata as cameraPl
     assert.equal('cameraAnchors' in request.jobs[0].clips[0], false);
     assert.equal(clips.length, 1);
     assert.equal(clips[0].presetId, 'death-orbit');
-    assert.equal(clips[0].presetVersion, 4);
+    assert.equal(clips[0].presetVersion, 5);
     assert.equal(clips[0].presetCamera.mode, 'orbit');
     assert.equal(clips[0].presetCamera.anchor, 'victim-death');
     assert.deepEqual(clips[0].cameraPlan, cameraPlan);
@@ -979,7 +980,7 @@ test('runRecording maps Slice 6 multi-phase camera, clean HUD and persists phase
     assert.equal(request.jobs[0].clips[0].cameraAnchors.version, 1);
     assert.equal(request.jobs[0].clips[0].cameraAnchors.anchor.killTick, 1100);
     assert.equal(clips.length, 1);
-    assert.equal(clips[0].presetVersion, 4);
+    assert.equal(clips[0].presetVersion, 5);
     assert.deepEqual(clips[0].presetEffects, { hud: 'none' });
     assert.deepEqual(
       clips[0].presetCamera.phases.map(phase => phase.mode),
@@ -1093,8 +1094,108 @@ test('runRecording keeps old/default camera and HUD presets working without Slic
     });
     const clips = await controller.done;
     assert.equal(clips.length, 3);
-    assert.equal(clips[1].presetVersion, 4);
+    assert.equal(clips[1].presetVersion, 5);
     assert.equal(clips[1].presetCamera.mode, 'orbit');
+  } finally {
+    setup.cleanup();
+  }
+});
+
+test('runRecording keeps separate clips/metadata for one highlight recorded with multiple presets', async () => {
+  const setup = setupEnv('happy');
+  try {
+    const baseHighlight = { ...makeJob().highlight, segments: [{ start: 1000, end: 1300 }] };
+    const jobs = [
+      makeJob({ preset: 'frag-pop', outputSuffix: 'frag-pop', highlight: baseHighlight }),
+      makeJob({ preset: 'death-orbit', outputSuffix: 'death-orbit', highlight: baseHighlight })
+    ];
+    const controller = runRecording({
+      jobs,
+      settings: setup.settings,
+      env: setup.env,
+      emit: () => {},
+      paths: setup.paths,
+      ffmpegImpl: setup.ffmpeg
+    });
+    const clips = await controller.done;
+    const request = JSON.parse(fs.readFileSync(setup.dumpFile, 'utf8'));
+    assert.deepEqual(
+      request.jobs.map(job => job.clips[0].preset),
+      [
+        { id: 'frag-pop', effects: { slowmo: true, killFlash: true, flashColor: 'pink', hsZoom: true } },
+        {
+          id: 'death-orbit',
+          effects: {},
+          camera: getBuiltinPreset('death-orbit').camera
+        }
+      ]
+    );
+    assert.equal(clips.length, 2);
+    assert.notEqual(clips[0].file, clips[1].file, 'distinct output filenames');
+    assert.notEqual(clips[0].id, clips[1].id, 'distinct clip-library ids');
+    assert.match(path.basename(clips[0].file), /\[frag-pop\]\.mp4$/);
+    assert.match(path.basename(clips[1].file), /\[death-orbit\]\.mp4$/);
+    assert.deepEqual(
+      clips.map(clip => [clip.candidateId, clip.presetId, clip.presetVersion]),
+      [
+        ['cand-1', 'frag-pop', 5],
+        ['cand-1', 'death-orbit', 5]
+      ]
+    );
+    assert.deepEqual(clips[0].presetEffects, { slowmo: true, killFlash: true, flashColor: 'pink', hsZoom: true });
+    assert.equal(clips[1].presetCamera.mode, 'orbit');
+  } finally {
+    setup.cleanup();
+  }
+});
+
+test('runRecording resolves composed custom presets (effects + effective camera) into request and library metadata', async () => {
+  const setup = setupEnv('happy');
+  try {
+    const presetDir = path.join(setup.root, 'userdata');
+    const { saveCustomPreset } = require('../src/lib/recordingPresets');
+    saveCustomPreset(
+      {
+        id: 'combo-cam',
+        name: 'Combo cam',
+        base: 'death-orbit',
+        effects: { slowmo: true, hud: 'none' },
+        camera: { durationSec: 2 }
+      },
+      { dir: presetDir }
+    );
+    const controller = runRecording({
+      jobs: [makeJob({ preset: 'combo-cam', highlight: { ...makeJob().highlight, segments: [{ start: 1000, end: 1300 }] } })],
+      settings: setup.settings,
+      env: setup.env,
+      emit: () => {},
+      paths: { ...setup.paths, presetDir },
+      ffmpegImpl: setup.ffmpeg
+    });
+    const clips = await controller.done;
+    const request = JSON.parse(fs.readFileSync(setup.dumpFile, 'utf8'));
+    assert.deepEqual(request.jobs[0].clips[0].preset, {
+      id: 'combo-cam',
+      effects: { slowmo: true, hud: 'none' },
+      camera: {
+        mode: 'orbit',
+        anchor: 'victim-death',
+        target: 'victim',
+        startDelaySec: 0.15,
+        durationSec: 2,
+        distance: 140,
+        height: 50,
+        orbitDeg: 120,
+        fovStart: 90,
+        fovEnd: 70,
+        easing: 'ease-out'
+      }
+    });
+    assert.equal(clips[0].presetId, 'combo-cam');
+    assert.equal(clips[0].presetVersion, 5);
+    assert.deepEqual(clips[0].presetEffects, { slowmo: true, hud: 'none' });
+    assert.equal(clips[0].presetCamera.mode, 'orbit');
+    assert.equal(clips[0].presetCamera.durationSec, 2);
   } finally {
     setup.cleanup();
   }

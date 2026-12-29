@@ -2276,6 +2276,10 @@
       "en": "Record queue ({n})",
       "hu": "Sor felvétele ({n})"
     },
+    "record_queue_clips_var": {
+      "en": "Record queue ({n} clips)",
+      "hu": "Sor felvétele ({n} klip)"
+    },
     "remove_from_clip_queue": {
       "en": "Remove from clip queue",
       "hu": "Eltávolítás a klipsorból"
@@ -12606,8 +12610,8 @@
       "hu": "Vissza a Highlight stúdióba a sor és a szűrők elvesztése nélkül"
     },
     "subtitle": {
-      "en": "Choose camera and effect presets for queued clips, or create your own looks.",
-      "hu": "Válassz kamera- és effektpresetet a sorba állított klipekhez, vagy készíts saját megjelenést."
+      "en": "Choose one or more presets for queued clips, or build custom presets from a base.",
+      "hu": "Válassz egy vagy több presetet a sorba állított klipekhez, vagy készíts saját presetet egy alapból."
     },
     "refresh": {
       "en": "Refresh presets",
@@ -12626,8 +12630,8 @@
       "hu": "Sor presetjei"
     },
     "queue_hint": {
-      "en": "Pick a look for each queued clip, or set the default for new clips.",
-      "hu": "Válassz megjelenést minden sorba állított klipekhez, vagy állítsd be az új klipek alapértelmezését."
+      "en": "Pick one or more presets for each queued clip, or set the default for new clips. Each picked preset records a separate clip.",
+      "hu": "Válassz egy vagy több presetet minden sorba állított kliphez, vagy állítsd be az új klipek alapértelmezését. Minden kiválasztott preset külön klipot készít."
     },
     "queue_count": {
       "en": "In queue: {n}",
@@ -12674,8 +12678,8 @@
       "hu": "Preset könyvtár"
     },
     "library_hint": {
-      "en": "Built-in looks are read-only. Custom looks are saved locally in camera-presets.json.",
-      "hu": "A beépített megjelenések csak olvashatók. A saját megjelenések helyben, a camera-presets.json fájlban tárolódnak."
+      "en": "Built-in looks are read-only. Build custom looks from any base preset; they are saved locally in camera-presets.json.",
+      "hu": "A beépített megjelenések csak olvashatók. Bármelyik alap presetből készíthetsz sajátot; ezek helyben, a camera-presets.json fájlban tárolódnak."
     },
     "new_preset": {
       "en": "New custom preset",
@@ -12694,8 +12698,8 @@
       "hu": "Saját presetek"
     },
     "custom_hint": {
-      "en": "Your own local looks. Edit or delete them any time.",
-      "hu": "A saját helyi megjelenéseid. Bármikor szerkesztheted vagy törölheted őket."
+      "en": "Your own local looks, optionally based on another preset. Edit or delete them any time.",
+      "hu": "A saját helyi megjelenéseid, más presetre építve is. Bármikor szerkesztheted vagy törölheted őket."
     },
     "custom_empty": {
       "en": "No custom presets yet.",
@@ -12814,8 +12818,8 @@
       "hu": "Effektek"
     },
     "editor_effects_hint": {
-      "en": "Only whitelisted recording effects are applied; custom console commands are never sent.",
-      "hu": "Csak az engedélyezett felvételi effektek kerülnek alkalmazásra; egyedi konzolparancsok soha nem kerülnek elküldésre."
+      "en": "Only whitelisted recording effects are applied; custom console commands are never sent. With a base preset, unchanged fields inherit from it.",
+      "hu": "Csak az engedélyezett felvételi effektek kerülnek alkalmazásra; egyedi konzolparancsok soha nem kerülnek elküldésre. Alap presetnél a változatlan mezők azt öröklik."
     },
     "editor_fov_hint": {
       "en": "Field of view in degrees, clamped to 60–120.",
@@ -13252,6 +13256,114 @@
     "preview_title": {
       "en": "Open the animated blockout preview for this queued clip",
       "hu": "Animált blockout előnézet megnyitása ehhez a sorba állított kliphez"
+    },
+    "clip_presets": {
+      "en": "Presets",
+      "hu": "Presetek"
+    },
+    "clip_presets_title": {
+      "en": "Presets for this clip (pick one or more)",
+      "hu": "Presetek ehhez a kliphez (válassz egyet vagy többet)"
+    },
+    "selected_presets_var": {
+      "en": "{n} selected",
+      "hu": "{n} kiválasztva"
+    },
+    "choose_presets_hint": {
+      "en": "Checked presets record separate clips from the same highlight.",
+      "hu": "A bejelölt presetekből külön klip készül ugyanabból a highlightból."
+    },
+    "base_label": {
+      "en": "Base preset",
+      "hu": "Alap preset"
+    },
+    "base_none": {
+      "en": "None (custom from scratch)",
+      "hu": "Nincs (saját nulláról)"
+    },
+    "base_hint": {
+      "en": "Start from any built-in or custom preset; fields below override or inherit it.",
+      "hu": "Indulj bármelyik beépített vagy saját presetből; az alábbi mezők felülírják vagy öröklik."
+    },
+    "based_on_var": {
+      "en": "Based on {name}",
+      "hu": "{name} alapján"
+    },
+    "use_as_base": {
+      "en": "New from this",
+      "hu": "Új ebből"
+    },
+    "use_as_base_title": {
+      "en": "Create a custom preset based on this preset",
+      "hu": "Saját preset készítése ennek a presetnek az alapján"
+    },
+    "inherit": {
+      "en": "Inherit",
+      "hu": "Öröklés"
+    },
+    "inherit_base_var": {
+      "en": "Inherit base ({value})",
+      "hu": "Alap öröklése ({value})"
+    },
+    "use_base_value": {
+      "en": "Use base value",
+      "hu": "Alap érték használata"
+    },
+    "camera_inherited": {
+      "en": "Camera inherited from base",
+      "hu": "Kamera az alaptól örökölve"
+    },
+    "camera_removed": {
+      "en": "POV only (base camera removed)",
+      "hu": "Csak POV (alap kamera eltávolítva)"
+    },
+    "camera_use_base": {
+      "en": "Use base camera",
+      "hu": "Alap kamera használata"
+    },
+    "camera_override": {
+      "en": "Override camera",
+      "hu": "Kamera felülírása"
+    },
+    "camera_remove": {
+      "en": "Remove camera (POV only)",
+      "hu": "Kamera eltávolítása (csak POV)"
+    },
+    "camera_override_hint": {
+      "en": "The override camera mode must match the base preset.",
+      "hu": "A felülíró kameramódnak egyeznie kell az alap presettel."
+    },
+    "preset_conflict_base_missing": {
+      "en": "Base preset was not found.",
+      "hu": "Az alap preset nem található."
+    },
+    "preset_conflict_cycle": {
+      "en": "Preset composition cannot loop back to itself.",
+      "hu": "A preset-összeállítás nem hivatkozhat önmagára."
+    },
+    "preset_conflict_depth": {
+      "en": "Preset composition chain is too deep.",
+      "hu": "A preset-összeállítási lánc túl mély."
+    },
+    "preset_conflict_camera": {
+      "en": "Conflicting camera settings: the override camera does not match the base camera.",
+      "hu": "Ütköző kamerabeállítások: a felülíró kamera nem egyezik az alap kamerával."
+    },
+    "preset_conflict_camera_mode": {
+      "en": "This camera override needs a camera mode (or a base with a camera).",
+      "hu": "Ehhez a kamerafelülíráshoz kameramód (vagy kamerás alap) kell."
+    },
+    "preset_conflict_phases_mode": {
+      "en": "Choose either a single camera mode or camera phases, not both.",
+      "hu": "Válassz vagy egyetlen kameramódot, vagy kamerafázisokat, ne mindkettőt."
+    },
+    "preset_conflict_camera_option": {
+      "en": "A camera option conflicts with the selected camera mode.",
+      "hu": "Egy kamerabeállítás ütközik a kiválasztott kameramóddal."
+    },
+    "preset_in_use": {
+      "en": "This preset is used as a base by another custom preset.",
+      "hu": "Ezt a presetet egy másik saját preset alapként használja."
     }
   },
   "recordingEngine": {

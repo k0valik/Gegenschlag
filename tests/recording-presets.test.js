@@ -6,6 +6,8 @@ const path = require('node:path');
 const {
   PRESET_VERSION,
   MAX_CAMERA_PHASES,
+  MAX_COMPOSITION_DEPTH,
+  validatePresetDefinition,
   CAMERA_SPEED_DEFAULT,
   DEFAULT_PRESET_ID,
   PRESET_FILENAME,
@@ -41,7 +43,7 @@ const { loadCatalog, flattenCatalog } = require('../src/lib/i18n');
 const tempDir = prefix => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 
 test('built-in presets cover the default POV-only look, FragLight looks and Slice 4 camera looks', () => {
-  assert.equal(PRESET_VERSION, 4);
+  assert.equal(PRESET_VERSION, 5);
   assert.equal(DEFAULT_PRESET_ID, 'pov-only');
   assert.equal(PRESET_FILENAME, 'camera-presets.json');
   const ids = BUILTIN_PRESETS.map(preset => preset.id);
@@ -79,7 +81,7 @@ test('built-in presets cover the default POV-only look, FragLight looks and Slic
   }
   assert.deepEqual(getBuiltinPreset('pov-only'), {
     id: 'pov-only',
-    version: 4,
+    version: 5,
     nameKey: 'recordingPresets.pov_only_name',
     descriptionKey: 'recordingPresets.pov_only_desc',
     effects: {}
@@ -250,7 +252,7 @@ test('normalizeCamera validates modes, clamps bounds, lowercases enums and strip
 test('normalizePreset and resolvePreset are deterministic, serializable and clone-safe', () => {
   const a = normalizePreset({
     id: ' My Look! ',
-    version: 4,
+    version: 5,
     name: ' My Look ',
     description: 'Custom',
     effects: { killFlash: true, flashColor: 'white', unknown: 'x' }
@@ -259,33 +261,33 @@ test('normalizePreset and resolvePreset are deterministic, serializable and clon
     effects: { unknown: 'x', flashColor: 'WHITE', killFlash: true },
     description: 'Custom',
     name: ' My Look ',
-    version: 4,
+    version: 5,
     id: 'my look'
   });
   assert.deepEqual(a, b);
   assert.equal(JSON.stringify(a), JSON.stringify(b));
   assert.deepEqual(a, {
     id: 'my-look',
-    version: 4,
+    version: 5,
     name: 'My Look',
     description: 'Custom',
     effects: { killFlash: true, flashColor: 'white' }
   });
   assert.deepEqual(normalizePreset({ id: 'old-v1', version: 1, effects: { slowmo: true } }), {
     id: 'old-v1',
-    version: 4,
+    version: 5,
     effects: { slowmo: true }
   });
   // Stored v2 presets normalize to v4 with missing Slice 5 fields left absent (defaults apply).
   assert.deepEqual(normalizePreset({ id: 'old-v2', version: 2, effects: { hud: 'match' } }), {
     id: 'old-v2',
-    version: 4,
+    version: 5,
     effects: { hud: 'match' }
   });
   assert.equal('camera' in normalizePreset({ id: 'old-v1', version: 1, effects: { slowmo: true } }), false);
   assert.deepEqual(normalizePreset({ id: 'cam', version: 1, effects: {}, camera: { mode: 'STATIC', fovEnd: 500, xml: '<x/>' } }), {
     id: 'cam',
-    version: 4,
+    version: 5,
     effects: {},
     camera: { mode: 'static', fovEnd: 110 }
   });
@@ -348,21 +350,21 @@ test('custom preset storage saves, lists and deletes validated presets in camera
     );
     assert.deepEqual(saved, {
       id: 'my-custom',
-      version: 4,
+      version: 5,
       name: 'My Custom',
       effects: { slowmo: true, flashColor: 'gold', fov: 120 }
     });
     const file = path.join(dir, PRESET_FILENAME);
     assert(fs.existsSync(file));
     const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-    assert.deepEqual(raw, { version: 4, presets: [saved] });
+    assert.deepEqual(raw, { version: 5, presets: [saved] });
 
     saveCustomPreset({ id: 'alpha', name: 'Alpha', effects: { hud: 'game' } }, { file });
     assert.deepEqual(
       listPresets({ dir }).map(preset => preset.id),
       [...BUILTIN_PRESETS.map(preset => preset.id), 'alpha', 'my-custom']
     );
-    assert.deepEqual(readCustomPresets({ dir }), [{ id: 'alpha', version: 4, name: 'Alpha', effects: { hud: 'game' } }, saved]);
+    assert.deepEqual(readCustomPresets({ dir }), [{ id: 'alpha', version: 5, name: 'Alpha', effects: { hud: 'game' } }, saved]);
 
     // Saving the same id replaces the stored custom preset.
     const updated = saveCustomPreset({ id: 'my-custom', name: 'New name', effects: { xray: true } }, { dir });
@@ -418,8 +420,8 @@ test('custom preset storage ignores corrupt files and filters invalid/built-in e
       })
     );
     assert.deepEqual(readCustomPresets({ dir }), [
-      { id: 'clean', version: 4, name: 'Clean', effects: { hud: 'full' } },
-      { id: 'dup', version: 4, effects: { hud: 'game' } }
+      { id: 'clean', version: 5, name: 'Clean', effects: { hud: 'full' } },
+      { id: 'dup', version: 5, effects: { hud: 'game' } }
     ]);
     // A write through the normal helper repairs the file to validated presets.
     const repaired = writeCustomPresets(
@@ -429,7 +431,7 @@ test('custom preset storage ignores corrupt files and filters invalid/built-in e
       ],
       { dir }
     );
-    assert.deepEqual(repaired, [{ id: 'only', version: 4, effects: { slowmo: true } }]);
+    assert.deepEqual(repaired, [{ id: 'only', version: 5, effects: { slowmo: true } }]);
     assert.deepEqual(readCustomPresets({ dir }), repaired);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -460,7 +462,7 @@ test('custom preset storage round-trips sanitized camera bags and v1 effects-onl
     );
     assert.deepEqual(saved, {
       id: 'my-orbit',
-      version: 4,
+      version: 5,
       name: 'My orbit',
       effects: { slowmo: true },
       camera: {
@@ -476,10 +478,10 @@ test('custom preset storage round-trips sanitized camera bags and v1 effects-onl
     assert.deepEqual(readCustomPresets({ dir }), [saved]);
     assert.deepEqual(resolvePreset('my-orbit', { customPresets: readCustomPresets({ dir }) }), saved);
     const raw = JSON.parse(fs.readFileSync(path.join(dir, PRESET_FILENAME), 'utf8'));
-    assert.equal(raw.version, 4);
+    assert.equal(raw.version, 5);
     assert.equal(JSON.stringify(raw).includes('rawXml'), false);
 
-    // A stored legacy v1 effects-only document loads as version 4 with no camera.
+    // A stored legacy v1 effects-only document loads as version 5 with no camera.
     fs.writeFileSync(
       path.join(dir, PRESET_FILENAME),
       JSON.stringify({
@@ -487,7 +489,7 @@ test('custom preset storage round-trips sanitized camera bags and v1 effects-onl
         presets: [{ id: 'legacy', version: 1, name: 'Legacy', effects: { slowmo: true } }]
       })
     );
-    assert.deepEqual(readCustomPresets({ dir }), [{ id: 'legacy', version: 4, name: 'Legacy', effects: { slowmo: true } }]);
+    assert.deepEqual(readCustomPresets({ dir }), [{ id: 'legacy', version: 5, name: 'Legacy', effects: { slowmo: true } }]);
 
     // A camera bag without a valid mode is discarded (POV-only).
     const noCamera = saveCustomPreset(
@@ -495,7 +497,7 @@ test('custom preset storage round-trips sanitized camera bags and v1 effects-onl
       { dir }
     );
     assert.equal('camera' in noCamera, false);
-    assert.deepEqual(noCamera, { id: 'no-camera', version: 4, name: 'No camera', effects: {} });
+    assert.deepEqual(noCamera, { id: 'no-camera', version: 5, name: 'No camera', effects: {} });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -505,7 +507,7 @@ test('Slice 6 hud none clean plate normalizes and stays inside the enum', () => 
   assert.deepEqual(normalizeEffects({ hud: ' NONE ' }), { hud: 'none' });
   assert.deepEqual(normalizeEffects({ hud: 'clean' }), {});
   const preset = normalizePreset({ id: 'plate', name: 'Plate', effects: { hud: 'none' } });
-  assert.deepEqual(preset, { id: 'plate', version: 4, name: 'Plate', effects: { hud: 'none' } });
+  assert.deepEqual(preset, { id: 'plate', version: 5, name: 'Plate', effects: { hud: 'none' } });
 });
 
 test('Slice 6 camera.phases normalizes bounded independent phase bags and keeps legacy shape', () => {
@@ -586,7 +588,7 @@ test('Slice 6 presets round-trip phases and drop raw XML/commands', () => {
   });
   assert.deepEqual(directed, {
     id: 'phase-look',
-    version: 4,
+    version: 5,
     name: 'Phase look',
     effects: { hud: 'none' },
     camera: {
@@ -602,6 +604,254 @@ test('Slice 6 presets round-trip phases and drop raw XML/commands', () => {
     const saved = saveCustomPreset(directed, { dir });
     assert.deepEqual(saved, directed);
     assert.deepEqual(readCustomPresets({ dir }), [directed]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('composed presets merge a base with additive effect overrides and resolve chains deterministically', () => {
+  const dir = tempDir('demolab-presets-composed-');
+  try {
+    const saved = saveCustomPreset(
+      { id: 'my-combo', name: 'My combo', base: 'frag-pop', effects: { slowmo: false, hud: 'none' } },
+      { dir }
+    );
+    assert.deepEqual(saved, {
+      id: 'my-combo',
+      version: 5,
+      name: 'My combo',
+      base: 'frag-pop',
+      effects: { slowmo: false, hud: 'none' }
+    });
+    const stored = readCustomPresets({ dir });
+    assert.deepEqual(stored, [saved]);
+    assert.deepEqual(resolvePreset('my-combo', { customPresets: stored }), {
+      id: 'my-combo',
+      version: 5,
+      name: 'My combo',
+      effects: { slowmo: false, hud: 'none', killFlash: true, flashColor: 'pink', hsZoom: true }
+    });
+    // The resolved result is clone-safe and does not mutate the stored modifiers.
+    const resolved = resolvePreset('my-combo', { customPresets: stored });
+    resolved.effects.hud = 'full';
+    assert.equal(resolvePreset('my-combo', { customPresets: stored }).effects.hud, 'none');
+
+    // Custom presets can themselves be bases; storage order does not matter for chains.
+    const child = saveCustomPreset(
+      { id: 'my-combo-keys', name: 'My combo keys', base: 'my-combo', effects: { keys: true, slowmo: true } },
+      { dir }
+    );
+    assert.equal(child.base, 'my-combo');
+    const chain = readCustomPresets({ dir });
+    assert.deepEqual(resolvePreset('my-combo-keys', { customPresets: [...chain].reverse() }).effects, {
+      slowmo: true,
+      hud: 'none',
+      keys: true,
+      killFlash: true,
+      flashColor: 'pink',
+      hsZoom: true
+    });
+    assert.deepEqual(
+      listPresets({ dir }).find(preset => preset.id === 'my-combo-keys'),
+      {
+        id: 'my-combo-keys',
+        version: 5,
+        name: 'My combo keys',
+        effects: { slowmo: true, hud: 'none', keys: true, killFlash: true, flashColor: 'pink', hsZoom: true },
+        definition: child
+      }
+    );
+
+    // Deterministic normalize/serialize independent of input key order.
+    const left = normalizePreset({
+      id: 'det',
+      name: 'Det',
+      base: 'frag-pop',
+      effects: { hud: 'none', slowmo: false },
+      camera: { durationSec: 2, mode: 'orbit' }
+    });
+    const right = normalizePreset({
+      camera: { mode: 'ORBIT', durationSec: 2 },
+      effects: { slowmo: false, hud: 'none' },
+      base: ' FRAG-POP ',
+      name: ' Det ',
+      id: 'det'
+    });
+    assert.deepEqual(left, right);
+    assert.equal(JSON.stringify(left), JSON.stringify(right));
+    assert.equal(left.base, 'frag-pop');
+    assert.deepEqual(left.effects, { slowmo: false, hud: 'none' });
+    assert.deepEqual(left.camera, { mode: 'orbit', durationSec: 2 });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('composed camera overrides merge matching modes, can remove a camera and reject conflicts', () => {
+  const dir = tempDir('demolab-presets-composed-camera-');
+  try {
+    const orbit = saveCustomPreset(
+      {
+        id: 'my-orbit',
+        name: 'My orbit',
+        base: 'death-orbit',
+        effects: { slowmo: true },
+        camera: { durationSec: 2, distance: 200 }
+      },
+      { dir }
+    );
+    assert.deepEqual(orbit.camera, { durationSec: 2, distance: 200 });
+    assert.deepEqual(resolvePreset('my-orbit', { customPresets: readCustomPresets({ dir }) }).camera, {
+      mode: 'orbit',
+      anchor: 'victim-death',
+      target: 'victim',
+      startDelaySec: 0.15,
+      durationSec: 2,
+      distance: 200,
+      height: 50,
+      orbitDeg: 120,
+      fovStart: 90,
+      fovEnd: 70,
+      easing: 'ease-out'
+    });
+
+    const pov = saveCustomPreset({ id: 'my-pov', name: 'My POV', base: 'death-orbit', camera: null }, { dir });
+    assert.equal(pov.camera, null);
+    const povResolved = resolvePreset('my-pov', { customPresets: readCustomPresets({ dir }) });
+    assert.equal('camera' in povResolved, false);
+
+    const fromPov = saveCustomPreset(
+      { id: 'my-pan', name: 'My pan', base: 'pov-only', camera: { mode: 'pan', anchor: 'last-kill', panDeg: 90 } },
+      { dir }
+    );
+    assert.equal(fromPov.camera.mode, 'pan');
+    assert.equal(resolvePreset('my-pan', { customPresets: readCustomPresets({ dir }) }).camera.mode, 'pan');
+
+    // Conflicting camera modes and mode-specific options fail with stable codes.
+    assert.throws(
+      () => saveCustomPreset({ id: 'bad-mode', name: 'Bad', base: 'death-orbit', camera: { mode: 'pan', panDeg: 90 } }, { dir }),
+      error => error.code === 'preset_camera_conflict' && /Conflicting camera modes/.test(error.message)
+    );
+    assert.throws(
+      () => saveCustomPreset({ id: 'missing-mode', name: 'Bad', base: 'pov-only', camera: { durationSec: 2 } }, { dir }),
+      error => error.code === 'preset_camera_mode_required'
+    );
+    assert.throws(
+      () => saveCustomPreset({ id: 'bad-option', name: 'Bad', base: 'pov-only', camera: { mode: 'orbit', panDeg: 90 } }, { dir }),
+      error => error.code === 'preset_camera_option_conflict'
+    );
+    assert.throws(
+      () => saveCustomPreset({ id: 'both-forms', name: 'Bad', camera: { phases: [{ mode: 'orbit' }], mode: 'pan' } }, { dir }),
+      error => error.code === 'preset_phases_mode_conflict'
+    );
+    // Failed saves never overwrite the stored library.
+    assert.deepEqual(
+      readCustomPresets({ dir }).map(preset => preset.id),
+      ['my-orbit', 'my-pan', 'my-pov']
+    );
+
+    // Multi-phase bases compose phase-by-phase with matching phase modes.
+    saveCustomPreset(
+      {
+        id: 'my-phases',
+        name: 'My phases',
+        camera: {
+          phases: [
+            { mode: 'orbit', anchor: 'last-kill' },
+            { mode: 'static', anchor: 'clip-end' }
+          ]
+        }
+      },
+      { dir }
+    );
+    const phased = saveCustomPreset(
+      {
+        id: 'my-phases-tuned',
+        name: 'My phases tuned',
+        base: 'my-phases',
+        camera: { phases: [{ durationSec: 2 }, { mode: 'static', durationSec: 0.6 }] }
+      },
+      { dir }
+    );
+    assert.deepEqual(phased.camera, { phases: [{ durationSec: 2 }, { mode: 'static', durationSec: 0.6 }] });
+    assert.deepEqual(resolvePreset('my-phases-tuned', { customPresets: readCustomPresets({ dir }) }).camera.phases, [
+      { mode: 'orbit', anchor: 'last-kill', durationSec: 2 },
+      { mode: 'static', anchor: 'clip-end', durationSec: 0.6 }
+    ]);
+    assert.throws(
+      () =>
+        saveCustomPreset(
+          { id: 'bad-phases', name: 'Bad phases', base: 'my-phases', camera: { phases: [{ mode: 'pan' }, { mode: 'static' }] } },
+          { dir }
+        ),
+      error => error.code === 'preset_camera_conflict'
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('composition cycles, depth limits and dependent deletes are rejected; corrupt cycles are filtered on read', () => {
+  const dir = tempDir('demolab-presets-composed-safety-');
+  try {
+    assert.throws(
+      () => saveCustomPreset({ id: 'self-loop', name: 'Loop', base: 'self-loop', effects: {} }, { dir }),
+      error => error.code === 'preset_cycle'
+    );
+    saveCustomPreset({ id: 'base-a', name: 'Base A', effects: { hud: 'none' } }, { dir });
+    saveCustomPreset({ id: 'child-b', name: 'Child B', base: 'base-a', effects: { slowmo: true } }, { dir });
+    assert.throws(
+      () => saveCustomPreset({ id: 'base-a', name: 'Base A', base: 'child-b', effects: {} }, { dir }),
+      error => error.code === 'preset_cycle'
+    );
+    assert.equal(MAX_COMPOSITION_DEPTH, 8);
+    let previous = 'pov-only';
+    for (let level = 1; level <= MAX_COMPOSITION_DEPTH; level++) {
+      const id = `depth-${level}`;
+      const saved = saveCustomPreset({ id, name: id, base: previous, effects: { xray: level % 2 === 0 } }, { dir });
+      assert.equal(saved.base, previous);
+      previous = id;
+    }
+    assert.throws(
+      () => saveCustomPreset({ id: 'depth-too-deep', name: 'Deep', base: previous, effects: {} }, { dir }),
+      error => error.code === 'preset_depth'
+    );
+    assert.throws(
+      () => resolvePreset({ id: 'too-deep', base: previous }, { customPresets: readCustomPresets({ dir }) }),
+      error => error.code === 'preset_depth'
+    );
+
+    // Deleting a base preset that still has dependents fails clearly and keeps the file intact.
+    assert.throws(
+      () => deleteCustomPreset('base-a', { dir }),
+      error => error.code === 'preset_in_use' && /child-b/.test(error.message)
+    );
+    assert(readCustomPresets({ dir }).some(preset => preset.id === 'base-a'));
+    assert.equal(deleteCustomPreset('child-b', { dir }), true);
+    assert.equal(deleteCustomPreset('base-a', { dir }), true);
+
+    // Corrupt stored cycles and camera conflicts are dropped deterministically; valid entries survive.
+    fs.writeFileSync(
+      path.join(dir, PRESET_FILENAME),
+      JSON.stringify({
+        version: 5,
+        presets: [
+          { id: 'cycle-a', version: 5, name: 'A', base: 'cycle-b', effects: {} },
+          { id: 'cycle-b', version: 5, name: 'B', base: 'cycle-a', effects: {} },
+          { id: 'bad-camera', version: 5, name: 'Bad', base: 'death-orbit', camera: { mode: 'pan' } },
+          { id: 'good-child', version: 5, name: 'Good', base: 'good-base', effects: { slowmo: false } },
+          { id: 'good-base', version: 5, name: 'Base', effects: { slowmo: true } }
+        ]
+      })
+    );
+    const stored = readCustomPresets({ dir });
+    assert.deepEqual(
+      stored.map(preset => preset.id),
+      ['good-base', 'good-child']
+    );
+    assert.deepEqual(resolvePreset('good-child', { customPresets: stored }).effects, { slowmo: false });
+    assert.deepEqual(validatePresetDefinition({ id: 'x', base: 'pov-only', effects: {} }).ok, true);
+    assert.equal(validatePresetDefinition({ id: 'x', base: 'death-orbit', camera: { mode: 'pan' } }).code, 'preset_camera_conflict');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

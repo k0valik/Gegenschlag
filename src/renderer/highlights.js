@@ -25,6 +25,7 @@ state.hl = {
   demo: null,
   limit: 60,
   queue: new Map(),
+  queuePickerOpen: new Set(),
   director: false,
   presetCatalog: null,
   presetsLoading: false,
@@ -396,7 +397,18 @@ function weaponBuyButton(weapons, onclick) {
 }
 
 const hlQueueKey = item => RecordingDirector.queueKey(item);
-const hlPresetFor = item => RecordingDirector.presetIdFor(state.hl, item);
+const hlPresetsFor = item =>
+  typeof RecordingDirector.presetIdsFor === 'function'
+    ? RecordingDirector.presetIdsFor(state.hl, item)
+    : [RecordingDirector.presetIdFor(state.hl, item)];
+const hlPresetFor = item => hlPresetsFor(item)[0];
+const hlPresetNamesFor = item => {
+  const catalogPresets = Array.isArray(state.hl.presetCatalog?.presets) ? state.hl.presetCatalog.presets : [];
+  return hlPresetsFor(item).map(id => {
+    const preset = catalogPresets.find(entry => entry && entry.id === id) || { id };
+    return typeof RecordingDirector.presetName === 'function' ? RecordingDirector.presetName(preset) : preset.name || id;
+  });
+};
 // Adds the selected candidates of the open match page to the studio's persistent Clip queue.
 // Returns how many were newly queued (an already queued candidate is replaced, not duplicated).
 function hlQueueMatchHighlights(hls) {
@@ -425,7 +437,9 @@ function hlQueueMatchHighlights(hls) {
     const key = hlQueueKey(item);
     if (!st.queue.has(key)) {
       added++;
-      if (st.presetByKey && !st.presetByKey.has(key)) st.presetByKey.set(key, st.defaultPresetId || RecordingDirector.DEFAULT_PRESET_ID);
+      if (st.presetByKey && !st.presetByKey.has(key)) {
+        st.presetByKey.set(key, [st.defaultPresetId || RecordingDirector.DEFAULT_PRESET_ID]);
+      }
     }
     st.queue.set(key, item);
   }
@@ -697,10 +711,13 @@ function hlToggleQueue(item) {
   if (queue.has(key)) {
     queue.delete(key);
     st.presetByKey?.delete(key);
+    st.queuePickerOpen?.delete(key);
     queued = false;
   } else {
     queue.set(key, item);
-    if (st.presetByKey && !st.presetByKey.has(key)) st.presetByKey.set(key, st.defaultPresetId || RecordingDirector.DEFAULT_PRESET_ID);
+    if (st.presetByKey && !st.presetByKey.has(key)) {
+      st.presetByKey.set(key, [st.defaultPresetId || RecordingDirector.DEFAULT_PRESET_ID]);
+    }
     queued = true;
   }
   if (!hlSyncQueueUI(item, queued)) renderHighlights(false);
@@ -709,28 +726,48 @@ function hlToggleQueue(item) {
 function hlRecordQueue() {
   if (state.recording || state.recordStarting || !state.hl.queue.size) return;
   const queued = [...state.hl.queue.values()];
-  const byHighlight = new Map(queued.map(item => [item.highlight, item]));
+  const records = [];
+  const recordByHighlight = new Map();
   const clipped = hlClipKeys();
+  for (const item of queued) {
+    const presetIds = typeof hlPresetsFor === 'function' ? hlPresetsFor(item) : [hlPresetFor(item)];
+    for (const presetId of presetIds) {
+      const catalogPresets = Array.isArray(state.hl.presetCatalog?.presets) ? state.hl.presetCatalog.presets : [];
+      const preset = catalogPresets.find(entry => entry && entry.id === presetId) || { id: presetId };
+      const presetLabel = typeof RecordingDirector.presetName === 'function' ? RecordingDirector.presetName(preset) : presetId;
+      const highlight =
+        presetIds.length > 1 ? { ...item.highlight, title: `${item.highlight.title || ''} · ${presetLabel}`.trim() } : item.highlight;
+      const record = { item, presetId, highlight };
+      records.push(record);
+      recordByHighlight.set(highlight, record);
+    }
+  }
   confirmRecord(
-    queued.map(item => item.highlight),
+    records.map(record => record.highlight),
     {
       demoCount: new Set(queued.map(item => item.demo.id)).size,
-      isClipped: hl => hlIsClipped(byHighlight.get(hl), clipped),
+      isClipped: hl => {
+        const record = recordByHighlight.get(hl);
+        return record ? hlIsClipped(record.item, clipped) : false;
+      },
       itemsFor: hls =>
         hls.map(hl => {
-          const item = byHighlight.get(hl);
+          const record = recordByHighlight.get(hl);
           return {
-            demoPath: item.demo.path,
-            candidateId: hl.id,
-            steamid: item.player.steamid,
-            presetId: hlPresetFor(item)
+            demoPath: record.item.demo.path,
+            candidateId: record.item.highlight.id,
+            steamid: record.item.player.steamid,
+            presetId: record.presetId
           };
         }),
       onStarted: hls => {
         for (const hl of hls) {
-          const key = hlQueueKey(byHighlight.get(hl));
+          const record = recordByHighlight.get(hl);
+          if (!record) continue;
+          const key = hlQueueKey(record.item);
           state.hl.queue.delete(key);
           state.hl.presetByKey?.delete(key);
+          state.hl.queuePickerOpen?.delete(key);
         }
         if (state.view === 'highlights') renderHighlights(false);
       }
@@ -791,6 +828,11 @@ function hlQueueBar() {
                     {},
                     `${fmtShort(item.demo.date)}${item.score ? ` · ${item.score.mine}:${item.score.enemy}` : ''}${item.demo.customName ? ` · ${item.demo.customName}` : ''}`
                   ),
+                  hL(
+                    'small',
+                    { class: 'hl-queue-row-presets' },
+                    `${loc('recordingDirector.clip_presets')}: ${hlPresetNamesFor(item).join(', ')}`
+                  ),
                   typeof CommunityBaselineUI !== 'undefined' ? CommunityBaselineUI.flagBadge(item.highlight) : null
                 ),
                 hL(
@@ -836,6 +878,7 @@ function hlQueueBar() {
         onclick: () => {
           state.hl.queue.clear();
           state.hl.presetByKey?.clear();
+          state.hl.queuePickerOpen?.clear();
           renderHighlights(false);
         }
       },
@@ -850,7 +893,12 @@ function hlQueueBar() {
         onclick: hlRecordQueue
       },
       icon(ICONS.rec),
-      loc('highlights.record_queue_var', { n: queued.length })
+      loc(
+        queued.reduce((sum, item) => sum + hlPresetsFor(item).length, 0) > queued.length
+          ? 'highlights.record_queue_clips_var'
+          : 'highlights.record_queue_var',
+        { n: queued.reduce((sum, item) => sum + hlPresetsFor(item).length, 0) }
+      )
     )
   );
 }
