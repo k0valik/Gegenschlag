@@ -137,6 +137,56 @@ debug capture remains separate and opt-in.
       `bad_detection` + missed) and calibrate defaults on real friendly demos when review access is
       available. Current scoring is useful enough to leave unchanged meanwhile.
 
+## Linux OBS capture follow-up (Wayland / PipeWire + preflight)
+
+Context from the 2026-12-29 live KDE Wayland debugging session:
+
+- The managed OBS 33.0.3 Ubuntu 26.04 `.deb` extract under
+  `~/.config/Gegenschlag/dependencies/obs/usr/local/...` failed with exit 127 until the missing Ubuntu
+  packages were installed (`libmbedtls21`, `libmbedx509-7`, `libluajit-5.1-2`, `libsrt1.5-openssl`,
+  `libqrcodegencpp1`) and the extracted library/module paths were supplied to OBS. The live-match
+  wrapper `eval/obs-wrapper.sh` was removed; `capture.json.obsExecutable` is null again. Do not
+  bring the wrapper back or commit machine-specific paths; fix launch and preflight in the engine.
+- On Wayland, OBS rejected the Linux default `xshm_input_v2` and only advertised
+  `pipewire-screen-capture-source`. The engine's `CreateInput` created that source with empty
+  settings, so OBS never obtained a portal-selected monitor/stream (`RestoreToken` empty). OBS's
+  websocket worked, but every `GetSourceScreenshot` returned code 702 (`Failed to render screenshot`)
+  and the UI emitted repeated failure toasts. OBS also logged a host portal registration error
+  (`Connection already associated with an application ID`). No OBS frames were saved.
+- `capture.json` currently keeps `sourceKind: "pipewire-screen-capture-source"` from the manual
+  Wayland selection; once automatic selection is implemented, let it derive/reset from platform.
+
+- [x] Detect the extracted OBS prefix in the engine Linux launch plan and inject
+      `LD_LIBRARY_PATH`, `OBS_PLUGINS_PATH`, `OBS_PLUGINS_DATA_PATH`, and `OBS_DATA_PATH` when those
+      directories exist; add unit coverage and keep system OBS/Windows plans unchanged.
+- [ ] Add Linux OBS runtime preflight: detect missing shared libraries (e.g. via loader/`ldd`-style
+      check or `.deb` dependency metadata) before spawning OBS and surface one clear missing-package
+      message/command instead of exit 127; document the one-time Ubuntu prerequisites and upstream
+      `.deb` dependency caveat (see `docs/plan/04-runtime-dependencies.md`). Decide whether to keep
+      requiring distro packages or move to a more self-contained Linux OBS artifact if upstream
+      offers one.
+- [ ] Make display-source selection platform-aware: detect Wayland (`XDG_SESSION_TYPE=wayland` /
+      `WAYLAND_DISPLAY`) and prefer `pipewire-screen-capture-source`, keep `xshm_input_v2` for X11,
+      and drive UI/config options from OBS's actual `GetInputKindList` display kinds with explicit
+      user override retained.
+- [ ] Implement proper Wayland PipeWire portal flow: trigger/show OBS UI or source properties
+      (e.g. `OpenInputPropertiesDialog` if supported) for interactive monitor selection, persist the
+      isolated scene's `RestoreToken` for later sessions, and investigate/fix the portal app-ID
+      registration error (`Connection already associated with an application ID`). Do not assume
+      non-interactive `SetInputSettings` can select a Wayland monitor.
+- [ ] Replace screenshot-error spam with an explicit capture state machine (`starting` /
+      `needs_screen_selection` / `waiting_for_source` / `capturing`): classify OBS 702 as
+      source-not-ready, emit one actionable warning (with UI guidance), back off/retry until frames
+      render, and resume automatically; stop/cleanup OBS cleanly on cancel.
+- [ ] Validate collaboratively on the real KDE Wayland desktop (requires user live session; cannot
+      be proven headlessly): start capture with no wrapper and no manual `obsExecutable`, select the
+      monitor in the portal prompt, confirm `sessions/<id>/capture/frames` + manifest are written and
+      correlate with GSI payloads/demo, then restart and verify saved selection/restore token works
+      or prompts clearly. Keep Windows and X11 regression tests.
+- [ ] Final cleanup after validation: reset machine-specific `capture.json` overrides (`sourceKind`
+      back to auto), verify docs/economy capture instructions, and ensure no local wrapper/artifact
+      is required or committed.
+
 ## Runtime dependency manager remaining
 
 - [ ] Finalize component runtime artifacts/pins/consumption for OBS (Windows portable + usable

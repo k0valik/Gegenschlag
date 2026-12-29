@@ -122,11 +122,27 @@ Downloaded targets may include optional verification metadata in the manifest (v
 
 ### OBS Linux caveat
 
-`Gegenschlag/docs/obs-capture.md` records that OBS 33.0.3's official Linux artifact at the time was a
-Ubuntu 26.04 `.deb` (no official AppImage/tarball), while the local capture validation used apt OBS
-32.1.0 on X11. When implementing the central OBS download entry, verify the chosen pinned upstream
-release has a portable/usable Linux artifact per target distro/arch, or support extracting/pinning
-an appropriate release; keep managed launch/config isolation and version warnings.
+OBS 33.0.3's official Linux artifact is an Ubuntu 26.04 `.deb` (no official AppImage/tarball). The
+managed dependency extracts its payload under `dependencies/obs/usr/local/...` as regular files, but
+the `.deb` is not self-contained. Its package metadata declares Ubuntu system dependencies; normal
+`apt install` would resolve them, whereas extraction bypasses that step. On the current Ubuntu 26.04
+KDE Wayland host, the main OBS binary was missing `libmbedtls21` and `libmbedx509-7`, and OBS modules
+needed `libluajit-5.1-2`, `libsrt1.5-openssl`, and `libqrcodegencpp1` (`obs-websocket` links
+`libqrcodegencpp`). Qt6, FFmpeg, VLC, and other libraries from the `.deb` dependency graph are also
+required; verify with `dpkg-deb -I`/`ldd` on the target distro. These are one-time distro
+prerequisites, not runtime-download-manager components. Until preflight checks shared libraries and
+prints the missing-package guidance, install them once with:
+
+```bash
+sudo apt install libmbedtls21 libmbedx509-7 libluajit-5.1-2 libsrt1.5-openssl libqrcodegencpp1
+```
+
+The engine launch plan must also expose the extracted prefix's `lib/x86_64-linux-gnu` and
+`obs-modules` paths in the child environment (`LD_LIBRARY_PATH`, `OBS_PLUGINS_PATH`,
+`OBS_PLUGINS_DATA_PATH`, `OBS_DATA_PATH`) rather than relying on a wrapper script. For real Wayland
+capture, OBS's `pipewire-screen-capture-source` additionally requires the user to select a monitor
+through the desktop portal (and persist OBS's restore token for later sessions); X11 uses
+`xshm_input_v2`. See the Linux OBS capture follow-up in `GGSC_TODO.md`.
 
 ## Retired runtime logic to remove
 
