@@ -1040,6 +1040,8 @@ function deriveReviewEvents({ baseline, demoId = null, core, aim, config = REVIE
           })
         );
       }
+      // Pre-visibility aim is supporting context only: common angle-holding makes it too weak
+      // to start a review flag on its own.
       const preAimLow =
         finite(row.preAimDeg) &&
         sample.preAim.length >= MIN_SAMPLES.preAim &&
@@ -1124,7 +1126,6 @@ function deriveReviewEvents({ baseline, demoId = null, core, aim, config = REVIE
           (keys.has('fast_reaction') || keys.has('aim_lock') || keys.has('mouse_mismatch') || keys.has('low_head_error'))) ||
         (keys.has('instant_landing') &&
           (keys.has('snap') || keys.has('convergence') || keys.has('mouse_mismatch') || keys.has('aim_lock'))) ||
-        (keys.has('pre_aim') && (keys.has('convergence') || keys.has('aim_lock') || keys.has('fast_reaction'))) ||
         (keys.has('fast_ttd') && (keys.has('fast_reaction') || keys.has('convergence') || keys.has('aim_lock')));
       if (!strongCombo) continue;
       const round = roundAt(core, row.appearanceTick);

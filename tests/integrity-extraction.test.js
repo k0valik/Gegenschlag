@@ -138,3 +138,111 @@ test('extractIntegrity links a hidden track to the following appearance and stor
     parser.parseEvents = originalParseEvents;
   }
 });
+
+test('extractIntegrity does not count a stationary hidden angle-hold as pre-aimed from cover', () => {
+  const endTick = 70;
+  const core = {
+    tickrate: 64,
+    map: 'de_test',
+    players: [
+      { steamid: A, name: 'Alpha' },
+      { steamid: B, name: 'Bravo' }
+    ],
+    rounds: [
+      {
+        num: 1,
+        startTick: 0,
+        freezeEndTick: 0,
+        endTick,
+        winner: 'CT',
+        roster: { [A]: { team: 'CT', alive: true }, [B]: { team: 'T', alive: true } }
+      }
+    ],
+    kills: []
+  };
+  const originalParseTicks = parser.parseTicks;
+  const originalParseEvents = parser.parseEvents;
+  const rows = [];
+  for (let t = 0; t <= endTick; t++) {
+    // B stays stationary behind cover until tick 44 while A already holds the common angle.
+    const spotted = t >= 44 ? [A] : [];
+    rows.push({
+      tick: t,
+      steamid: A,
+      X: 0,
+      Y: 0,
+      Z: 0,
+      velocity_X: 0,
+      velocity_Y: 0,
+      usercmd_viewangle_x: 0,
+      usercmd_viewangle_y: 6.84,
+      usercmd_mouse_dx: 0,
+      usercmd_mouse_dy: 0,
+      is_alive: true,
+      team_num: 3,
+      duck_amount: 0,
+      usercmd_consumed_server_angle_changes: false,
+      approximate_spotted_by: [],
+      is_scoped: false,
+      is_airborne: false
+    });
+    rows.push({
+      tick: t,
+      steamid: B,
+      X: 500,
+      Y: 60,
+      Z: 14,
+      velocity_X: 0,
+      velocity_Y: 0,
+      usercmd_viewangle_x: 0,
+      usercmd_viewangle_y: 180,
+      usercmd_mouse_dx: 0,
+      usercmd_mouse_dy: 0,
+      is_alive: true,
+      team_num: 2,
+      duck_amount: 0,
+      usercmd_consumed_server_angle_changes: false,
+      approximate_spotted_by: spotted,
+      is_scoped: false,
+      is_airborne: false
+    });
+  }
+  const columns = [
+    'tick',
+    'steamid',
+    'X',
+    'Y',
+    'Z',
+    'velocity_X',
+    'velocity_Y',
+    'usercmd_viewangle_x',
+    'usercmd_viewangle_y',
+    'usercmd_mouse_dx',
+    'usercmd_mouse_dy',
+    'is_alive',
+    'team_num',
+    'duck_amount',
+    'usercmd_consumed_server_angle_changes',
+    'approximate_spotted_by',
+    'is_scoped',
+    'is_airborne'
+  ];
+  parser.parseTicks = (file, props, ticks) => {
+    const wanted = new Set(ticks);
+    const picked = rows.filter(r => wanted.has(r.tick));
+    const out = {};
+    for (const c of columns) out[c] = picked.map(r => r[c]);
+    return out;
+  };
+  parser.parseEvents = () => [];
+  try {
+    const facts = extractIntegrity('stationary.dem', core, { geometry: null, lowEnd: true });
+    const p = facts.players[A];
+    assert.equal(p.contact.n, 1);
+    assert.equal(p.contact.on, 1);
+    assert.equal(p.contact.fromHidden, 0, 'stationary angle-holding is not tracked from cover');
+  } finally {
+    parser.parseTicks = originalParseTicks;
+    parser.parseEvents = originalParseEvents;
+  }
+});

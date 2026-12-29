@@ -35,7 +35,7 @@ const {
   startSight
 } = require('./sight');
 
-const INTEGRITY_VERSION = 3;
+const INTEGRITY_VERSION = 4;
 const SPOT_MEMORY = 128; // an enemy the team saw (or had on the radar) in the last 2 s counts as known
 const HIDDEN_STEP = 4; // crosshair-on-hidden-enemy sampling, every 4 ticks
 const PREAIM_LINK_TICKS = 12; // a hidden crosshair hold counts as pre-aim if contact follows this soon
@@ -312,7 +312,16 @@ function measure(file, core, { geometry = null, lowEnd = false, onProgress = () 
             if (e.err < e.thr) {
               o.contact.on++;
               const open = tracks[p].get(q);
-              const fromHidden = !!open && open.n >= 2 && t - open.end <= PREAIM_LINK_TICKS;
+              // A short hold on a stationary hidden enemy near a common angle is ordinary
+              // crosshair placement, not pre-aim from cover. Only a genuinely tracked hidden
+              // segment (enough samples, view sweep and target motion) that ends just before
+              // the appearance counts as pre-aimed from cover.
+              const fromHidden =
+                !!open &&
+                open.n >= 8 &&
+                open.sweep >= 10 &&
+                t - open.end <= PREAIM_LINK_TICKS &&
+                isTracking({ tick: open.start, end: open.end, sweep: open.sweep, move: open.move }, tr);
               if (fromHidden) o.contact.fromHidden++;
               if (o.contact.list.length < LIST_MAX)
                 o.contact.list.push({

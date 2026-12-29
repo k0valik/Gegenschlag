@@ -558,6 +558,31 @@ test('review flags consume pre-aim, convergence, landing and sub-100 ms evidence
   assert.equal(sparseFlags.length, 0);
 });
 
+test('pre-visibility aim alone does not create a review flag without a stronger aligned combo', () => {
+  const baseline = buildBaseline({ demos: makeEvidenceDemos(25) });
+  const core = makeCore({ players: [P1, E1] });
+  const facts = makePlayerFacts({ reactionMs: 320, headErr: 5, hit: 2, ttdTicks: 20 });
+  facts.pre = [0.5, ...Array.from({ length: 19 }, (_, j) => 8 + j * 0.2)];
+  facts.kin = facts.kin.map(k => ({
+    ...k,
+    flickDeg: 3,
+    pathDeg: 4,
+    peakVelDegS: 120,
+    peakAccelDegS2: 1800,
+    steadyFraction: 1,
+    shotHeadErrDeg: 0.4,
+    turnToMouseRatio: 1,
+    mouseDeg: 4,
+    snapJitterFlips: 1
+  }));
+  const flags = deriveReviewEvents({
+    baseline,
+    demoId: 'demo-preaim-only',
+    core,
+    aim: makeAim({ players: { [P1]: facts } })
+  });
+  assert.equal(flags.length, 0, 'low pre-aim + aim-lock alone is not enough');
+});
 test('review flags merge into candidates without changing normal frag scoring and flow through recording/export', async () => {
   const baseline = buildBaseline({ demos: makeBaselineDemos(25) });
   const core = makeCore({

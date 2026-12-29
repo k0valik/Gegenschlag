@@ -23,7 +23,7 @@ function setup(overrides = {}) {
     ClipTiming: { normalize: v => v },
     gameMode: () => 'comp',
     AIM_VERSION: 4,
-    INTEGRITY_VERSION: 3,
+    INTEGRITY_VERSION: 4,
     effectiveStack: () => ({ players: [] }),
     rankForStack: () => [],
     toHighlightView: x => x,
