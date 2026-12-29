@@ -7,6 +7,7 @@ mod hudinfo;
 mod impacts;
 mod map;
 mod models;
+mod plan;
 mod render;
 mod smoke;
 mod sound;
@@ -117,6 +118,162 @@ type Load = Result<(
     &'static MapDescriptor,
     Option<(World, viewer::RadarImages)>,
 )>;
+
+#[derive(Debug, Default, PartialEq)]
+struct StartArgs {
+    tick: Option<f32>,
+    start: Option<f32>,
+    end: Option<f32>,
+    round: Option<u32>,
+    player: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct CliArgs {
+    file: Option<PathBuf>,
+    dir: Option<PathBuf>,
+    map_override: Option<String>,
+    check_map: Option<String>,
+    list_maps: bool,
+    benchmark: bool,
+    pos: Option<String>,
+    size: Option<[f32; 2]>,
+    start: StartArgs,
+    plan: Option<PathBuf>,
+    plan_offset: Option<f64>,
+}
+
+fn next_value<I: Iterator<Item = std::ffi::OsString>>(
+    args: &mut I,
+    name: &str,
+) -> Result<std::ffi::OsString, String> {
+    args.next().ok_or_else(|| format!("{name} needs a value"))
+}
+
+fn parse_tick_arg(name: &str, raw: std::ffi::OsString) -> Result<f32, String> {
+    let text = raw.to_string_lossy();
+    let value: f32 = text
+        .trim()
+        .parse()
+        .map_err(|_| format!("{name} expects a number, got \"{text}\""))?;
+    if !value.is_finite() {
+        return Err(format!("{name} expects a finite number"));
+    }
+    Ok(value.max(0.0))
+}
+
+fn parse_round_arg(raw: std::ffi::OsString) -> Result<u32, String> {
+    let text = raw.to_string_lossy();
+    let value: u32 = text
+        .trim()
+        .parse()
+        .map_err(|_| format!("--round expects a positive integer, got \"{text}\""))?;
+    if value == 0 {
+        return Err("--round expects a 1-based round number".into());
+    }
+    Ok(value)
+}
+
+fn parse_offset_arg(raw: std::ffi::OsString) -> Result<f64, String> {
+    let text = raw.to_string_lossy();
+    let value: f64 = text
+        .trim()
+        .parse()
+        .map_err(|_| format!("--plan-offset expects a number, got \"{text}\""))?;
+    if !value.is_finite() {
+        return Err("--plan-offset expects a finite number".into());
+    }
+    Ok(value)
+}
+
+fn parse_size_arg(raw: std::ffi::OsString) -> Result<[f32; 2], String> {
+    let text = raw.to_string_lossy();
+    let (w, h) = text
+        .split_once(['x', 'X'])
+        .ok_or_else(|| format!("--size expects WxH, got \"{text}\""))?;
+    let parse = |v: &str| -> Result<f32, String> {
+        let n: f32 = v
+            .trim()
+            .parse()
+            .map_err(|_| format!("--size expects WxH, got \"{text}\""))?;
+        if !n.is_finite() || n <= 0.0 {
+            return Err(format!(
+                "--size expects positive dimensions, got \"{text}\""
+            ));
+        }
+        Ok(n)
+    };
+    Ok([parse(w)?, parse(h)?])
+}
+
+fn parse_cli<I: Iterator<Item = std::ffi::OsString>>(mut args: I) -> Result<CliArgs, String> {
+    let mut out = CliArgs::default();
+    while let Some(arg) = args.next() {
+        let flag = arg.to_string_lossy();
+        match flag.as_ref() {
+            "--csgo" => out.dir = Some(PathBuf::from(next_value(&mut args, "--csgo")?)),
+            "--map" => {
+                out.map_override = next_value(&mut args, "--map")?.into_string().ok();
+            }
+            "--check-map" => {
+                out.check_map = Some(
+                    next_value(&mut args, "--check-map")?
+                        .into_string()
+                        .unwrap_or_default(),
+                );
+            }
+            "--list-maps" => out.list_maps = true,
+            "--benchmark" => out.benchmark = true,
+            "--tick" => {
+                out.start.tick = Some(parse_tick_arg("--tick", next_value(&mut args, "--tick")?)?);
+            }
+            "--start" => {
+                out.start.start = Some(parse_tick_arg(
+                    "--start",
+                    next_value(&mut args, "--start")?,
+                )?);
+            }
+            "--end" => {
+                out.start.end = Some(parse_tick_arg("--end", next_value(&mut args, "--end")?)?);
+            }
+            "--round" => {
+                out.start.round = Some(parse_round_arg(next_value(&mut args, "--round")?)?);
+            }
+            "--player" => {
+                out.start.player = Some(
+                    next_value(&mut args, "--player")?
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+            "--window-pos" => {
+                out.pos = Some(
+                    next_value(&mut args, "--window-pos")?
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+            "--size" => {
+                out.size = Some(parse_size_arg(next_value(&mut args, "--size")?)?);
+            }
+            "--plan" => {
+                out.plan = Some(PathBuf::from(next_value(&mut args, "--plan")?));
+            }
+            "--plan-offset" => {
+                out.plan_offset = Some(parse_offset_arg(next_value(&mut args, "--plan-offset")?)?);
+            }
+            _ => out.file = Some(PathBuf::from(arg)),
+        }
+    }
+    if let (Some(start), Some(end)) = (out.start.start, out.start.end)
+        && end < start
+    {
+        out.start.start = Some(end);
+        out.start.end = Some(start);
+    }
+    Ok(out)
+}
+
 struct App {
     file: Option<PathBuf>,
     dir: Option<PathBuf>,
@@ -129,8 +286,10 @@ struct App {
     view: Option<Viewer>,
     benchmark: bool,
     started: Instant,
-    /// Tick and player (SteamID64 or name) to open the first demo at, from --tick / --player.
-    start: Option<(Option<f32>, Option<String>)>,
+    /// Initial position/window/player from CLI options.
+    start: StartArgs,
+    plan: Option<PathBuf>,
+    plan_offset: Option<f64>,
 }
 impl App {
     fn open(&mut self, path: PathBuf, ctx: &egui::Context) {
@@ -224,9 +383,19 @@ impl eframe::App for App {
                     if let Some(renderer) = &self.renderer {
                         view.prepare_scene(renderer);
                     }
-                    if let Some((tick, player)) = self.start.take() {
-                        view.start_at(tick, player.as_deref())
+                    if let Some(path) = self.plan.take() {
+                        view.load_plan(&path, self.plan_offset)
+                            .map_err(anyhow::Error::msg)?;
                     }
+                    let start = std::mem::take(&mut self.start);
+                    view.start_range(
+                        start.tick,
+                        start.start,
+                        start.end,
+                        start.round,
+                        start.player.as_deref(),
+                    )
+                    .map_err(anyhow::Error::msg)?;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
                         "{}  /  Replay",
                         map.title
@@ -398,75 +567,43 @@ fn check_map_cli(name: &str, dir: Option<&Path>) -> Result<()> {
 }
 
 fn main() -> eframe::Result {
-    let mut file = None;
-    let mut dir = None;
-    let mut map_override = None;
-    let mut check_map = None;
-    let mut list_maps = false;
-    let mut benchmark = false;
-    // --window-pos X,Y (or DUST_REPLAY_POS) places the window, e.g. on a second monitor.
-    let mut pos = std::env::var("DUST_REPLAY_POS").ok();
-    let (mut tick, mut player, mut size) = (None, None, None);
-    let mut args = std::env::args_os().skip(1);
-    while let Some(a) = args.next() {
-        if a == "--csgo" {
-            dir = args.next().map(PathBuf::from)
-        } else if a == "--map" {
-            map_override = args.next().and_then(|v| v.into_string().ok())
-        } else if a == "--check-map" {
-            check_map = Some(
-                args.next()
-                    .and_then(|v| v.into_string().ok())
-                    .unwrap_or_default(),
-            )
-        } else if a == "--list-maps" {
-            list_maps = true
-        } else if a == "--tick" {
-            tick = args.next().and_then(|v| v.to_str()?.parse::<f32>().ok())
-        } else if a == "--player" {
-            player = args.next().and_then(|v| v.into_string().ok())
-        } else if a == "--window-pos" {
-            pos = args.next().and_then(|v| v.into_string().ok())
-        } else if a == "--size" {
-            // --size WxH: inner window size in points.
-            size = args.next().and_then(|v| {
-                let (w, h) = v.to_str()?.split_once(['x', 'X'])?;
-                Some([w.trim().parse::<f32>().ok()?, h.trim().parse::<f32>().ok()?])
-            })
-        } else if a == "--benchmark" {
-            benchmark = true
-        } else {
-            file = Some(PathBuf::from(a))
+    let cli = match parse_cli(std::env::args_os().skip(1)) {
+        Ok(cli) => cli,
+        Err(e) => {
+            eprintln!("dust-replay: {e}");
+            std::process::exit(2);
         }
-    }
-    if list_maps {
+    };
+    if cli.list_maps {
         for map in map::descriptors() {
             println!("{}\t{}", map.name, map.title);
         }
         return Ok(());
     }
-    if let Some(name) = check_map {
-        if let Err(e) = check_map_cli(&name, dir.as_deref()) {
+    if let Some(name) = cli.check_map {
+        if let Err(e) = check_map_cli(&name, cli.dir.as_deref()) {
             eprintln!("{e:#}");
             std::process::exit(1);
         }
         return Ok(());
     }
-    if let Some(raw) = &map_override {
-        match map::normalize_name(raw) {
-            Ok(name) => map_override = Some(name),
+    let map_override = match cli.map_override {
+        Some(raw) => match map::normalize_name(&raw) {
+            Ok(name) => Some(name),
             Err(e) => {
                 eprintln!("{e:#}");
                 std::process::exit(2);
             }
-        }
-    }
+        },
+        None => None,
+    };
+    let pos = cli.pos.or_else(|| std::env::var("DUST_REPLAY_POS").ok());
     let mut viewport = egui::ViewportBuilder::default()
         .with_drag_and_drop(true)
-        .with_inner_size(size.unwrap_or([1440., 900.]))
+        .with_inner_size(cli.size.unwrap_or([1440., 900.]))
         .with_min_inner_size([940., 580.])
         .with_active(
-            !benchmark
+            !cli.benchmark
                 && std::env::var_os("DUST_AUTOPLAY").is_none()
                 && std::env::var_os("DUST_SHOTS").is_none(),
         );
@@ -478,7 +615,7 @@ fn main() -> eframe::Result {
     let opts = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         depth_buffer: 24,
-        vsync: !benchmark,
+        vsync: !cli.benchmark,
         viewport,
         ..Default::default()
     };
@@ -497,7 +634,7 @@ fn main() -> eframe::Result {
             });
             let mut app = App {
                 file: None,
-                dir,
+                dir: cli.dir,
                 map_override,
                 view: None,
                 renderer: None,
@@ -505,11 +642,13 @@ fn main() -> eframe::Result {
                 radar: None,
                 job: None,
                 error: None,
-                benchmark,
+                benchmark: cli.benchmark,
                 started: Instant::now(),
-                start: Some((tick, player)),
+                start: cli.start,
+                plan: cli.plan,
+                plan_offset: cli.plan_offset,
             };
-            if let Some(path) = file {
+            if let Some(path) = cli.file {
                 app.open(path, ctx)
             }
             Ok(Box::new(app))
@@ -545,6 +684,69 @@ mod tests {
     fn fake_cs2(csgo: &Path, map: &str) {
         fs::create_dir_all(csgo.join("maps")).unwrap();
         fs::write(csgo.join(format!("maps/{map}.vpk")), b"").unwrap();
+    }
+
+    #[test]
+    fn cli_parses_window_round_plan_and_normalizes_options() {
+        let args = [
+            "--start",
+            "300",
+            "--end",
+            "100",
+            "--round",
+            "3",
+            "--plan",
+            "/tmp/plan.json",
+            "--plan-offset",
+            "12.5",
+            "--player",
+            "76561198000000001",
+            "--size",
+            "1600x900",
+            "match.dem",
+        ]
+        .into_iter()
+        .map(std::ffi::OsString::from);
+        let cli = parse_cli(args).unwrap();
+        assert_eq!(cli.start.start, Some(100.0));
+        assert_eq!(cli.start.end, Some(300.0));
+        assert_eq!(cli.start.round, Some(3));
+        assert_eq!(cli.plan, Some(PathBuf::from("/tmp/plan.json")));
+        assert_eq!(cli.plan_offset, Some(12.5));
+        assert_eq!(cli.start.player.as_deref(), Some("76561198000000001"));
+        assert_eq!(cli.size, Some([1600.0, 900.0]));
+        assert_eq!(cli.file, Some(PathBuf::from("match.dem")));
+
+        let legacy = parse_cli(
+            ["--tick", "123", "--player", "7656", "--csgo", "/csgo"]
+                .into_iter()
+                .map(std::ffi::OsString::from),
+        )
+        .unwrap();
+        assert_eq!(legacy.start.tick, Some(123.0));
+        assert_eq!(legacy.dir, Some(PathBuf::from("/csgo")));
+
+        let clamped = parse_cli(
+            ["--start", "-5", "--end", "10"]
+                .into_iter()
+                .map(std::ffi::OsString::from),
+        )
+        .unwrap();
+        assert_eq!(clamped.start.start, Some(0.0));
+        assert_eq!(clamped.start.end, Some(10.0));
+
+        for bad in [
+            vec!["--start"],
+            vec!["--start", "nope"],
+            vec!["--end", "inf"],
+            vec!["--round", "0"],
+            vec!["--round", "x"],
+            vec!["--size", "0x900"],
+            vec!["--plan-offset", "nan"],
+        ] {
+            let result = parse_cli(bad.iter().copied().map(std::ffi::OsString::from));
+            assert!(result.is_err(), "{bad:?}");
+        }
     }
 
     #[test]

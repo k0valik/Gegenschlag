@@ -93,6 +93,13 @@ already cross-platform and closer to the replay use case.
   geometry, and clip preview should share one geometry/scene/camera layer where practical.
 - Highlight preview on Linux: JS clip preview (`clipPreview*` / SVG blockout) and 3D replay binary must
   both work in the Linux package; don't rely on Windows-only map caches.
+- Progress after the focused port pass: FragLight's geometry-aware camera candidate/clearance/
+  occlusion planning is now in `crates/recording/src/camera.rs` (+ `geometry.rs` AWMH mesh
+  reader), using the existing cached `geometryPath` `.mesh` and falling back to POV when no clear
+  placement exists. `dust-replay` now has `--start`/`--end`/`--round` highlight/round window
+  playback, optional `--plan` JSON/HLAE-XML planned-camera preview, and an orbit/focus free camera.
+  Generic map descriptor fallback for maps outside the embedded 18-map table is still deferred
+  (overview transform/radar metadata coupling).
 
 ### `awpy` in `replay/`
 
