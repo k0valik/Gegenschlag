@@ -472,7 +472,7 @@ ${d.path}`
   }
 }
 
-async function openDemo(d, player = state.who || undefined, tab) {
+async function openDemo(d, player = state.who || undefined, tab, opts = {}) {
   let request = 0;
   navBatch(() => {
     if (state.demo?.id !== d.id) {
@@ -493,7 +493,7 @@ async function openDemo(d, player = state.who || undefined, tab) {
     state.analyzing = true;
     state.analysis = null;
     state.analysisError = null;
-    if (state.view !== 'matches') applyPageView('matches');
+    if (state.view !== 'matches' && !opts?.keepView) applyPageView('matches');
     state.selected.clear();
     renderDemoList();
     renderDetail();

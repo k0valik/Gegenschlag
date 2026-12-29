@@ -71,14 +71,14 @@ function rerender() {
 
 // ---------- UI scale ----------
 // The layout is designed for a 1920 × 1000 window (1080p, maximized). Bigger windows (1440p, 4K at 100 %
-// display scaling) get a matching zoom so text and charts don't shrink into a corner: a bit less than
-// proportional, so they also gain some room. The smaller of width and height decides, so an ultrawide
-// screen isn't zoomed past its height. Theme → Display can force a scale instead.
+// display scaling) get a matching zoom so text and charts don't shrink into a corner: a moderate
+// square-root fit, so 1440p lands near 115% and 4K near 140% while both gain some room. The smaller of
+// width and height decides, so an ultrawide screen isn't zoomed past its height. Theme → Display can
+// force a scale instead.
 function autoFit() {
-  const z = api.getZoom();
-  return clamp(Math.min((window.innerWidth * z) / 1920, (window.innerHeight * z) / 1000) ** 0.85, 1, 2);
+  return UiScale.fit(window.innerWidth, window.innerHeight, api.getZoom());
 }
-const autoScale = () => Math.round(autoFit() * 20) / 20;
+const autoScale = () => UiScale.round(autoFit());
 function applyScale() {
   const manual = state.settings?.uiScale;
   const cur = api.getZoom();
@@ -112,6 +112,7 @@ window.addEventListener('resize', () => {
 // Each page registers its render pair with the shared registry; arrows resolve the global
 // entrypoints at call time so perf.js wrapping and later page-module definitions keep working.
 Pages.define('overview', { render: () => renderOverview(), repaint: () => renderOverview() });
+Pages.define('review', { render: () => renderReviewPage(), repaint: () => renderReviewPage() });
 Pages.define('aim', { render: () => renderAimPage(), repaint: () => renderAimPage() });
 Pages.define('maps', { render: () => renderMaps(), repaint: () => renderMaps() });
 Pages.define('utility', {

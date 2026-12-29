@@ -653,7 +653,8 @@ const CommunityBaselineUI = (() => {
     flagBadge,
     flagEvidence,
     flagReplayButton,
-    metricValueText
+    metricValueText,
+    baselineSummaryLine
   };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = CommunityBaselineUI;

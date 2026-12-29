@@ -1,4 +1,4 @@
-/* global $, state, Scene, MAPS, h, icon, ICONS, artImg, mapEmblem, mapName, select, pickMap, pickSvg, PICK_ICONS, renderContent, row, save, autoScale, api */
+/* global $, state, Scene, MAPS, h, icon, ICONS, artImg, mapEmblem, mapName, select, pickMap, pickSvg, PICK_ICONS, renderContent, row, save, api */
 'use strict';
 
 // Themes and theme gallery (extracted from app.js; loaded after it): theme definitions, colors,
@@ -459,9 +459,30 @@ function themeCard() {
   );
 }
 
+const INTERFACE_SIZE_OPTIONS = [
+  ['0.9', '90%'],
+  ['1', '100%'],
+  ['1.1', '110%'],
+  ['1.15', '115%'],
+  ['1.25', '125%'],
+  ['1.4', '140%'],
+  ['1.6', '160%'],
+  ['1.8', '180%'],
+  ['2', '200%']
+];
+const INTERFACE_SIZE_HINT =
+  'Automatic follows the window: everything is drawn bigger on large screens, about 15% at 2560 × 1440 and 40% at 3840 × 2160.';
+// The automatic option always reports the actual current zoom (manual or automatic), never a hypothetical
+// auto-scale for the manual setting.
+function interfaceSizeOptions(uiScale, currentZoom) {
+  const pct = Math.round((Number.isFinite(currentZoom) && currentZoom > 0 ? currentZoom : 1) * 100);
+  return [['0', `Automatic (now ${pct}%)`], ...INTERFACE_SIZE_OPTIONS];
+}
+
 // The Theme page: theme gallery and interface size.
 function renderThemes() {
   const st = state.settings;
+  const currentZoom = api.getZoom ? api.getZoom() : 1;
   renderContent(
     $('#view-themes'),
     'themes',
@@ -478,17 +499,7 @@ function renderThemes() {
           'Interface size',
           select(
             String(st.uiScale || 0),
-            [
-              ['0', `Automatic (now ${Math.round((st.uiScale ? autoScale() : api.getZoom()) * 100)}%)`],
-              ['0.9', '90%'],
-              ['1', '100%'],
-              ['1.1', '110%'],
-              ['1.25', '125%'],
-              ['1.4', '140%'],
-              ['1.6', '160%'],
-              ['1.8', '180%'],
-              ['2', '200%']
-            ],
+            interfaceSizeOptions(st.uiScale || 0, currentZoom),
             v =>
               save({ uiScale: +v }).then(() => {
                 applyScale();
@@ -496,7 +507,7 @@ function renderThemes() {
               }),
             { seg: false, icon: () => pickSvg(PICK_ICONS.monitor) }
           ),
-          'Automatic follows the window: everything is drawn bigger on large screens, about 30% at 2560 × 1440 and 80% at 3840 × 2160.'
+          INTERFACE_SIZE_HINT
         )
       )
     )

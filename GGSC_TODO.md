@@ -26,11 +26,12 @@ are consolidated here so the current backlog lives in one place.
 
 ## Player behavior / roster enrichment (planned)
 
-- [ ] Promote post-match behavior analysis into a more visible Matches view: unify the existing
-      Integrity facts (snaps without mouse, hidden wall tracking, wall hits, pre-aim/contact),
+- [x] Promote post-match behavior analysis into a dedicated top-level Review screen: unify the
+      existing Integrity facts (snaps without mouse, hidden wall tracking, wall hits, pre-aim/contact),
       Aim mechanics, the scoreboard Behaviour lens, and local-pool baseline into a per-player
-      behavior dossier. Keep the non-punitive “evidence/moments, not proof” framing; tune and
-      validate heuristics against the local corpus before making thresholds prominent.
+      behavior dossier with progressive loading (Behaviour/Aim/baseline render while the tick pass
+      runs). Keep the non-punitive “evidence/moments, not proof” framing; threshold calibration is
+      tracked in the separate item below.
 - [ ] Calibrate the provisional prior-art aim/integrity thresholds (pre-visibility aim, snap
       convergence, first-tick landing, sub-100 ms damage, isolated snaps, pre-aimed cover contacts,
       irregular kill context) against a real local corpus and review false positives; consider

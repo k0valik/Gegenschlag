@@ -35,7 +35,7 @@ function loadThemes(extra = {}) {
     ...extra
   });
   vm.runInContext(
-    `${source}\nthis.__themes = { THEMES, CUSTOM_THEME, themeById, inkFor, themeColors, applyTheme, pageBackdrop, cssVar, PATTERN_NAMES, themePreview, themeCard, renderThemes };`,
+    `${source}\nthis.__themes = { THEMES, CUSTOM_THEME, themeById, inkFor, themeColors, applyTheme, pageBackdrop, cssVar, PATTERN_NAMES, themePreview, themeCard, renderThemes, interfaceSizeOptions, INTERFACE_SIZE_OPTIONS, INTERFACE_SIZE_HINT };`,
     ctx
   );
   return { ctx, themes: ctx.__themes, sceneCalls, props };
@@ -93,6 +93,19 @@ test('inkFor picks readable accent text colors and themeColors sets/removes CSS 
   assert.equal(props.get('--blue'), '#123456');
   themes.themeColors({ base: '#000000', accent: '#000000' });
   assert.equal(props.has('--blue'), false);
+});
+
+test('interface size options report the actual current zoom and include 115%', () => {
+  const { themes } = loadThemes();
+  const auto = themes.interfaceSizeOptions(0, 1.15);
+  assert.equal(auto[0][0], '0');
+  assert.equal(auto[0][1], 'Automatic (now 115%)');
+  assert.ok(auto.some(([v, label]) => v === '1.15' && label === '115%'));
+  // Manual setting: label still reflects the real current zoom, not an auto-scale estimate.
+  const manual = themes.interfaceSizeOptions(1.25, 1.25);
+  assert.equal(manual[0][1], 'Automatic (now 125%)');
+  assert.match(themes.INTERFACE_SIZE_HINT, /15% at 2560 × 1440/);
+  assert.match(themes.INTERFACE_SIZE_HINT, /40% at 3840 × 2160/);
 });
 
 test('applyTheme updates colors, remembers the theme and marks the backdrop dirty', () => {

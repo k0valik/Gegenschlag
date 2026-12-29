@@ -75,6 +75,7 @@
     'renderThemes',
     'renderMaps',
     'renderAimPage',
+    'renderReviewPage',
     'renderCompare',
     'renderUtility',
     'renderTraining',

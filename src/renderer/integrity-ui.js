@@ -1,4 +1,4 @@
-/* global $, api, state, h, icon, ICONS, clamp, pct, fmtNum, fmtDate, warnMark, infoMark, worseWarn, WARN_LABEL, spinner, toast, guard, copyText, renderDetail, renderContent, mapName, avatar, sideIcon, showInReplay, openDemo, trKey, DependencyActions */
+/* global $, api, state, h, icon, ICONS, clamp, pct, fmtNum, fmtDate, warnMark, infoMark, worseWarn, WARN_LABEL, spinner, toast, guard, copyText, renderDetail, renderContent, mapName, avatar, sideIcon, showInReplay, openDemo, trKey, DependencyActions, TableUI */
 'use strict';
 
 // Integrity tab (extracted from app.js; loaded after it): integrity data/progress, anomaly view,
@@ -41,6 +41,41 @@ api.onIntegrityProgress(({ id, progress, phase }) => {
 });
 
 const INTEG_LEVEL = { normal: ['Normal', ''], unusual: ['Unusual', 'new'], very: ['Very unusual', 'bad'] };
+const INTEG_SORT_DEFAULT = { col: 'overall', dir: -1 };
+const integLevelRank = p => (p.level === 'very' ? 2 : p.level === 'unusual' ? 1 : 0);
+function integSignalSortValue(p, key) {
+  const s = (p.signals || []).find(x => x.key === key);
+  if (!s) return null;
+  if (typeof s.value === 'number' && Number.isFinite(s.value)) return s.value;
+  return TableUI.parseNumber(s.display);
+}
+const integSortSpecs = players => {
+  const first = players[0];
+  const specs = {
+    player: { type: 'text', value: p => p.name, defaultDir: 1 },
+    overall: { type: 'number', value: p => integLevelRank(p) * 1000 + (Number(safeNum(p.points)) || 0), defaultDir: -1 },
+    killHs: {
+      type: 'number',
+      value: p => (Number(p.context?.kills) || 0) * 1000 + (Number(p.context?.hsPct) || 0),
+      defaultDir: -1
+    }
+  };
+  for (const signal of first?.signals || []) {
+    specs[signal.key] = {
+      type: 'number',
+      value: p => integSignalSortValue(p, signal.key),
+      defaultDir: -1
+    };
+  }
+  return specs;
+};
+const safeNum = v => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+function integSortState(players) {
+  const specs = integSortSpecs(players);
+  const cur = state.integSort;
+  if (cur && specs[cur.col] && (cur.dir === 1 || cur.dir === -1)) return cur;
+  return INTEG_SORT_DEFAULT;
+}
 const MOMENT_KIND = {
   snap: 'Aim without mouse',
   track: 'Followed through a wall',
@@ -86,6 +121,36 @@ function integrityView() {
   if (!players.length) return h('div', { class: 'empty' }, h('h2', {}, 'No players to check'));
   const sel = players.find(p => p.steamid === state.integPlayer) || players[0];
   const teamName = p => (p.team == null ? '' : p.team === st.value.myTeam ? 'Your team' : 'Opponents');
+  const specs = integSortSpecs(players);
+  const sort = integSortState(players);
+  const sorted = TableUI.sortRows(players, {
+    ...specs[sort.col],
+    dir: sort.dir,
+    tie: (a, b) => String(a.name || '').localeCompare(String(b.name || ''))
+  });
+  const setSort = col => {
+    const spec = specs[col] || { defaultDir: -1 };
+    state.integSort = TableUI.nextSort(sort, col, spec.defaultDir);
+    renderDetail();
+  };
+  const sortHeader = (col, cls, title, ...children) =>
+    h(
+      'th',
+      {
+        class: `${cls || ''} ${sort.col === col ? 'sorted' : ''}`.trim(),
+        title,
+        'aria-sort': TableUI.ariaSort(sort, col),
+        tabindex: '0',
+        onclick: () => setSort(col),
+        onkeydown: e => {
+          if (e.key !== 'Enter' && e.key !== ' ') return;
+          e.preventDefault();
+          setSort(col);
+        }
+      },
+      ...children,
+      TableUI.sortIndicator(sort, col)
+    );
   const table = h(
     'table',
     { class: 'sb integ' },
@@ -95,23 +160,24 @@ function integrityView() {
       h(
         'tr',
         {},
-        h(
-          'th',
-          { class: 'team lead' },
+        sortHeader(
+          'player',
+          'team lead',
+          trKey('reviewPage.sort_player_name'),
           'Player',
           h('span', { class: 'team-key' }, h('i', { class: 'ally' }), 'your team', h('i', { class: 'foe' }), 'opponents')
         ),
-        h('th', { title: 'One very unusual signal, or two unusual ones, make a player very unusual' }, 'Overall'),
+        sortHeader('overall', '', 'One very unusual signal, or two unusual ones, make a player very unusual', 'Overall'),
         ...sel.signals.map(c =>
-          h('th', { title: `${c.tip}\n\nNormal: ${c.normal}` }, c.label, SIGNAL_INFO[c.key] ? infoMark(SIGNAL_INFO[c.key]) : null)
+          sortHeader(c.key, '', `${c.tip}\n\nNormal: ${c.normal}`, c.label, SIGNAL_INFO[c.key] ? infoMark(SIGNAL_INFO[c.key]) : null)
         ),
-        h('th', { title: 'Kills and headshot percentage, for context' }, 'K · HS%')
+        sortHeader('killHs', '', 'Kills and headshot percentage, for context', 'K · HS%')
       )
     ),
     h(
       'tbody',
       {},
-      ...players.map(p =>
+      ...sorted.map(p =>
         h(
           'tr',
           {
@@ -162,10 +228,11 @@ function integrityView() {
   ];
 }
 
-function integrityMoments(p) {
+function integrityMoments(p, opts = {}) {
   const minor = p.moments.filter(m => m.minor);
   const showMinor = !!state.integMinor;
   const list = showMinor ? p.moments : p.moments.filter(m => !m.minor);
+  const onMinorChange = typeof opts.onChange === 'function' ? opts.onChange : () => renderDetail();
   const row = m =>
     h(
       'div',
@@ -221,7 +288,7 @@ function integrityMoments(p) {
             showMinor,
             v => {
               state.integMinor = v;
-              renderDetail();
+              onMinorChange(v);
             },
             'Every time the crosshair was already on an unknown enemy as they came into view (good crosshair placement does this too, so one by one they mean little), and snaps onto an enemy without a shot.'
           )
@@ -267,4 +334,16 @@ function showInReplay(steamid, tick) {
 // 2D replay page and drawing live in replay.js and replay-draw.js (loaded after this file).
 
 if (typeof module !== 'undefined' && module.exports)
-  module.exports = { integrityData, integProgressText, INTEG_LEVEL, MOMENT_KIND, integrityView, integrityMoments, showInReplay };
+  module.exports = {
+    integrityData,
+    integProgressText,
+    INTEG_LEVEL,
+    INTEG_SORT_DEFAULT,
+    MOMENT_KIND,
+    SIGNAL_INFO,
+    integSortSpecs,
+    integSignalSortValue,
+    integrityView,
+    integrityMoments,
+    showInReplay
+  };

@@ -21304,3 +21304,498 @@ table.sb {
     width: 220px;
   }
 }
+
+/* ---------- Review screen & shared sortable/scrollable tables ---------- */
+#view-review.active {
+  flex-direction: column;
+  overflow: auto;
+}
+.sb-wrap {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
+}
+.sb th[tabindex]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.review-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-top: 22px;
+}
+.review-head {
+  margin-bottom: 0;
+  align-items: flex-start;
+}
+.review-head .spacer {
+  flex: 1 1 20px;
+}
+.review-head-title {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.review-sub {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+  max-width: 760px;
+}
+.review-context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--card-bg) 82%, transparent);
+  color: var(--muted);
+  font-size: 13px;
+}
+.review-map {
+  color: var(--text);
+  font-weight: 650;
+  font-size: 14px;
+}
+.review-context-name {
+  color: var(--text);
+}
+.review-context-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.review-section-head {
+  align-items: center;
+  margin-bottom: 0;
+}
+.review-roster-wrap {
+  margin-bottom: 0;
+  max-height: 380px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+table.sb.review-roster {
+  min-width: 960px;
+  font-size: 13px;
+}
+.review-roster th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 7px 8px;
+  font-size: 10.5px;
+  background: color-mix(in srgb, var(--panel) 94%, transparent);
+  backdrop-filter: blur(8px);
+}
+.review-roster td {
+  padding: 5px 8px;
+  white-space: nowrap;
+  font-size: 12.5px;
+}
+.review-roster td.name {
+  min-width: 160px;
+  padding-left: 10px;
+}
+.review-roster td.name .avatar.sm {
+  width: 21px;
+  height: 21px;
+  border-radius: 5px;
+  margin-right: 7px;
+  font-size: 10px;
+}
+.review-roster tbody tr {
+  cursor: pointer;
+}
+.review-roster tr.on td {
+  background: color-mix(in srgb, var(--blue) 9%, transparent);
+}
+.review-roster tr.on td.name {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.review-dossier {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+  margin-bottom: 24px;
+}
+.review-col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.review-panel {
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--card-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.review-panel .section-head {
+  margin: 0 0 2px;
+}
+.review-panel .section-head .hint {
+  font-size: 11.5px;
+  line-height: 1.35;
+  text-align: right;
+  max-width: 520px;
+}
+.review-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(105px, 1fr));
+  gap: 8px;
+}
+.review-stat-tile {
+  padding: 10px 11px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel) 70%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.review-stat-tile .k {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  font-weight: 700;
+}
+.review-stat-tile .v {
+  font-size: 18px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.review-stat-tile.flag-unusual {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
+}
+.review-stat-tile.flag-unusual .v {
+  color: var(--warn);
+}
+.review-context-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 5px;
+  align-items: center;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.review-flag-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+  color: var(--warn);
+}
+.review-signal-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+  gap: 7px;
+}
+.review-signal-tile {
+  padding: 8px 9px;
+  border: 1px solid var(--line-soft);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--panel) 70%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.review-signal-tile .k {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1.25;
+}
+.review-signal-tile .v {
+  font-size: 12.5px;
+  font-weight: 650;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.review-signal-tile .norm {
+  color: var(--muted);
+  font-size: 9.5px;
+  line-height: 1.25;
+}
+.review-signal-tile.integ-unusual {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
+}
+.review-signal-tile.integ-very {
+  border-color: color-mix(in srgb, var(--loss) 55%, var(--line));
+}
+.review-integrity-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.review-panel .integ-moment,
+.review-panel .integ-none {
+  background: color-mix(in srgb, var(--panel) 65%, transparent);
+}
+.review-panel .integ-moments {
+  margin-bottom: 0;
+}
+.review-loading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+}
+.review-progress-text {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.review-aim-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr));
+  gap: 7px;
+}
+.review-aim-tile {
+  padding: 8px 9px;
+  gap: 3px;
+}
+.review-aim-tile .k {
+  font-size: 10px;
+  line-height: 1.25;
+}
+.review-aim-tile .v {
+  font-size: 15px;
+}
+.review-aim-tile .aim-bench {
+  font-size: 10px;
+  white-space: normal;
+  line-height: 1.25;
+}
+.review-subhead {
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-top: 4px;
+}
+.review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+.review-local-card {
+  width: 100%;
+  min-width: 0;
+}
+.review-local-card .cb-card {
+  width: 100%;
+}
+.review-local-card .cb-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+.review-local-card .cb-snap-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.review-local-panel .cb-caveats {
+  margin-top: 0;
+}
+.review-match-pick {
+  max-width: min(390px, 100%);
+  padding: 4px 10px 4px 5px;
+}
+.review-match-pick .pick-label {
+  overflow: visible;
+  white-space: normal;
+}
+.review-match-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  text-align: left;
+}
+.review-match-trigger .map-thumb {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+}
+.review-match-trigger-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  line-height: 1.22;
+}
+.review-match-trigger-title {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.review-match-trigger-sub {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cmp-menu:has(.review-match-opt) {
+  width: 380px;
+  max-width: min(420px, calc(100vw - 16px));
+}
+.review-match-opt {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+  line-height: 1.25;
+}
+.review-match-opt-map {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.review-match-opt-custom {
+  color: var(--text);
+  opacity: 0.86;
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.review-match-opt-meta {
+  color: var(--muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.cmp-menu-row:has(.review-match-opt) > .map-thumb {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+}
+.cmp-menu-row.selected .review-match-opt-map {
+  color: var(--accent-2);
+}
+.review-pick-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 10px;
+  margin: 18px 0 16px;
+  text-align: left;
+  width: 100%;
+  max-width: 760px;
+}
+.review-pick {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+}
+.review-pick .map-thumb {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+}
+.review-pick-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  line-height: 1.25;
+}
+.review-pick:hover {
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
+  background: var(--panel-2);
+}
+.review-pick b {
+  font-size: 13.5px;
+}
+.review-pick-text .review-pick-custom {
+  color: var(--text);
+  opacity: 0.85;
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.review-pick-text .review-pick-meta {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.review-empty {
+  max-width: 760px;
+}
+.review-empty .review-pick-list {
+  margin-left: auto;
+  margin-right: auto;
+}
+.review-no-players {
+  margin-top: 4px;
+}
+.review-match-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  margin: 2px 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card-bg);
+}
+.review-match-link-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.review-match-link-text b {
+  font-size: 13px;
+}
+.review-match-link-text .hint {
+  font-size: 12px;
+}
+@media (max-width: 1100px) {
+  .review-dossier {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 760px) {
+  .review-local-card .cb-metrics,
+  .review-local-card .cb-snap-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

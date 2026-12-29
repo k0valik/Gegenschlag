@@ -7,6 +7,7 @@ const { loadCatalog, flattenCatalog } = require('../src/lib/i18n');
 
 const root = path.join(__dirname, '..');
 const source = fs.readFileSync(path.join(root, 'src', 'renderer', 'integrity-ui.js'), 'utf8');
+const tableSource = fs.readFileSync(path.join(root, 'src', 'renderer', 'table-ui.js'), 'utf8');
 const catalog = flattenCatalog(loadCatalog());
 const OLD_SIGNAL_KEYS = ['snaps', 'tracking', 'hiddenAim', 'contact', 'wallHits', 'reaction'];
 const NEW_SIGNAL_KEYS = ['hiddenPreaim', 'isolatedSnaps', 'convergence', 'landing', 'fastTtd', 'irregular'];
@@ -81,7 +82,8 @@ function loadIntegrity() {
     copyText() {},
     DependencyActions: null
   });
-  vm.runInContext(`${source}\nthis.__integ = { SIGNAL_INFO, integrityView };`, context);
+  vm.runInContext(tableSource, context);
+  vm.runInContext(`${source}\nthis.__integ = { SIGNAL_INFO, integrityView, integSortSpecs, integSignalSortValue };`, context);
   return { ...context.__integ, state };
 }
 

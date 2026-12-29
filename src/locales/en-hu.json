@@ -68,6 +68,11 @@
       "hu": "Gazdaság",
       "note": "Top bar navigation: live Economy companion (distinct from the match Economy tab)"
     },
+    "review": {
+      "en": "Review",
+      "hu": "Review",
+      "note": "Top bar navigation: behaviour, integrity, aim and local pool review screen; kept in English like Aim/Highlights"
+    },
     "matches": {
       "en": "Matches",
       "hu": "Meccsek",
@@ -107,6 +112,11 @@
       "en": "Clips",
       "hu": "Klipek",
       "note": "Top bar navigation"
+    },
+    "more": {
+      "en": "More",
+      "hu": "Több",
+      "note": "Top bar navigation group holding Training, Inventory and Investments"
     },
     "skins": {
       "en": "Skins",
@@ -1775,8 +1785,8 @@
       "hu": "Automatikus (most {percent}%)"
     },
     "automatic_follows_the_window_everything_is_drawn_big": {
-      "en": "Automatic follows the window: everything is drawn bigger on large screens, about 30% at 2560 × 1440 and 80% at 3840 × 2160.",
-      "hu": "Az automatikus az ablakot követi: nagy képernyőkön minden nagyobb, 2560 × 1440-en kb. 30%-kal, 3840 × 2160-on 80%-kal."
+      "en": "Automatic follows the window: everything is drawn bigger on large screens, about 15% at 2560 × 1440 and 40% at 3840 × 2160.",
+      "hu": "Az automatikus az ablakot követi: nagy képernyőkön minden nagyobb, 2560 × 1440-en kb. 15%-kal, 3840 × 2160-on 40%-kal."
     },
     "demolab": {
       "en": "Gegenschlag",
@@ -17428,6 +17438,141 @@
     "error_custom_json_keys": {
       "en": "Custom JSON only accepts priors, observations and config keys (other fields come from the form).",
       "hu": "A hívó JSON csak priors, observations és config kulcsokat fogad el (a többi mezőt az űrlap adja)."
+    }
+  },
+  "reviewPage": {
+    "title": {
+      "en": "Review",
+      "hu": "Review",
+      "note": "Top-level Review screen title"
+    },
+    "subtitle": {
+      "en": "Behaviour, Integrity, Aim and local pool evidence — leads to look into, not proof.",
+      "hu": "Viselkedés, Integrity, Aim és helyi pool bizonyítékok — érdemes megnézni, nem bizonyíték."
+    },
+    "open_review": {
+      "en": "Open Review",
+      "hu": "Review megnyitása"
+    },
+    "open_match": {
+      "en": "Open match",
+      "hu": "Meccs megnyitása"
+    },
+    "no_match_title": {
+      "en": "No match selected for Review",
+      "hu": "Nincs kiválasztott meccs a Review-hoz"
+    },
+    "no_match_body": {
+      "en": "Pick a match here or open one from Matches to review behaviour, integrity, aim and the local pool comparison.",
+      "hu": "Válassz itt egy meccset, vagy nyisd meg a Meccsek oldalról, hogy átnézd a viselkedést, Integrityt, Aimot és a helyi pool összehasonlítást."
+    },
+    "no_demos_body": {
+      "en": "No matches yet. Open Matches and read a demo first.",
+      "hu": "Még nincs meccs. Nyisd meg a Meccsek oldalt és olvass be egy demót."
+    },
+    "go_matches": {
+      "en": "Go to Matches",
+      "hu": "Ugrás a Meccsekhez"
+    },
+    "pick_match": {
+      "en": "Pick a match",
+      "hu": "Válassz meccset"
+    },
+    "roster_hint": {
+      "en": "Click a row to view that player’s evidence · click a column to sort",
+      "hu": "Kattints egy sorra a játékos bizonyítékaihoz · kattints egy oszlopra a rendezéshez"
+    },
+    "baseline_col": {
+      "en": "Baseline",
+      "hu": "Baseline"
+    },
+    "sort_player_name": {
+      "en": "Sort by player name",
+      "hu": "Rendezés játékosnév szerint"
+    },
+    "col_integrity_title": {
+      "en": "Integrity headline (not proof)",
+      "hu": "Integrity összegzés (nem bizonyíték)"
+    },
+    "col_aim_title": {
+      "en": "Aim headline (not proof)",
+      "hu": "Aim összegzés (nem bizonyíték)"
+    },
+    "col_baseline_title": {
+      "en": "Local pool outlier count (not proof)",
+      "hu": "Helyi pool outlier szám (nem bizonyíték)"
+    },
+    "behaviour_hint": {
+      "en": "Team damage, team kills and team flashes from this match. Flagged behaviour hurts the team; it is context, not proof.",
+      "hu": "Csapatsebzés, team kill és team flash ebből a meccsből. A jelölt viselkedés a csapatnak árt; kontextus, nem bizonyíték."
+    },
+    "integrity_hint": {
+      "en": "Aim and game-sense signals read from the demo. Red flags are leads, not proof.",
+      "hu": "Aimból és game sense-ből olvasott jelek a demóból. A piros jelzések nyomok, nem bizonyítékok."
+    },
+    "aim_hint": {
+      "en": "Benchmarks from your local lobbies; unusual values are worth a look, not proof.",
+      "hu": "Helyi lobby benchmarkok; a szokatlan értékek érdemes megnézni, nem bizonyíték."
+    },
+    "waiting_aim": {
+      "en": "Waiting for the aim pass to finish…",
+      "hu": "Várok az aim futás befejezésére…"
+    },
+    "running_ticks": {
+      "en": "Checking every player’s aim and game sense…",
+      "hu": "Minden játékos aim és game sense ellenőrzése…"
+    },
+    "loading_stats": {
+      "en": "Loading match roster and behaviour…",
+      "hu": "Meccs keret és viselkedés betöltése…"
+    },
+    "stats_error": {
+      "en": "Could not load match stats: {error}",
+      "hu": "Nem sikerült betölteni a meccs statisztikáit: {error}"
+    },
+    "integrity_error": {
+      "en": "Could not check integrity: {error}",
+      "hu": "Nem sikerült ellenőrizni az Integrityt: {error}"
+    },
+    "aim_error": {
+      "en": "Could not measure aim: {error}",
+      "hu": "Nem sikerült megmérni az Aimot: {error}"
+    },
+    "no_player": {
+      "en": "Pick a player to see their evidence.",
+      "hu": "Válassz játékost a bizonyítékaihoz."
+    },
+    "no_players": {
+      "en": "No players in this match yet.",
+      "hu": "Ebben a meccsben még nincs játékos."
+    },
+    "no_behaviour": {
+      "en": "No behaviour data for this player in the match stats.",
+      "hu": "Nincs viselkedés adat ehhez a játékoshoz a meccs statisztikáiban."
+    },
+    "open_aim_tab": {
+      "en": "Open match Aim tab",
+      "hu": "Meccs Aim fül megnyitása"
+    },
+    "open_aim_page": {
+      "en": "Open Aim page",
+      "hu": "Aim oldal megnyitása"
+    },
+    "baseline_waiting": {
+      "en": "Waiting for aim facts for the local pool comparison…",
+      "hu": "Várok az aim adatokra a helyi pool összehasonlításhoz…"
+    },
+    "status_checking": {
+      "en": "Checking…",
+      "hu": "Ellenőrzés…"
+    },
+    "status_pending": {
+      "en": "Not checked",
+      "hu": "Nincs ellenőrizve"
+    },
+    "status_no_odd": {
+      "en": "Nothing flagged",
+      "hu": "Nincs jelölt"
     }
   }
 }

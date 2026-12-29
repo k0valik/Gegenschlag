@@ -1,4 +1,4 @@
-/* global $, api, state, h, icon, ICONS, toggle, select, pickSvg, PICK_ICONS, renderContent, renderDetail, clamp, pct, fmtNum, fmtDate, warnMark, worseWarn, warnKey, WARN_LABEL, spinner, toast, guard, copyText, CommunityBaselineUI, mapName, avatar, showInReplay, renderNadeCard, openDemo */
+/* global $, api, state, h, icon, ICONS, toggle, select, pickSvg, PICK_ICONS, renderContent, renderDetail, clamp, pct, fmtNum, fmtDate, warnMark, worseWarn, warnKey, WARN_LABEL, spinner, toast, guard, copyText, CommunityBaselineUI, mapName, avatar, showInReplay, renderNadeCard, openDemo, trKey, showView */
 'use strict';
 
 // Match stats views (extracted from app.js; loaded after it): matchStats cache, scoreboard
@@ -443,7 +443,25 @@ function scoreboardView() {
         )
       : null,
     ...tables,
-    ...(typeof CommunityBaselineUI !== 'undefined' ? CommunityBaselineUI.matchSection() : []),
+    h(
+      'div',
+      { class: 'review-match-link' },
+      h(
+        'div',
+        { class: 'review-match-link-text' },
+        h('b', {}, trKey('communityBaseline.match_section_title')),
+        h('span', { class: 'hint' }, trKey('communityBaseline.match_section_hint'))
+      ),
+      h(
+        'button',
+        {
+          class: 'btn',
+          type: 'button',
+          onclick: () => showView('review')
+        },
+        trKey('reviewPage.open_review')
+      )
+    ),
     warnKey({ rating: lens === 'performance', aim: anyWarn, behaviour: lens === 'behaviour' || flagged })
   ];
 }
