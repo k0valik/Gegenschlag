@@ -691,3 +691,75 @@ test('geometry consent gate asks once per session and never downloads without th
   assert.equal(await actions.geometryGate(), true);
   assert.equal(modalOptions?.onLater !== undefined, true, 'no new modal was opened');
 });
+
+test('dependency model groups attention first, keeps optional/not-needed separate and exposes concise status helpers', () => {
+  const { model } = loadModel();
+  const data = sampleData();
+  data.states.push(
+    makeState('legacy-os', {
+      state: 'unsupported',
+      delivery: 'download',
+      executor: 'external-probe',
+      optional: false,
+      action: null,
+      needsAction: false
+    })
+  );
+  const built = model.model(data, { capabilities: { builtinDownload: true } });
+  assert.deepEqual(
+    Array.from(built.sections, section => section.id),
+    ['attention', 'optional', 'ready', 'not-needed']
+  );
+  const section = id => built.sections.find(item => item.id === id);
+  assert.deepEqual(
+    Array.from(section('attention').states, item => item.id),
+    ['legacy', 'fraglight-engine', 'hlae', 'ffmpeg'],
+    'blocked/incompatible/outdated/missing required items come first by urgency'
+  );
+  assert.equal(section('attention').states[0].blocked, true);
+  assert.equal(
+    section('optional').states.every(item => item.optional && item.state !== 'ready' && item.state !== 'unsupported'),
+    true
+  );
+  assert.equal(
+    section('ready').states.every(item => item.state === 'ready'),
+    true
+  );
+  assert.deepEqual(
+    Array.from(section('not-needed').states, item => item.id),
+    ['legacy-os']
+  );
+
+  assert.equal(model.isActionable(data.summary.byId.hlae, { builtinDownload: true }), true);
+  assert.equal(model.isActionable(data.summary.byId.geometry, { builtinDownload: true }), true);
+  assert.equal(model.isActionable(data.summary.byId.geometry, { builtinDownload: false }), false);
+  assert.equal(model.isActionable(data.summary.byId.legacy, { builtinDownload: true }), false);
+  assert.equal(model.isActionable(data.summary.byId.cs2, { builtinDownload: true }), false);
+
+  assert.equal(model.badge(data.summary.byId.hlae, data.errors).text, 'Update available');
+  assert.equal(model.badge(data.summary.byId.ffmpeg, data.errors).text, 'Missing');
+  assert.equal(model.badge(data.summary.byId.geometry, data.errors).text, 'Optional · not installed');
+  assert.equal(model.badge({ ...data.summary.byId.hlae, state: 'blocked' }, {}).text, 'Blocked');
+  assert.equal(model.badge({ ...data.summary.byId.hlae, state: 'error' }, {}).text, 'Error');
+  assert.equal(model.badge({ ...data.summary.byId.hlae, state: 'incompatible' }, {}).text, 'Incompatible');
+
+  assert.equal(model.statusLine(data.summary.byId.hlae, data.errors), 'Installed v2.193.1 · pinned v2.193.2');
+  assert.match(model.statusLine(data.summary.byId.ffmpeg, data.errors), /Pinned N-130505-g065ec55e1d/);
+  assert.equal(model.conciseText('  one\n  two\tthree  '), 'one two three');
+  const long = `${'diagnostic '.repeat(20)}tail`;
+  assert.equal(model.conciseText(long, 24).endsWith('…'), true);
+  assert.equal(model.conciseText(long, 24).length <= 24, true);
+  const longError = makeState('hlae', {
+    state: 'error',
+    error: long,
+    operation: { phase: 'error', error: long },
+    action: { type: 'update', reason: 'retry' },
+    needsAction: true
+  });
+  const status = model.statusLine(longError, {});
+  assert.equal(status.endsWith('…'), true);
+  assert.equal(status.length <= 96, true);
+  assert.equal(model.errorFor(longError, {}), long);
+  assert.equal(model.actionsForState(longError, { busy: false }).buttons[0].labelKey, 'dependencies.action_retry');
+  assert.equal(model.actionsForState(longError, { busy: false }).buttons[0].kind, 'update');
+});

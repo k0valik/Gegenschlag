@@ -355,7 +355,8 @@ test('Dependency Center renders chips, popover groups, provenance, actions and p
   assert.match(popText, /Dependencies/);
   assert.match(popText, /Pinned by Gegenschlag 1\.0\.1/);
   assert.match(popText, /Check again \(local\)/);
-  assert.match(popText, /Update components/);
+  assert.match(popText, /Install\/update selected \(2\)/);
+  assert.match(popText, /2 selected · 97\.4 MB/);
   assert.match(popText, /Update to v2\.193\.2/);
   assert.match(popText, /Install N-130505-g065ec55e1d/);
   assert.match(popText, /Included with Gegenschlag/);
@@ -410,13 +411,15 @@ test('Dependency Center supports Hungarian copy, Settings card body and consent 
   h.ui.confirmUpdate(['hlae', 'ffmpeg', 'geometry']);
   const modal = h.getModal();
   assert.ok(modal, 'confirmation modal built');
-  assert.match(h.textOf(modal), /Frissítsük a kijelölt függőségeket/);
+  assert.match(h.textOf(modal), /Telepítsük\/frissítsük a kijelölt függőségeket/);
   const boxes = h.all(modal, node => node.tag === 'input');
   assert.equal(boxes.length, 3, 'required and optional downloadable candidates are offered');
-  const requiredBoxes = boxes.filter(box => box.attrs.checked === true);
-  const optionalBoxes = boxes.filter(box => box.attrs.checked === false);
-  assert.equal(requiredBoxes.length, 2);
-  assert.equal(optionalBoxes.length, 1, 'optional geometry is unchecked by default');
+  assert.equal(boxes.filter(box => box.attrs.checked === true).length, 3, 'explicitly selected items start checked in the confirmation');
+  const geometryBox = boxes.find(box => box.attrs['data-dep-pick'] === 'geometry');
+  assert.ok(geometryBox, 'checkbox is tied to the dependency id');
+  geometryBox.attrs.onchange({ target: { checked: false } });
+  const total = h.all(modal, node => node.attrs?.['data-dep-selected-total'] === 'true')[0];
+  assert.match(total.textContent, /2 kijelölve/);
   const submit = h.all(modal, node => node.tag === 'button' && node.attrs['data-dep-action'] === 'confirm-update-submit')[0];
   assert.ok(submit);
   await submit.attrs.onclick();
@@ -803,4 +806,346 @@ test('closing the geometry consent dialog (Escape/backdrop/cancel) resolves anal
   assert.equal(h.getModal(), null);
   assert.equal(downloaded, 0);
   assert.equal(later, 1);
+});
+
+const textOutsideDetails = (node, ctx) => {
+  if (node === null || node === undefined) return '';
+  if (typeof node === 'string') return node;
+  if (node.__i18nKey) return ctx.trKey(node.__i18nKey, node.vars);
+  if (Array.isArray(node)) return node.map(child => textOutsideDetails(child, ctx)).join(' ');
+  if (node.tag === 'details') return '';
+  return (node.children || []).map(child => textOutsideDetails(child, ctx)).join(' ');
+};
+
+test('Dependency Center groups attention first, separates optional/not-needed states and collapses technical details', () => {
+  const h = loadUi();
+  const data = h.state.dependencies.data;
+  data.states.push(
+    makeState('legacy', {
+      state: 'blocked',
+      blocked: true,
+      blockedReason: 'Close CS2 before updating recording assets.',
+      action: { type: 'install', reason: 'not-installed', blocked: true },
+      needsAction: true
+    }),
+    makeState('legacy-os', {
+      state: 'unsupported',
+      delivery: 'download',
+      executor: 'external-probe',
+      optional: false,
+      action: null,
+      needsAction: false
+    })
+  );
+  h.ui.renderPopover();
+  const center = h.elements.get('#dependencyCenter');
+  const sections = h.all(center, node => node.tag === 'section' && node.attrs?.class?.includes('dep-group'));
+  assert.deepEqual(
+    sections.map(section => section.attrs['data-dep-group']),
+    ['attention', 'optional', 'ready', 'not-needed']
+  );
+  assert.match(h.textOf(sections[0]), /Needs attention/);
+  assert.match(h.textOf(sections[1]), /Optional components/);
+  assert.match(h.textOf(sections[2]), /Ready/);
+  assert.match(h.textOf(sections[3]), /Not needed on this OS/);
+
+  const rowIn = (section, id) =>
+    h.all(
+      section,
+      node => node.tag === 'div' && node.attrs?.['data-dep-id'] === id && node.attrs?.class?.split(' ').includes('dep-row')
+    )[0];
+  assert.ok(rowIn(sections[0], 'hlae'));
+  assert.ok(rowIn(sections[0], 'ffmpeg'));
+  assert.ok(rowIn(sections[0], 'legacy'));
+  assert.ok(rowIn(sections[1], 'geometry'));
+  assert.ok(rowIn(sections[2], 'cs2'));
+  assert.ok(rowIn(sections[3], 'legacy-os'));
+
+  const inputs = h.all(center, node => node.tag === 'input' && node.attrs?.['data-dep-select']);
+  const byId = Object.fromEntries(inputs.map(input => [input.attrs['data-dep-select'], input]));
+  assert.equal(byId.hlae.attrs.checked, true, 'required actionable components are preselected');
+  assert.equal(byId.ffmpeg.attrs.checked, true);
+  assert.equal(byId.geometry.attrs.checked, false, 'optional components are not preselected');
+  assert.equal(byId.geometry.attrs.type, 'checkbox');
+  assert.match(byId.hlae.attrs['aria-label'], /HLAE/);
+  assert.equal(byId.legacy, undefined, 'blocked items are not selectable');
+  assert.equal(byId.obs, undefined, 'external items without a download action are not selectable');
+  assert.equal(byId.cs2, undefined, 'ready items are not selectable');
+
+  const hlaeRow = rowIn(sections[0], 'hlae');
+  const details = h.all(hlaeRow, node => node.tag === 'details' && node.attrs?.class?.includes('dep-details'));
+  assert.equal(details.length, 1, 'technical detail is collapsed in a Details disclosure');
+  assert.equal(details[0].attrs.open, undefined, 'details start collapsed');
+  assert.match(h.textOf(h.all(details[0], node => node.tag === 'summary')[0]), /Details/);
+  const detailText = h.textOf(details[0]);
+  assert.match(detailText, /https:\/\/github\.com\/advancedfx\/advancedfx\/releases\/tag\/v2\.193\.2/);
+  assert.match(detailText, /hlae_2_193_2\.zip/);
+  assert.match(detailText, /aaaaaaaa/);
+  assert.match(detailText, /\/userdata\/hlae\/HLAE\.exe/);
+  assert.match(detailText, /local check failed once/);
+  const visibleText = textOutsideDetails(hlaeRow, h.context);
+  assert.match(visibleText, /HLAE \(Windows recording injector\)/);
+  assert.match(visibleText, /Update available/);
+  assert.match(visibleText, /Installed v2\.193\.1 · pinned v2\.193\.2/);
+  assert.match(visibleText, /Update to v2\.193\.2/);
+  assert.doesNotMatch(visibleText, /https:\/\/github\.com/);
+  assert.doesNotMatch(visibleText, /\/userdata\/hlae/);
+  assert.doesNotMatch(visibleText, /local check failed once/);
+});
+
+test('blocked/error rows stay concise with full diagnostics in Details, and unavailable downloads are not dead buttons', () => {
+  const h = loadUi();
+  const data = h.state.dependencies.data;
+  const longError = `Network request failed: ${'x'.repeat(180)} FULL-ERROR-TAIL`;
+  const hlae = data.states.find(state => state.id === 'hlae');
+  Object.assign(hlae, {
+    state: 'error',
+    error: longError,
+    operation: { phase: 'error', error: longError },
+    action: { type: 'update', reason: 'retry' },
+    needsAction: true
+  });
+  const longBlocked = `Close CS2 before updating recording assets. ${'BLOCKED-DETAIL '.repeat(16)}FULL-BLOCKED-TAIL`;
+  const geometry = data.states.find(state => state.id === 'geometry');
+  Object.assign(geometry, {
+    state: 'blocked',
+    blocked: true,
+    blockedReason: longBlocked,
+    reason: longBlocked,
+    action: { type: 'install', reason: longBlocked, blocked: true },
+    needsAction: true
+  });
+  h.ui.renderPopover();
+  const center = h.elements.get('#dependencyCenter');
+  const attention = h.all(center, node => node.attrs?.['data-dep-group'] === 'attention')[0];
+  const optional = h.all(center, node => node.attrs?.['data-dep-group'] === 'optional')[0];
+  const findRow = (root, id) =>
+    h.all(root, node => node.tag === 'div' && node.attrs?.['data-dep-id'] === id && node.attrs?.class?.split(' ').includes('dep-row'))[0];
+  assert.ok(findRow(attention, 'hlae'));
+  assert.equal(findRow(attention, 'geometry'), undefined, 'optional blocked items do not jump into required attention');
+  assert.ok(findRow(optional, 'geometry'));
+
+  const hlaeRow = findRow(attention, 'hlae');
+  const hlaeStatus = h.all(hlaeRow, node => node.attrs?.class?.includes('dep-row-status'))[0];
+  const hlaeStatusText = h.textOf(hlaeStatus);
+  assert.equal(hlaeStatusText.endsWith('…'), true);
+  assert.equal(hlaeStatusText.length <= 96, true);
+  assert.doesNotMatch(hlaeStatusText, /FULL-ERROR-TAIL/);
+  const retry = h.all(hlaeRow, node => node.tag === 'button' && node.attrs?.['data-dep-action'] === 'update')[0];
+  assert.ok(retry);
+  assert.match(h.textOf(retry), /Retry/);
+  const hlaeDetails = h.all(hlaeRow, node => node.tag === 'details')[0];
+  assert.match(h.textOf(hlaeDetails), /FULL-ERROR-TAIL/);
+  assert.doesNotMatch(textOutsideDetails(hlaeRow, h.context), /FULL-ERROR-TAIL/);
+
+  const geometryRow = findRow(optional, 'geometry');
+  assert.match(h.textOf(geometryRow), /Blocked/);
+  const geoStatusText = h.textOf(h.all(geometryRow, node => node.attrs?.class?.includes('dep-row-status'))[0]);
+  assert.equal(geoStatusText.endsWith('…'), true);
+  assert.equal(geoStatusText.length <= 96, true);
+  assert.doesNotMatch(geoStatusText, /FULL-BLOCKED-TAIL/);
+  assert.match(h.textOf(h.all(geometryRow, node => node.tag === 'details')[0]), /FULL-BLOCKED-TAIL/);
+  assert.equal(h.all(geometryRow, node => node.tag === 'input' && node.attrs?.['data-dep-select']).length, 0);
+
+  const h2 = loadUi();
+  h2.state.dependencies.data.capabilities = { builtinDownload: false };
+  h2.ui.renderPopover();
+  const center2 = h2.elements.get('#dependencyCenter');
+  const hlaeRow2 = h2.all(center2, node => node.attrs?.['data-dep-id'] === 'hlae' && node.attrs?.class?.split(' ').includes('dep-row'))[0];
+  const unavailable = h2.all(hlaeRow2, node => node.attrs?.['data-dep-unavailable'] === 'hlae')[0];
+  assert.ok(unavailable);
+  assert.match(h2.textOf(unavailable), /Not available/);
+  assert.equal(
+    h2.all(hlaeRow2, node => node.tag === 'button' && node.attrs?.['data-dep-action'] === 'update').length,
+    0,
+    'unavailable download shows a status label instead of a disabled Install button'
+  );
+  assert.match(h2.textOf(h2.all(hlaeRow2, node => node.tag === 'details')[0]), /No verified download transport/);
+});
+
+test('main list checkboxes drive bulk selection, header action, confirmation checkboxes and total', async () => {
+  const h = loadUi();
+  h.ui.renderPopover();
+  let center = h.elements.get('#dependencyCenter');
+  let summary = h.all(center, node => node.attrs?.['data-dep-selection-summary'] === 'true')[0];
+  assert.equal(h.textOf(summary), '2 selected · 97.4 MB');
+  let bulk = h.all(center, node => node.tag === 'button' && node.attrs?.['data-dep-action'] === 'confirm-update')[0];
+  assert.ok(bulk);
+  assert.equal(h.textOf(bulk), 'Install/update selected (2)');
+
+  const geometryBox = h.all(center, node => node.tag === 'input' && node.attrs?.['data-dep-select'] === 'geometry')[0];
+  assert.ok(geometryBox);
+  geometryBox.attrs.onchange({ target: { checked: true } });
+  center = h.elements.get('#dependencyCenter');
+  summary = h.all(center, node => node.attrs?.['data-dep-selection-summary'] === 'true')[0];
+  assert.match(h.textOf(summary), /^3 selected/);
+  bulk = h.all(center, node => node.tag === 'button' && node.attrs?.['data-dep-action'] === 'confirm-update')[0];
+  assert.equal(h.textOf(bulk), 'Install/update selected (3)');
+
+  bulk.attrs.onclick();
+  const modal = h.getModal();
+  assert.ok(modal);
+  assert.match(h.textOf(modal), /Install\/update selected dependencies\?/);
+  const modalBoxes = h.all(modal, node => node.tag === 'input' && node.attrs?.type === 'checkbox');
+  assert.deepEqual(
+    modalBoxes.map(box => box.attrs['data-dep-pick']),
+    ['hlae', 'ffmpeg', 'geometry'],
+    'the confirmation lists the same selected items from the list view'
+  );
+  assert.equal(
+    modalBoxes.every(box => box.attrs.checked === true),
+    true
+  );
+  const total = h.all(modal, node => node.attrs?.['data-dep-selected-total'] === 'true')[0];
+  assert.match(total.textContent, /^3 selected/);
+  const ffmpegBox = modalBoxes.find(box => box.attrs['data-dep-pick'] === 'ffmpeg');
+  ffmpegBox.attrs.onchange({ target: { checked: false } });
+  assert.match(total.textContent, /^2 selected/);
+  const submit = h.all(modal, node => node.tag === 'button' && node.attrs?.['data-dep-action'] === 'confirm-update-submit')[0];
+  assert.equal(h.textOf(submit), 'Install/update selected');
+  await submit.attrs.onclick();
+  assert.deepEqual(Array.from(h.apiCalls.at(-1).ids), ['hlae', 'geometry']);
+
+  h.ui.confirmUpdate(['hlae']);
+  assert.match(h.textOf(h.getModal()), /Update selected dependencies\?/);
+  assert.equal(
+    h.textOf(h.all(h.getModal(), node => node.tag === 'button' && node.attrs?.['data-dep-action'] === 'confirm-update-submit')[0]),
+    'Update selected'
+  );
+  h.ui.confirmUpdate(['geometry']);
+  assert.match(h.textOf(h.getModal()), /Install selected dependencies\?/);
+  assert.equal(
+    h.textOf(h.all(h.getModal(), node => node.tag === 'button' && node.attrs?.['data-dep-action'] === 'confirm-update-submit')[0]),
+    'Install selected'
+  );
+
+  const h2 = loadUi();
+  h2.ui.renderPopover();
+  let center2 = h2.elements.get('#dependencyCenter');
+  const clear = h2.all(center2, node => node.tag === 'button' && node.attrs?.['data-dep-action'] === 'clear-selection')[0];
+  assert.ok(clear);
+  clear.attrs.onclick();
+  center2 = h2.elements.get('#dependencyCenter');
+  assert.equal(h2.all(center2, node => node.attrs?.['data-dep-action'] === 'confirm-update').length, 0);
+  assert.match(h2.textOf(h2.all(center2, node => node.attrs?.['data-dep-selection-summary'] === 'true')[0]), /Tick components/);
+  const selectAll = h2.all(center2, node => node.tag === 'button' && node.attrs?.['data-dep-action'] === 'select-all')[0];
+  assert.ok(selectAll);
+  selectAll.attrs.onclick();
+  center2 = h2.elements.get('#dependencyCenter');
+  const bulk2 = h2.all(center2, node => node.tag === 'button' && node.attrs?.['data-dep-action'] === 'confirm-update')[0];
+  assert.equal(h2.textOf(bulk2), 'Install/update selected (3)');
+});
+
+test('onboarding dialog groups required/optional, collapses details and blocks confirmation with nothing selected', () => {
+  const h = loadUi();
+  const data = sampleData();
+  data.capabilities = { builtinDownload: true };
+  data.onboarding = {
+    pending: true,
+    onboarded: false,
+    items: [
+      {
+        kind: 'download',
+        id: 'hlae',
+        title: 'HLAE (Windows recording injector)',
+        required: true,
+        optional: false,
+        state: 'missing',
+        needsAction: true,
+        available: true,
+        action: 'install',
+        version: 'v2.193.2',
+        size: 1024 * 1024,
+        license: 'MIT',
+        source: 'https://source.example/hlae',
+        url: 'https://dl.example/hlae.zip',
+        sha256: 'e'.repeat(64),
+        selectedDefault: true
+      },
+      {
+        kind: 'download',
+        id: 'geometry',
+        title: 'Map collision geometry (awpy-data)',
+        required: false,
+        optional: true,
+        state: 'missing',
+        needsAction: true,
+        available: true,
+        action: 'install',
+        version: '2000955',
+        size: 45 * 1024 * 1024,
+        selectedDefault: false
+      },
+      {
+        kind: 'download',
+        id: 'obs',
+        title: 'OBS Studio (display capture)',
+        required: false,
+        optional: true,
+        state: 'blocked',
+        needsAction: true,
+        available: true,
+        blocked: true,
+        blockedReason: 'Close CS2 before updating recording assets.',
+        selectedDefault: false
+      },
+      {
+        kind: 'download',
+        id: 'ocr-small',
+        title: 'PP-OCRv6 small OCR models',
+        required: false,
+        optional: true,
+        state: 'missing',
+        needsAction: true,
+        available: false,
+        selectedDefault: false
+      }
+    ]
+  };
+  h.state.dependencies.data = data;
+  h.ui.showOnboarding();
+  const modal = h.getModal();
+  assert.ok(modal);
+  const groups = h.all(modal, node => node.attrs?.['data-dep-onboarding-group']);
+  assert.deepEqual(
+    groups.map(group => group.attrs['data-dep-onboarding-group']),
+    ['required', 'optional']
+  );
+  assert.match(h.textOf(groups[0]), /Required components/);
+  assert.match(h.textOf(groups[1]), /Optional components/);
+  const row = (root, id) => h.all(root, node => node.attrs?.['data-dep-id'] === id && node.attrs?.class?.includes('dep-consent-row'))[0];
+  const hlaeRow = row(groups[0], 'hlae');
+  assert.ok(hlaeRow);
+  const hlaeBox = h.all(hlaeRow, node => node.tag === 'input')[0];
+  assert.equal(hlaeBox.attrs.checked, true);
+  assert.match(hlaeBox.attrs['aria-label'], /HLAE/);
+  const hlaeDetails = h.all(hlaeRow, node => node.tag === 'details')[0];
+  assert.ok(hlaeDetails, 'onboarding technical details are collapsed');
+  assert.match(h.textOf(hlaeDetails), /https:\/\/source\.example\/hlae/);
+  assert.match(h.textOf(hlaeDetails), /https:\/\/dl\.example\/hlae\.zip/);
+  assert.match(h.textOf(hlaeDetails), /eeeeeeee/);
+  assert.doesNotMatch(textOutsideDetails(hlaeRow, h.context), /https:\/\/source\.example\/hlae/);
+  assert.match(textOutsideDetails(hlaeRow, h.context), /1 MB/);
+  assert.match(textOutsideDetails(hlaeRow, h.context), /License: MIT/);
+
+  const geometryRow = row(groups[1], 'geometry');
+  assert.ok(geometryRow);
+  assert.equal(h.all(geometryRow, node => node.tag === 'input')[0].attrs.checked, false);
+  const obsRow = row(groups[1], 'obs');
+  assert.match(h.textOf(obsRow), /Blocked/);
+  assert.equal(h.all(obsRow, node => node.tag === 'input').length, 0, 'blocked onboarding items cannot be selected');
+  const ocrRow = row(groups[1], 'ocr-small');
+  assert.match(h.textOf(ocrRow), /Not available/);
+  assert.equal(h.all(ocrRow, node => node.tag === 'input').length, 0, 'unavailable onboarding items cannot be selected');
+
+  const total = h.all(modal, node => node.attrs?.['data-dep-selected-total'] === 'true')[0];
+  const confirm = h.all(modal, node => node.tag === 'button' && node.attrs?.['data-dep-action'] === 'onboarding-install')[0];
+  assert.equal(total.textContent, '1 selected · 1 MB');
+  assert.equal(confirm.attrs.disabled, undefined);
+  hlaeBox.attrs.onchange({ target: { checked: false } });
+  assert.equal(total.textContent, '0 selected · 0 KB');
+  assert.equal(confirm.attrs.disabled, true, 'confirmation cannot continue with nothing selected');
+  h.all(geometryRow, node => node.tag === 'input')[0].attrs.onchange({ target: { checked: true } });
+  assert.equal(total.textContent, '1 selected · 45 MB');
+  assert.equal(confirm.attrs.disabled, undefined);
 });

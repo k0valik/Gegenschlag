@@ -10,6 +10,7 @@ const DependencyPreflight = (() => {
   const tr = (key, vars) => (typeof trKey === 'function' ? trKey(key, vars) : key);
   const locValue = key => (typeof loc === 'function' ? loc(key) : key);
   const isObject = value => !!value && typeof value === 'object';
+  const stringOf = value => (value === undefined || value === null ? '' : String(value).trim());
 
   const FEATURES = Object.freeze({
     recording: {
@@ -205,7 +206,7 @@ const DependencyPreflight = (() => {
     // A globally optional component that is required for this feature is shown as required (no
     // "Optional" badge / Skip action) inside the preflight dialog.
     const viewState = required && stateItem.optional ? { ...stateItem, optional: false } : stateItem;
-    const nodes = [DependencyUI.rowNode(viewState, built.model)];
+    const nodes = [DependencyUI.rowNode(viewState, built.model, { selectable: false })];
     if (stateItem.delivery === 'external' || stateItem.delivery === 'prerequisite') {
       nodes.push(
         hL(
@@ -250,7 +251,21 @@ const DependencyPreflight = (() => {
     nodes.push(hL('div', { class: 'desc' }, locValue(feature.descKey)));
     if (feature.noteKey)
       nodes.push(hL('div', { class: 'info-box dep-preflight-note', 'data-dep-preflight-note': 'true' }, locValue(feature.noteKey)));
-    if (opts?.errorMessage) nodes.push(hL('div', { class: 'err-box', 'data-dep-preflight-error': 'true' }, String(opts.errorMessage)));
+    if (opts?.errorMessage) {
+      const rawMessage = String(opts.errorMessage);
+      const shortMessage = DependencyModel.conciseText(rawMessage, 140);
+      nodes.push(hL('div', { class: 'err-box', 'data-dep-preflight-error': 'true' }, shortMessage));
+      if (shortMessage !== rawMessage) {
+        nodes.push(
+          hL(
+            'details',
+            { class: 'dep-details' },
+            hL('summary', { class: 'dep-details-summary' }, locValue('dependencies.label_details')),
+            hL('div', { class: 'mono' }, rawMessage)
+          )
+        );
+      }
+    }
     if (built.ready) {
       nodes.push(hL('div', { class: 'info-box', 'data-dep-preflight-ready': 'true' }, locValue('dependencies.preflight_ready')));
     }
@@ -275,7 +290,21 @@ const DependencyPreflight = (() => {
         )
       );
     }
-    if (ui.error) nodes.push(hL('div', { class: 'dep-error' }, tr('dependencies.preflight_error_prefix', { error: ui.error })));
+    if (ui.error) {
+      const rawError = stringOf(ui.error);
+      const shortError = DependencyModel.conciseText(rawError, 140);
+      nodes.push(hL('div', { class: 'dep-error' }, tr('dependencies.preflight_error_prefix', { error: shortError })));
+      if (shortError !== rawError) {
+        nodes.push(
+          hL(
+            'details',
+            { class: 'dep-details' },
+            hL('summary', { class: 'dep-details-summary' }, locValue('dependencies.label_details')),
+            hL('div', { class: 'mono' }, rawError)
+          )
+        );
+      }
+    }
     nodes.push(hL('div', { class: 'dep-consent' }, locValue('dependencies.consent_note')));
     return nodes;
   }

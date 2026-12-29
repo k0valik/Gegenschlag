@@ -20,6 +20,22 @@ const DependencyModel = (() => {
     'ocr-mnn': 'dependencies.item_ocr_mnn',
     cs2: 'dependencies.item_cs2'
   };
+  const SECTION_DEFS = [
+    { id: 'attention', titleKey: 'dependencies.group_attention' },
+    { id: 'optional', titleKey: 'dependencies.group_optional' },
+    { id: 'ready', titleKey: 'dependencies.group_ready' },
+    { id: 'not-needed', titleKey: 'dependencies.group_not_needed' }
+  ];
+  const SECTION_STATE_RANK = {
+    error: 0,
+    blocked: 1,
+    incompatible: 2,
+    updating: 3,
+    outdated: 4,
+    missing: 5,
+    unknown: 6,
+    declined: 7
+  };
   const GROUPS = [
     { id: 'core', titleKey: 'dependencies.group_core', ids: ['cs2', 'demoparser2'], chip: 'cs2' },
     {
@@ -106,6 +122,15 @@ const DependencyModel = (() => {
     if (value < 1024 * 1024) return `${Math.max(0.1, Math.round((value / 1024) * 10) / 10)} KB`;
     return `${Math.round((value / (1024 * 1024)) * 10) / 10} MB`;
   }
+  function conciseText(value, max = 96) {
+    const raw = String(value ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!raw) return '';
+    const limit = Number.isFinite(Number(max)) && Number(max) > 8 ? Math.floor(Number(max)) : 96;
+    if (raw.length <= limit) return raw;
+    return `${raw.slice(0, limit - 1).trimEnd()}…`;
+  }
   function errorFor(state, errors) {
     if (!state) return '';
     return String(state.error || state.operation?.error || errors?.[state.id] || '').trim();
@@ -165,6 +190,76 @@ const DependencyModel = (() => {
       return { kind: 'warn', text };
     }
     return { kind: 'muted', text: tr('dependencies.status_unknown') };
+  }
+  // Compact status badge for dense list rows; detailed diagnostics live in the row summary/details.
+  function badge(state, errors = {}) {
+    if (!state || typeof state !== 'object') return { kind: 'muted', text: tr('dependencies.status_unknown') };
+    if (state.state === 'outdated') return { kind: 'warn', text: tr('dependencies.status_update_short') };
+    if (state.state === 'blocked') return { kind: 'warn', text: tr('dependencies.status_blocked_short') };
+    if (state.state === 'error') return { kind: 'bad', text: tr('dependencies.status_error_short') };
+    if (state.state === 'incompatible') return { kind: 'bad', text: tr('dependencies.status_incompatible_short') };
+    return pill(state, errors);
+  }
+  // Short human status line shown next to the title; never includes paths, URLs or full errors.
+  function statusLine(state, errors = {}) {
+    if (!state) return '';
+    const pinned = state.version || state.pinned?.version || '';
+    const installed = state.installed?.version || state.probe?.version || '';
+    const size = formatSize(state.pinned?.size);
+    if (state.state === 'ready') {
+      if (installed) return tr('dependencies.label_installed', { version: installed });
+      if (pinned) return tr('dependencies.label_pinned', { version: pinned });
+      return provenanceText(state) || tr('dependencies.status_ready');
+    }
+    if (state.state === 'missing') {
+      const parts = [];
+      if (pinned) parts.push(tr('dependencies.label_pinned', { version: pinned }));
+      if (size) parts.push(size);
+      return parts.join(' · ');
+    }
+    if (state.state === 'outdated') {
+      return installed
+        ? tr('dependencies.row_installed_pinned', { current: installed, pinned: pinned || '?' })
+        : tr('dependencies.status_install_available', { pinned: pinned || '?' });
+    }
+    if (state.state === 'incompatible') {
+      return tr('dependencies.row_incompatible_reason', { reason: reasonText(state.reason) || '?' });
+    }
+    if (state.state === 'blocked') return conciseText(reasonText(state.blockedReason || state.reason), 96);
+    if (state.state === 'error') return conciseText(errorFor(state, errors), 96);
+    if (state.state === 'declined') return tr('dependencies.row_declined_hint');
+    if (state.state === 'unknown') return state.probe?.ok ? '' : tr('dependencies.reason_not_probed');
+    return '';
+  }
+  function isActionable(state, capabilities = null) {
+    if (!state || typeof state !== 'object') return false;
+    if (!state.action || !['install', 'update'].includes(state.action.type)) return false;
+    if (state.delivery !== 'download') return false;
+    if (state.blocked) return false;
+    if (state.state === 'updating') return false;
+    return executorReady(state.executor, capabilities);
+  }
+  function sectionIdFor(state) {
+    if (!state) return 'attention';
+    if (state.state === 'ready') return 'ready';
+    if (state.state === 'unsupported') return 'not-needed';
+    return state.optional ? 'optional' : 'attention';
+  }
+  function buildSections(states) {
+    const buckets = new Map(SECTION_DEFS.map(def => [def.id, { ...def, states: [] }]));
+    for (const state of Array.isArray(states) ? states : []) {
+      if (!isObject(state)) continue;
+      buckets.get(sectionIdFor(state)).states.push(state);
+    }
+    const rank = state => (Object.prototype.hasOwnProperty.call(SECTION_STATE_RANK, state?.state) ? SECTION_STATE_RANK[state.state] : 50);
+    for (const id of ['attention', 'optional']) {
+      const bucket = buckets.get(id);
+      bucket.states = bucket.states
+        .map((state, index) => ({ state, index }))
+        .sort((a, b) => rank(a.state) - rank(b.state) || a.index - b.index)
+        .map(entry => entry.state);
+    }
+    return SECTION_DEFS.map(def => buckets.get(def.id)).filter(group => group.states.length);
   }
   function stateKind(state) {
     if (!state) return 'muted';
@@ -305,6 +400,7 @@ const DependencyModel = (() => {
         ready: false,
         states,
         groups: buildGroups(states),
+        sections: buildSections(states),
         chips: buildChips(stateMap, { attentionCount: 0, overall: 'ready' }),
         summary: null,
         release: null,
@@ -320,6 +416,7 @@ const DependencyModel = (() => {
       ready: true,
       states,
       groups: buildGroups(states),
+      sections: buildSections(states),
       chips: buildChips(stateMap, summary, releaseUpdate),
       summary,
       release: data.release || null,
@@ -368,7 +465,12 @@ const DependencyModel = (() => {
       }
       if (state.executor === 'builtin-download') {
         const available = executorReady(state.executor, capabilities);
-        const labelKey = action.type === 'update' ? 'dependencies.action_update' : 'dependencies.action_install';
+        const labelKey =
+          state.state === 'error' || action.reason === 'retry'
+            ? 'dependencies.action_retry'
+            : action.type === 'update'
+              ? 'dependencies.action_update'
+              : 'dependencies.action_install';
         const blocked = !!state.blocked;
         const disabled = busy || blocked || !available;
         const title = !available
@@ -501,8 +603,14 @@ const DependencyModel = (() => {
     reasonText,
     provenanceText,
     formatSize,
+    conciseText,
     errorFor,
     pill,
+    badge,
+    statusLine,
+    isActionable,
+    sectionIdFor,
+    buildSections,
     stateKind,
     aggregateKind,
     attentionOf,
@@ -530,6 +638,8 @@ const DependencyActions = (() => {
       open: false,
       focus: 'all',
       opener: '',
+      selection: null,
+      detailsOpen: [],
       onboardingOpen: false,
       onboardingShown: false,
       releaseOpen: false,

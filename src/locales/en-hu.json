@@ -14284,6 +14284,106 @@
     "preflight_optional_note": {
       "en": "Optional components do not block this feature. Install or enable them here or in the Dependency Center.",
       "hu": "Az opcionális komponensek nem blokkolják a funkciót. Telepítsd vagy engedélyezd őket itt vagy a Függőségközpontban."
+    },
+    "group_attention": {
+      "en": "Needs attention",
+      "hu": "Figyelmet igényel"
+    },
+    "group_optional": {
+      "en": "Optional components",
+      "hu": "Opcionális komponensek"
+    },
+    "group_ready": {
+      "en": "Ready",
+      "hu": "Rendben"
+    },
+    "group_not_needed": {
+      "en": "Not needed on this OS",
+      "hu": "Ezen az operációs rendszeren nem szükséges"
+    },
+    "label_details": {
+      "en": "Details",
+      "hu": "Részletek"
+    },
+    "select_item": {
+      "en": "Select {title}",
+      "hu": "{title} kiválasztása"
+    },
+    "selected_none_hint": {
+      "en": "Tick components to install or update them together.",
+      "hu": "Jelölj be komponenseket a közös telepítéshez vagy frissítéshez."
+    },
+    "action_select_all": {
+      "en": "Select all installable",
+      "hu": "Minden telepíthető kijelölése"
+    },
+    "action_clear_selection": {
+      "en": "Clear selection",
+      "hu": "Kijelölés törlése"
+    },
+    "action_install_selected": {
+      "en": "Install selected ({count})",
+      "hu": "Kijelöltek telepítése ({count})"
+    },
+    "action_update_selected": {
+      "en": "Update selected ({count})",
+      "hu": "Kijelöltek frissítése ({count})"
+    },
+    "action_install_update_selected": {
+      "en": "Install/update selected ({count})",
+      "hu": "Kijelöltek telepítése/frissítése ({count})"
+    },
+    "consent_modal_title_install": {
+      "en": "Install selected dependencies?",
+      "hu": "Telepítsük a kijelölt függőségeket?"
+    },
+    "consent_modal_title_mixed": {
+      "en": "Install/update selected dependencies?",
+      "hu": "Telepítsük/frissítsük a kijelölt függőségeket?"
+    },
+    "consent_modal_confirm_mixed": {
+      "en": "Install/update selected",
+      "hu": "Kijelöltek telepítése/frissítése"
+    },
+    "onboarding_required_title": {
+      "en": "Required components",
+      "hu": "Kötelező komponensek"
+    },
+    "status_update_short": {
+      "en": "Update available",
+      "hu": "Frissítés elérhető"
+    },
+    "status_blocked_short": {
+      "en": "Blocked",
+      "hu": "Blokkolva"
+    },
+    "status_error_short": {
+      "en": "Error",
+      "hu": "Hiba"
+    },
+    "status_incompatible_short": {
+      "en": "Incompatible",
+      "hu": "Nem kompatibilis"
+    },
+    "status_unavailable_short": {
+      "en": "Not available",
+      "hu": "Nem elérhető"
+    },
+    "status_download_unavailable": {
+      "en": "Automatic downloads are not available in this build.",
+      "hu": "Az automatikus letöltés nem érhető el ebben a buildben."
+    },
+    "row_installed_pinned": {
+      "en": "Installed {current} · pinned {pinned}",
+      "hu": "Telepített: {current} · rögzített: {pinned}"
+    },
+    "row_incompatible_reason": {
+      "en": "Reason: {reason}",
+      "hu": "Ok: {reason}"
+    },
+    "row_declined_hint": {
+      "en": "Skipped — enable download to allow installing again.",
+      "hu": "Kihagyva — engedélyezd a letöltést az újratelepítéshez."
     }
   },
   "editorHandoff": {
