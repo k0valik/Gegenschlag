@@ -210,6 +210,35 @@ Track this as a follow-up to the live-economy stabilization work.
 - [ ] Optional further composition-root cleanup (registrar wiring/service factory split) and page
       render-skip only with explicit invalidation tests.
 
+## Storage / persistence (deferred post-MVP)
+
+Decision recorded in `docs/plan/10-storage-persistence.md` and D-025/D-026. **Do not start schema or
+migration work until the MVP and the canonical fact inventory exist.** Pre-MVP hygiene: keep
+extraction passes separable/versioned, record newly collected facts, avoid new JSON artifact
+families, don't build Interesting Facts on hardcoded precomputed stats.
+
+- [ ] Build the **fact inventory** at MVP: list every fact/field extraction produces per pass
+      (core/events/rounds/moves/snapshots/integrity/aim) and what future cross-match statistics
+      could need from them; use it to derive the canonical fact set (the irreversible commitment
+      once demos are deleted).
+- [ ] Write the canonical fact schema + numbered migration scaffolding (Electron-main-owned SQLite
+      via `node:sqlite`, WAL, single writer; JSON for config/manifests/query defs; binaries stay
+      files; no Protobuf; keep `crates/engine/src/store.rs` on NDJSON/JSON).
+- [ ] First vertical slice: `demos`/`players`/`rounds`/`flash_events` (one row per flash×blinded
+      player) with transactional idempotent ingest keyed on content fingerprint, read path
+      replacing the JSON flash read, and a demo-delete gate with per-pass extraction-version
+      completeness report. Old-version facts must stay readable after deletion.
+- [ ] Migrate kills/damage/grenades/bomb/round economy; move cross-match aggregates (profile,
+      lobby, weapons, community baseline, heat) off JSON scans; remove the JSON/SQL dual path for
+      ingested demos.
+- [ ] Implement the Interesting Facts query builder on a metric/dimension registry (declarative
+      JSON query definitions compiled to parameterized SQL in main; no raw SQL from renderer).
+- [ ] Decide open questions in `10-storage-persistence.md`: canonical fact set, snapshots storage,
+      auto vs user-confirmed demo deletion, shareable/exportable `.sqlite` bundle for the friend
+      group, where cached aggregations live.
+- [ ] When implementing, update the `AGENTS.md` no-migrations hard rule (allow numbered DB schema
+      migrations from first release; no pre-release-format migration).
+
 ## Performance validation
 
 - [ ] Validate remaining Theme gallery live SVG pattern/logo-filter paint/recalc spikes on real

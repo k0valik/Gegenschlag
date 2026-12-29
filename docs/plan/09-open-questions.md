@@ -73,6 +73,13 @@ machine/agent-oriented debug data and needs a human-facing UI/UX pass after the 
 protocol is finalized.
 
 
+## 6c. Storage / persistence — deferred post-MVP
+
+Deferred by **D-025/D-026**: move parsed demo facts from JSON artifacts to a single SQLite DB owned
+by Electron main (`node:sqlite`), with cross-match Interesting Facts queries and a demo-delete gate.
+Start only after the MVP and the canonical fact inventory exist. See
+[`10-storage-persistence.md`](10-storage-persistence.md).
+
 ## 7. Archive policy
 
 - Where to keep old docs/logs? Proposal: `archive/` in repo for useful markdown/logs/notes;

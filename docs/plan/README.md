@@ -27,6 +27,7 @@ one dependency policy, and one runtime dependency manager:
 | [`07-bootstrap-migration.md`](07-bootstrap-migration.md) | Phased bootstrap/consolidation checklist |
 | [`08-inventory.md`](08-inventory.md) | Reference inventory of the current repos, binaries, workflows and licenses |
 | [`09-open-questions.md`](09-open-questions.md) | Remaining decisions to settle as work progresses |
+| [`10-storage-persistence.md`](10-storage-persistence.md) | Deferred ADRs: SQLite fact store, versioning, query model (post-MVP) |
 
 ## Working rules
 

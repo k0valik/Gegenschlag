@@ -112,3 +112,18 @@ Status values: **LOCKED** (agreed), **PROPOSED** (recommended, confirm before im
   notices (FragLight MIT/BeanDx, old Gegenschlag MIT/k0vaclanker, `gegenschlag-gsi` MIT/Apache,
   demoparser MIT, HLAE MIT, FFmpeg GPLv3 notice, OBS GPL-2.0 notice, Node MIT, etc.). Choose an
   explicit license for the new repository before external distribution.
+
+## Storage / persistence (deferred)
+
+- **D-025 (DEFERRED)** Replace the JSON/NDJSON filesystem-as-database for parsed demo facts with a
+  single Electron-main-owned SQLite database (`node:sqlite`, no native addon), keeping JSON for
+  config/manifests/query definitions and files for opaque binaries (`track.bin`, screenshots,
+  video). No Protobuf as internal persistence. Do not move the Rust engine session store
+  (`crates/engine/src/store.rs`) to SQLite. See [`10-storage-persistence.md`](10-storage-persistence.md)
+  for the full ADR set (fact grain, versioning, delete gate, query model, target shape).
+- **D-026 (DEFERRED)** Timing: **do not start schema work or migrations until the MVP is complete**
+  and the full set of collected facts is known. Defining a relational schema during active
+  extraction discovery would force continuous migrations and lock agents into a bad schema. Keep
+  pre-MVP hygiene only (separable versioned extraction passes, record newly collected facts, no new
+  JSON artifact families, no JSON/SQL dual path). Implementing D-025 means amending the `AGENTS.md`
+  no-migrations rule to allow numbered DB schema migrations from first release.
