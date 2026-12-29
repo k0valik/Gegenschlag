@@ -170,7 +170,7 @@ pub fn load_radar(dir: &Path, map: &MapDescriptor) -> RadarImages {
             map.overview_resource()
         );
     }
-    let lower = if map.radar.lower_below.is_some() {
+    let lower = if map.radar.and_then(|r| r.lower_below).is_some() {
         let found = map
             .lower_radar_texture_paths()
             .into_iter()

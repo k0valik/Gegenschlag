@@ -163,12 +163,14 @@ Track this as a follow-up to the live-economy stabilization work.
 
 ## 3D replay viewer follow-ups (real-CS2 testing)
 
-- [ ] Fix real-CS2 world rendering on Linux/installed CS2: current playback renders white ground and
-      missing map walls while props, foliage, characters and skybox appear floating (evidence:
-      `docs/screenshots/3d-replay-missing-world.png` and
-      `docs/screenshots/3d-replay-missing-world-cinema.png`). Validate world mesh/material/VPK
-      extraction and map-version/asset matching against current CS2 installs before treating
-      textured playback as complete.
+- [ ] Finish real-CS2 world rendering validation on Linux/installed CS2: the white-ground/missing-wall
+      screenshots (`docs/screenshots/3d-replay-missing-world*.png`, actually Inferno) were caused by
+      `surface()` dropping `csgo_environment[_blend]`/`csgo_simple_2way_blend` materials
+      (`g_tColor1`/`g_tColor2`/`g_tColorA/B`); prepass fixed base/layer2 selection and bumped mesh
+      cache to v6, restoring Inferno/Ancient/Cache/Overpass geometry (see
+      `docs/plan/12-3d-replay-prepass-findings.md`). Remaining: three-layer/height blend fidelity,
+      glass/water/black surfaces, per-map lighting/exposure/smoke calibration and full-install GPU
+      frame validation before treating textured playback as complete.
 - [ ] Fix 3D game-audio quality: sounds are harsh, screeching and nearly unbearable; audit
       sound-event resolution, decoded sample format/rate/resampling/channel layout, volume
       normalization/clipping, cue selection/dedup and spatial mixing. Add mute/volume controls and
@@ -203,8 +205,10 @@ Track this as a follow-up to the live-economy stabilization work.
       implementation/endpoint.
 - [ ] Focused spike: replace replay `awpy` with demoparser Rust/shared pre-parsed data; align
       map/geometry/clip-preview formats and keep Linux replay features/build working.
-- [ ] Optional generic map descriptor fallback for maps outside the embedded 18-map table (parse
-      overview metadata from `pak01` and degrade missing radar transforms to markers).
+- [x] Generic map descriptor fallback for maps outside the embedded 18-map table: `descriptor_for`
+      parses `resource/overviews/<map>.txt` from `pak01` (radar transform/lower threshold/bombsites)
+      and degrades missing radar transforms without markers; verified on `de_cbble` (still not
+      supported: community-addon/workshop VPK locations).
 - [ ] Optional later: evaluate ReShade, bodycam/UE, and the experimental `hud:"game"` POV artifact.
 - [ ] Optional headless-core + browser-UI split only if Linux/Docker/LAN review remains worth it.
 - [ ] Optional further composition-root cleanup (registrar wiring/service factory split) and page

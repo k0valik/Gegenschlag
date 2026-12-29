@@ -843,6 +843,45 @@ pub(crate) fn surface(
     let b = archive.read(path)?;
     let v = Resource::parse(&b)?.data().context("Missing material")??;
     let m = Material::from_vmat(path, &v)?;
+    Ok(surface_from_material(&m, &v, textures, map))
+}
+
+/// Texture parameter keys used by the map shader families:
+/// lightmapped/vertexlit (`g_tColor`), csgo_environment (`g_tColor1`/`g_tColor2`)
+/// and csgo_simple_2way_blend (`g_tColorA`/`g_tColorB`).
+const BASE_TEXTURES: &[&str] = &["g_tColor", "g_tLayer1Color", "g_tColor1", "g_tColorA"];
+const LAYER2_TEXTURES: &[&str] = &["g_tLayer2Color", "g_tColor2", "g_tColorB"];
+const DETAIL_TEXTURES: &[&str] = &[
+    "g_tLayer1NormalRoughness",
+    "g_tNormalRoughness",
+    "g_tNormal",
+    "g_tNormal1",
+    "g_tNormalA",
+];
+const MODULATION_TEXTURES: &[&str] = &["g_tBlendModulation", "g_tMask"];
+
+fn first_texture<'a>(m: &'a Material, keys: &[&str]) -> Option<&'a str> {
+    keys.iter().find_map(|key| {
+        m.textures
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    })
+}
+
+fn texture_index(textures: &mut Vec<String>, name: &str) -> f32 {
+    textures.iter().position(|p| p == name).unwrap_or_else(|| {
+        textures.push(name.to_owned());
+        textures.len() - 1
+    }) as f32
+}
+
+fn surface_from_material(
+    m: &Material,
+    data: &Value,
+    textures: &mut Vec<String>,
+    map: bool,
+) -> Option<Surface> {
     // Atmospheric particle cards and light shafts only make sense with
     // Source's depth-fading pass. Drawing them opaque would obscure the match.
     if m.shader == "csgo_effects.vfx"
@@ -852,69 +891,49 @@ pub(crate) fn surface(
         || m.shader.contains("overlay")
         || m.int("F_TRANSLUCENT") != 0
     {
-        return Ok(None);
+        return None;
     }
-    let Some((_, name)) = m
-        .textures
-        .iter()
-        .find(|(k, _)| k == "g_tColor" || k == "g_tLayer1Color")
-    else {
-        return Ok(None);
+    let name = first_texture(m, BASE_TEXTURES)?;
+    let layer = texture_index(textures, name);
+    let detail = first_texture(m, DETAIL_TEXTURES)
+        .filter(|name| map && !name.starts_with("materials/default/"))
+        .map_or(-1., |name| texture_index(textures, name));
+    // The environment/parallax blend shaders have a second color layer without
+    // the older F_LAYERS integer parameter.
+    let blends = m.int("F_LAYERS") > 0
+        || m.shader.contains("environment_blend")
+        || m.shader.contains("2way_blend")
+        || m.shader.contains("3layer");
+    let layer2 = if map && blends {
+        first_texture(m, LAYER2_TEXTURES).map_or(-1., |name| texture_index(textures, name))
+    } else {
+        -1.
     };
-    let layer = textures.iter().position(|p| p == name).unwrap_or_else(|| {
-        textures.push(name.clone());
-        textures.len() - 1
-    });
-    let detail = m
-        .textures
-        .iter()
-        .find(|(k, _)| {
-            matches!(
-                k.as_str(),
-                "g_tLayer1NormalRoughness" | "g_tNormalRoughness" | "g_tNormal"
-            )
-        })
-        .filter(|(_, name)| map && !name.starts_with("materials/default/"))
-        .map_or(-1., |(_, name)| {
-            textures.iter().position(|p| p == name).unwrap_or_else(|| {
-                textures.push(name.clone());
-                textures.len() - 1
-            }) as f32
-        });
-    let mut index = |key: &str| {
-        m.textures
-            .iter()
-            .find(|(k, _)| k == key)
-            .filter(|_| map && m.int("F_LAYERS") > 0)
-            .map_or(-1., |(_, name)| {
-                textures.iter().position(|p| p == name).unwrap_or_else(|| {
-                    textures.push(name.clone());
-                    textures.len() - 1
-                }) as f32
-            })
-    };
-    let layer2 = index("g_tLayer2Color");
     let modulation = if layer2 >= 0. {
-        index("g_tBlendModulation")
+        first_texture(m, MODULATION_TEXTURES).map_or(-1., |name| texture_index(textures, name))
     } else {
         -1.
     };
     let color = |k| Vec4::from_array(m.vector(k).unwrap_or([1.; 4])).truncate();
-    let prop = array(&v, "m_stringAttributes")
+    let prop = array(data, "m_stringAttributes")
         .iter()
         .find(|a| a.get("m_name").and_then(Value::as_str) == Some("PhysicsSurfaceProperties"))
         .and_then(|a| a.get("m_value")?.as_str())
         .unwrap_or("concrete");
-    Ok(Some(Surface {
+    Some(Surface {
         step: crate::surfaces::step_name(prop),
         detail,
         layer2,
         modulation,
-        softness: m.float("g_flBlendSoftness").unwrap_or(0.1).clamp(0., 1.),
-        layer: layer as f32,
+        softness: m
+            .float("g_flBlendSoftness")
+            .or_else(|| m.float("g_flBlendSoftness2"))
+            .unwrap_or(0.1)
+            .clamp(0., 1.),
+        layer,
         tint: color("g_vColorTint") * color("g_vLayer1Tint"),
         alpha: m.int("F_ALPHA_TEST") != 0 || m.shader.contains("foliage"),
-    }))
+    })
 }
 
 #[derive(Default)]
@@ -1122,7 +1141,7 @@ pub struct MapCheck {
     pub sky_cube_ok: bool,
     pub radar_image: Option<String>,
     pub overview_resource: String,
-    pub radar: map::RadarOverview,
+    pub radar: Option<map::RadarOverview>,
     pub warnings: Vec<String>,
 }
 
@@ -1788,6 +1807,114 @@ mod tests {
         assert_ne!(dust2, inferno);
         assert_ne!(inferno, nuke);
         assert!((inferno.length() - 1.).abs() < 1e-5);
+    }
+
+    #[test]
+    fn environment_and_two_way_blend_materials_select_their_texture_layers() {
+        let material = |shader: &str, ints: &[(&str, i64)], textures: &[(&str, &str)]| {
+            let ints = ints
+                .iter()
+                .map(|(name, value)| format!("{{ m_name = \"{name}\" m_nValue = {value} }}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let textures = textures
+                .iter()
+                .map(|(name, value)| format!("{{ m_name = \"{name}\" m_pValue = \"{value}\" }}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let text = format!(
+                r#"{{
+                    m_shaderName = "{shader}"
+                    m_intParams = [ {ints} ]
+                    m_textureParams = [ {textures} ]
+                    m_vectorParams = [ {{ m_name = "g_vColorTint" m_value = [1, 1, 1, 0] }} ]
+                    m_stringAttributes = [ {{ m_name = "PhysicsSurfaceProperties" m_value = "stone" }} ]
+                }}"#
+            );
+            let data = heatel::kv3::parse_text(text.as_bytes()).unwrap().root;
+            Material::from_vmat("materials/test/test.vmat", &data).unwrap()
+        };
+
+        // csgo_environment_blend (newer world shaders, e.g. Inferno/Ancient/Cache).
+        let env = material(
+            "csgo_environment_blend.vfx",
+            &[("F_BLEND_EFFECTS_2", 1)],
+            &[
+                ("g_tColor1", "color1"),
+                ("g_tColor2", "color2"),
+                ("g_tNormal1", "normal1"),
+                ("g_tHeight1", "height1"),
+            ],
+        );
+        let data = heatel::kv3::parse_text(br#"{}"#).unwrap().root;
+        let mut textures = Vec::new();
+        let s = surface_from_material(&env, &data, &mut textures, true).unwrap();
+        assert_eq!(textures, ["color1", "normal1", "color2"]);
+        assert_eq!(
+            (s.layer, s.detail, s.layer2, s.modulation),
+            (0., 1., 2., -1.)
+        );
+        assert_eq!(s.step, "Concrete");
+
+        // csgo_environment without a second layer.
+        let env1 = material(
+            "csgo_environment.vfx",
+            &[],
+            &[("g_tColor1", "wall"), ("g_tNormal1", "wall_n")],
+        );
+        textures.clear();
+        let s = surface_from_material(&env1, &data, &mut textures, true).unwrap();
+        assert_eq!(textures, ["wall", "wall_n"]);
+        assert_eq!((s.layer, s.detail, s.layer2), (0., 1., -1.));
+
+        // csgo_simple_2way_blend (Overpass/Anubis assets).
+        let two = material(
+            "csgo_simple_2way_blend.vfx",
+            &[],
+            &[
+                ("g_tColorA", "a"),
+                ("g_tColorB", "b"),
+                ("g_tNormalA", "na"),
+                ("g_tMask", "mask"),
+            ],
+        );
+        textures.clear();
+        let s = surface_from_material(&two, &data, &mut textures, true).unwrap();
+        assert_eq!(textures, ["a", "na", "b", "mask"]);
+        assert_eq!(
+            (s.layer, s.detail, s.layer2, s.modulation),
+            (0., 1., 2., 3.)
+        );
+
+        // Legacy F_LAYERS lightmapped material still works, and props keep only the base layer.
+        let legacy = material(
+            "csgo_lightmappedgeneric.vfx",
+            &[("F_LAYERS", 1)],
+            &[
+                ("g_tColor", "c"),
+                ("g_tNormalRoughness", "nr"),
+                ("g_tLayer2Color", "c2"),
+                ("g_tBlendModulation", "mod"),
+            ],
+        );
+        textures.clear();
+        let s = surface_from_material(&legacy, &data, &mut textures, true).unwrap();
+        assert_eq!(textures, ["c", "nr", "c2", "mod"]);
+        assert_eq!(
+            (s.layer, s.detail, s.layer2, s.modulation),
+            (0., 1., 2., 3.)
+        );
+        textures.clear();
+        let s = surface_from_material(&legacy, &data, &mut textures, false).unwrap();
+        assert_eq!(textures, ["c"]);
+        assert_eq!((s.layer, s.detail, s.layer2), (0., -1., -1.));
+
+        // Shaders without a known base color are intentionally skipped.
+        textures.clear();
+        let black = material("csgo_black_unlit.vfx", &[], &[]);
+        assert!(surface_from_material(&black, &data, &mut textures, true).is_none());
+        let effects = material("csgo_effects.vfx", &[], &[("g_tColor", "fx")]);
+        assert!(surface_from_material(&effects, &data, &mut textures, true).is_none());
     }
 
     #[test]

@@ -98,8 +98,13 @@ already cross-platform and closer to the replay use case.
   reader), using the existing cached `geometryPath` `.mesh` and falling back to POV when no clear
   placement exists. `dust-replay` now has `--start`/`--end`/`--round` highlight/round window
   playback, optional `--plan` JSON/HLAE-XML planned-camera preview, and an orbit/focus free camera.
-  Generic map descriptor fallback for maps outside the embedded 18-map table is still deferred
-  (overview transform/radar metadata coupling).
+  Prepass follow-up (see `12-3d-replay-prepass-findings.md`): generic map descriptors now parse
+  `resource/overviews/<map>.txt` from `pak01_dir.vpk` (radar transform/lower threshold/bombsites)
+  with marker-free degradation when absent; `surface()` now maps newer `csgo_environment[_blend]`
+  and `csgo_simple_2way_blend` texture keys (`g_tColor1`/`g_tColor2`/`g_tColorA/B`), restoring the
+  world geometry that had silently disappeared on Inferno/Ancient/Cache/Overpass; skybox prefab
+  array origins are accepted. Multi-layer blend fidelity, glass/water, per-map lighting and
+  Windows GPU validation remain for the main fix pass.
 
 ### `awpy` in `replay/`
 
