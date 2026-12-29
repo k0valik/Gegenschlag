@@ -15,15 +15,27 @@ materials, textures, models, sounds and HUD assets), or set `CS2_GAME_DIR` to th
 
 Maps are **generic and descriptor-driven** (`replay/src/map.rs`): the map name comes from the
 demo header (or `--map <name>` override, which must match the header when both are present).
-Supported descriptors currently cover all 18 standard maps in `src/renderer/radar/maps.json`:
+The embedded table covers the 18 standard maps in `src/renderer/radar/maps.json`:
 `ar_baggage`, `ar_shoots`, `ar_shoots_night`, `cs_italy`, `cs_office`, `de_ancient`,
 `de_ancient_night`, `de_ancient_v1`, `de_anubis`, `de_cache`, `de_dust2`, `de_inferno`,
 `de_mirage`, `de_nuke`, `de_overpass`, `de_train`, `de_vertigo`, `rush_001`. Each descriptor
-centralizes the map VPK path, world/entities/lightmap paths, per-map radar overview transform
-and texture asset paths, skybox prefab lookup from the map's `skybox_reference` entity, sky
-material selection from its `env_sky`/`env_cubemap_fog` entities, sun direction from
-`light_environment` angles, and the per-map mesh cache filename/key (`<map>-mesh.lz4`). Unknown
-or malformed map names fail with a clear unsupported-map error listing the supported maps.
+centralizes the map VPK path, world/entities/lightmap paths, texture asset paths, skybox prefab
+lookup from the map's `skybox_reference` entity, sky material selection from its
+`env_sky`/`env_cubemap_fog` entities, sun direction from `light_environment` angles, and the
+per-map mesh cache filename/key (`<map>-mesh.lz4`).
+
+Maps outside the embedded table (for example `de_cbble`, or a newly installed map with
+`maps/<map>.vpk`) use a generic descriptor: `descriptor_for()` reads
+`resource/overviews/<map>.txt` from `pak01_dir.vpk` for the radar overview transform, lower-level
+threshold and bombsite panel positions. If that overview file is absent the map still loads its
+world, lighting and skybox, but HUD radar markers are skipped (debug `--check-map` reports the
+missing overview transform). Malformed/traversal map names are rejected; a missing
+`maps/<map>.vpk` fails with an explicit map-package error. Community addon packages
+(`game/csgo_community_addons/<map>/<map>_dir.vpk`) and workshop packages are not searched yet.
+World material selection covers legacy `csgo_lightmappedgeneric`/`csgo_vertexlit` materials as
+well as the newer `csgo_environment`/`csgo_environment_blend` (`g_tColor1`/`g_tColor2`) and
+`csgo_simple_2way_blend` (`g_tColorA`/`g_tColorB`) shader families; three-layer masks and
+glass/water overlays remain approximations or are skipped.
 
 ## Controls
 
@@ -168,12 +180,27 @@ pnpm run replay:shots -- --ticks 96342,96800
 
 It builds the release viewer unless `--no-build` is passed, picks the first supported-map demo in
 `demos/` (or pass `--demo` / `DUST_TEST_DEMO`), and writes PNGs plus `manifest.json` under the
-gitignored `screenshots/replay-<timestamp>/` folder. On Linux it uses `xvfb-run`
-(`sudo apt install xvfb`) through `tools/cmp/hidden.sh`; on Windows it uses the hidden desktop in
-`tools/cmp/hidden.ps1`. Useful options: `--player <steamid|name>`, `--cam x,y,z,pitch,yaw`,
-`--cams name=tick:...`, `--size 1600x900`, `--cinema`, `--visible` (current desktop instead of hidden),
-`--csgo <game/csgo>`, `--timeout <ms>`. Linux software rendering via Xvfb/llvmpipe works but is slower
-than a GPU; hardware GPU runs use the normal desktop or an X11/Wayland session.
+gitignored, repo-local `screenshots/replay-<timestamp>/` folder. Use `--out <dir>` for a fixed
+repo-local path (for example `--out screenshots/inferno-check` or a committed
+`docs/screenshots/...` folder). The viewer binary is taken from `--exe`, `DUST_REPLAY_BIN`,
+`$CARGO_TARGET_DIR/release/dust-replay`, `target/release/dust-replay`, or
+`replay/target/release/dust-replay` (in that order), so a shared `CARGO_TARGET_DIR` works without
+copying the binary. On Linux it uses `xvfb-run` (`sudo apt install xvfb`) through
+`tools/cmp/hidden.sh`; on Windows it uses the hidden desktop in `tools/cmp/hidden.ps1`. Useful
+options: `--player <steamid|name>`, `--cam x,y,z,pitch,yaw`, `--cams name=tick:...`,
+`--size 1600x900`, `--cinema`, `--visible` (current desktop instead of hidden), `--csgo <game/csgo>`,
+`--exe <path>`, `--software` (sets `LIBGL_ALWAYS_SOFTWARE=1` for Xvfb/llvmpipe), `--timeout <ms>`.
+Headless Xvfb/llvmpipe works on a host without a desktop but is slower than a GPU; hardware GPU
+runs use the normal desktop or an X11/Wayland session. The viewer itself also supports `DUST_SHOTS`
+plus `DUST_SHOT_TICKS`/`DUST_SHOT_CAMS` for scripted in-process captures. Example for a local demo:
+
+```bash
+CS2="$HOME/snap/steam/common/.local/share/Steam/steamapps/common/Counter-Strike Global Offensive/game/csgo"
+CARGO_TARGET_DIR=/path/to/shared/target pnpm run replay:shots -- --no-build --software \
+  --demo "$CS2/replays/match730_003860727206665781295_1608894246_272.dem" \
+  --ticks 10000 --out screenshots/inferno-check --csgo "$CS2"
+# expect screenshots/inferno-check/shot_10000.png, manifest.json and run.log
+```
 
 `tools/cmp/cmp.py` compares reference CS2 clips (recorded on Windows with `cs2rec.js` through HLAE)
 with viewer shots on either OS. See `tools/cmp/README.md` for details.
@@ -306,14 +333,15 @@ the OS cache directory: `%LOCALAPPDATA%\DustReplay\cache` on Windows or `~/.cach
 Linux. The viewer rebuilds a map's cache when the map or package index changes. You can delete the
 cache with the viewer closed. The installed game files stay in place.
 
-**Map validation and missing assets.** Locally validated geometry + mesh cache roundtrip on the
-partial CS2 download (no `pak01_dir.vpk`): `de_dust2` (4,386,818 vertices / 4,541,903 triangles),
-`de_inferno` (8,411,790 / 8,416,039; cache limits raised for this scale), `de_cache`
-(3,599,725 / 3,012,041; 65 external models skipped), `de_ancient` (6,660,491 / 8,040,646; 6
-skipped), `de_nuke` (4,167,499 / 3,555,865; 1 skipped; multi-level radar lower threshold). All
-five also passed entities, irradiance/direct-shadow lightmaps and skybox prefab entry checks; sky
-material paths resolved without the shared package. Missing `pak01_dir.vpk` degrades optional
-resources (neutral material/texture fallbacks, procedural sky, marker-only radar, HUD fallback
-fonts) with diagnostics; it never triggers a hidden download. Real textured/GPU playback,
-HLAE/Windows validation, radar-image/HUD icon/sky cube loading from a complete install, and exact
-per-map lighting/effects fidelity remain blocked on the standard CS2 install/Windows host.
+**Map validation and missing assets.** Locally validated geometry + mesh cache (v6) against the
+current local CS2 install: `de_dust2` (4,534,150 triangles), `de_inferno` (8,383,060),
+`de_ancient` (8,019,948), `de_cache` (3,110,652), `de_nuke` (3,526,128), `de_overpass`
+(3,829,279), `de_anubis` (3,576,803), `de_mirage` (1,215,604), `de_cbble` (4,874,173, generic
+descriptor from overview metadata). The environment/2way-blend material fix restored world
+geometry that v5 had silently dropped; `--check-map` also validates entities, lightmaps, skybox
+prefab entries, sky material/cube and radar overview/image paths. Missing `pak01_dir.vpk`
+degrades optional resources (neutral material/texture fallbacks, procedural sky, marker-only
+radar, HUD fallback fonts) with diagnostics; it never triggers a hidden download. Headless
+Xvfb/llvmpipe screenshots verified textured world playback on Dust II, Inferno and Cobble;
+per-map lighting/blend calibration, glass/water, some black-surfaced materials, Windows GPU/HLAE
+and packaged-binary launch still need real-device validation.

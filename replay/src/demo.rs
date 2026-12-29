@@ -450,9 +450,9 @@ fn event_position(event: &awpy::GameEvent) -> Option<[f32; 3]> {
     pos.iter().all(|n| n.is_finite()).then_some(pos)
 }
 impl Demo {
-    /// Read the demo header map name and resolve it against `--map` (if given) and the
-    /// centralized map descriptor table. Missing header map name requires `--map`.
-    pub fn resolve_map(path: &Path, requested: Option<&str>) -> Result<&'static MapDescriptor> {
+    /// Read the demo header map name, validate it against `--map` (if given) and
+    /// normalize it. Missing header map name requires `--map`.
+    pub fn resolve_map_name(path: &Path, requested: Option<&str>) -> Result<String> {
         let parser = Parser::from_file(path)
             .with_context(|| format!("Reading demo header {}", path.display()))?;
         let header = parser.file_header()?.map_name.unwrap_or_default();
@@ -462,18 +462,24 @@ impl Demo {
             Some(map::normalize_name(&header)?)
         };
         let requested_name = requested.map(map::normalize_name).transpose()?;
-        let name = match (header_name, requested_name) {
+        match (header_name, requested_name) {
             (Some(header), Some(requested)) if header != requested => {
                 bail!("Demo map is {header}, but --map requested {requested}.")
             }
-            (Some(header), _) => header,
-            (None, Some(requested)) => requested,
+            (Some(header), _) => Ok(header),
+            (None, Some(requested)) => Ok(requested),
             (None, None) => {
                 bail!(
                     "Demo header has no map name; pass --map <name> (for example --map de_dust2)."
                 )
             }
-        };
+        }
+    }
+
+    /// Read the demo header map name and resolve it against `--map` (if given) and the
+    /// map descriptor table (without an installed game folder this cannot read overviews).
+    pub fn resolve_map(path: &Path, requested: Option<&str>) -> Result<&'static MapDescriptor> {
+        let name = Self::resolve_map_name(path, requested)?;
         map::descriptor(&name).with_context(|| format!("Opening demo {}", path.display()))
     }
 

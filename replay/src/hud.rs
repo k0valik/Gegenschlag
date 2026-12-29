@@ -1259,7 +1259,7 @@ impl Viewer {
         paint.rect_filled(radar, 0., Color::from_rgba_premultiplied(28, 25, 23, 191));
         let overview = self.map.radar;
         let lower = overview
-            .lower_below
+            .and_then(|radar| radar.lower_below)
             .is_some_and(|altitude| me.pos().z < altitude)
             && self.textures.radar_lower.is_some();
         let overview_tex = if lower {
@@ -1282,130 +1282,133 @@ impl Viewer {
             );
         }
         paint.rect_stroke(radar, 0., Stroke::new(1. * l.k, alpha(CT_HUD, 0.9)));
-        // Per-map bombsite markers (descriptor entries; currently calibrated for Dust II only).
-        for site in self.map.bombsites {
-            l.text_shadow(
-                Face::Bold,
-                9.5,
-                site.label,
-                site.x,
-                site.y,
-                Align2::CENTER_CENTER,
-                Color::from_rgb(200, 166, 80),
-                0.6,
-            );
-        }
-        let (ox, oy, scale) = (overview.x, overview.y, overview.scale);
-        let to = |p: [f32; 3]| {
-            pos2(
-                radar.left() + (p[0] - ox) / scale / 1024. * side,
-                radar.top() + (oy - p[1]) / scale / 1024. * side,
-            )
-        };
-        let tick = self.t as i32;
-        for e in d
-            .effects
-            .iter()
-            .filter(|e| e.smoke && tick >= e.start && tick < e.end)
-        {
-            paint.circle_filled(
-                to(e.pos),
-                144. / scale / 1024. * side,
-                Color::from_rgba_unmultiplied(200, 200, 200, 120),
-            );
-        }
-        let c4 = |at: Pos2| {
-            self.textures.image(
-                ui,
-                "hud/radar/c4_sml",
-                Rect::from_center_size(at, vec2(10., 10.) * l.k),
-                Color::from_rgb(240, 130, 40),
-            )
-        };
-        if let Some(g) = d
-            .drops
-            .iter()
-            .take_while(|g| g.start <= tick)
-            .filter(|g| g.item == "c4" && tick < g.end)
-            .last()
-        {
-            c4(to(g.pos));
-        }
-        // Radar numbers follow the team bar order: CT 1-5, T 6-0.
-        let mut order: Vec<usize> = (0..poses.len()).filter(|i| poses[*i].is_some()).collect();
-        order.sort_by_key(|i| {
-            (
-                !poses[*i].unwrap().ct,
-                info.and_then(|f| f.players.get(&d.tracks[*i].id))
-                    .map_or(100 + *i as i32, |p| p.slot),
-            )
-        });
-        let on_map = self.textures.images.get("hud/radar/icon-on-map");
-        for (n, &i) in order.iter().enumerate().rev() {
-            let q = poses[i].unwrap();
-            let c = to(q.xyz);
-            if !radar.contains(c) {
-                continue;
-            }
-            let me_ = i == self.player;
-            let col = if q.ct {
-                Color::from_rgb(30, 210, 255)
-            } else {
-                Color::from_rgb(255, 221, 35)
-            };
-            if q.hp == 0 {
-                let k = 2.5 * l.k;
-                for dir in [vec2(1., 1.), vec2(1., -1.)] {
-                    paint.line_segment(
-                        [c - dir * k, c + dir * k],
-                        Stroke::new(1.5 * l.k, alpha(col, 0.7)),
-                    );
-                }
-                continue;
-            }
-            let size = vec2(9.2, 9.2) * l.k;
-            if me_ {
-                // The spectated player's view cone: short and wide on CS2's radar.
-                let mut m = egui::Mesh::default();
-                m.colored_vertex(c, Color::from_white_alpha(170));
-                for j in 0..=12 {
-                    let a = (-q.yaw - 55. + 110. * j as f32 / 12.).to_radians();
-                    m.colored_vertex(c + egui::Vec2::angled(a) * 15. * l.k, Color::TRANSPARENT);
-                    if j > 0 {
-                        m.add_triangle(0, j, j + 1);
-                    }
-                }
-                paint.add(m);
-            }
-            if let Some(tex) = on_map {
-                // The icon points up; turn it to the player's yaw.
-                Image::new((tex.id(), size))
-                    .tint(col)
-                    .rotate((90. - q.yaw).to_radians(), vec2(0.5, 0.5))
-                    .paint_at(ui, Rect::from_center_size(c, size));
-            } else {
-                paint.circle_filled(c, size.x / 2., col);
-            }
-            if me_ {
-                // Team-coloured like the others, ringed in white.
-                paint.circle_stroke(
-                    c,
-                    size.x / 2. + 0.6 * l.k,
-                    Stroke::new(1.3 * l.k, Color::WHITE),
+        // Per-map bombsite markers come from the map descriptor/overview metadata.
+        if let Some(overview) = overview {
+            // Per-map bombsite markers from the map descriptor/overview metadata.
+            for site in self.map.bombsites {
+                l.text_shadow(
+                    Face::Bold,
+                    9.5,
+                    site.label,
+                    site.x,
+                    site.y,
+                    Align2::CENTER_CENTER,
+                    Color::from_rgb(200, 166, 80),
+                    0.6,
                 );
             }
-            let num = ((n + 1) % 10).to_string();
-            l.typer.paint(
-                ui,
-                Face::Bold,
-                4. * l.k,
-                &num,
-                c,
-                Align2::CENTER_CENTER,
-                Color::from_rgb(20, 30, 40),
-            );
-            if q.bomb {
-                c4(c + vec2(-9., 1.) * l.k);
+            let (ox, oy, scale) = (overview.x, overview.y, overview.scale);
+            let to = |p: [f32; 3]| {
+                pos2(
+                    radar.left() + (p[0] - ox) / scale / 1024. * side,
+                    radar.top() + (oy - p[1]) / scale / 1024. * side,
+                )
+            };
+            let tick = self.t as i32;
+            for e in d
+                .effects
+                .iter()
+                .filter(|e| e.smoke && tick >= e.start && tick < e.end)
+            {
+                paint.circle_filled(
+                    to(e.pos),
+                    144. / scale / 1024. * side,
+                    Color::from_rgba_unmultiplied(200, 200, 200, 120),
+                );
+            }
+            let c4 = |at: Pos2| {
+                self.textures.image(
+                    ui,
+                    "hud/radar/c4_sml",
+                    Rect::from_center_size(at, vec2(10., 10.) * l.k),
+                    Color::from_rgb(240, 130, 40),
+                )
+            };
+            if let Some(g) = d
+                .drops
+                .iter()
+                .take_while(|g| g.start <= tick)
+                .filter(|g| g.item == "c4" && tick < g.end)
+                .last()
+            {
+                c4(to(g.pos));
+            }
+            // Radar numbers follow the team bar order: CT 1-5, T 6-0.
+            let mut order: Vec<usize> = (0..poses.len()).filter(|i| poses[*i].is_some()).collect();
+            order.sort_by_key(|i| {
+                (
+                    !poses[*i].unwrap().ct,
+                    info.and_then(|f| f.players.get(&d.tracks[*i].id))
+                        .map_or(100 + *i as i32, |p| p.slot),
+                )
+            });
+            let on_map = self.textures.images.get("hud/radar/icon-on-map");
+            for (n, &i) in order.iter().enumerate().rev() {
+                let q = poses[i].unwrap();
+                let c = to(q.xyz);
+                if !radar.contains(c) {
+                    continue;
+                }
+                let me_ = i == self.player;
+                let col = if q.ct {
+                    Color::from_rgb(30, 210, 255)
+                } else {
+                    Color::from_rgb(255, 221, 35)
+                };
+                if q.hp == 0 {
+                    let k = 2.5 * l.k;
+                    for dir in [vec2(1., 1.), vec2(1., -1.)] {
+                        paint.line_segment(
+                            [c - dir * k, c + dir * k],
+                            Stroke::new(1.5 * l.k, alpha(col, 0.7)),
+                        );
+                    }
+                    continue;
+                }
+                let size = vec2(9.2, 9.2) * l.k;
+                if me_ {
+                    // The spectated player's view cone: short and wide on CS2's radar.
+                    let mut m = egui::Mesh::default();
+                    m.colored_vertex(c, Color::from_white_alpha(170));
+                    for j in 0..=12 {
+                        let a = (-q.yaw - 55. + 110. * j as f32 / 12.).to_radians();
+                        m.colored_vertex(c + egui::Vec2::angled(a) * 15. * l.k, Color::TRANSPARENT);
+                        if j > 0 {
+                            m.add_triangle(0, j, j + 1);
+                        }
+                    }
+                    paint.add(m);
+                }
+                if let Some(tex) = on_map {
+                    // The icon points up; turn it to the player's yaw.
+                    Image::new((tex.id(), size))
+                        .tint(col)
+                        .rotate((90. - q.yaw).to_radians(), vec2(0.5, 0.5))
+                        .paint_at(ui, Rect::from_center_size(c, size));
+                } else {
+                    paint.circle_filled(c, size.x / 2., col);
+                }
+                if me_ {
+                    // Team-coloured like the others, ringed in white.
+                    paint.circle_stroke(
+                        c,
+                        size.x / 2. + 0.6 * l.k,
+                        Stroke::new(1.3 * l.k, Color::WHITE),
+                    );
+                }
+                let num = ((n + 1) % 10).to_string();
+                l.typer.paint(
+                    ui,
+                    Face::Bold,
+                    4. * l.k,
+                    &num,
+                    c,
+                    Align2::CENTER_CENTER,
+                    Color::from_rgb(20, 30, 40),
+                );
+                if q.bomb {
+                    c4(c + vec2(-9., 1.) * l.k);
+                }
             }
         }
         let place = info

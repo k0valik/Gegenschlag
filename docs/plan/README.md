@@ -30,6 +30,7 @@ one dependency policy, and one runtime dependency manager:
 | [`10-storage-persistence.md`](10-storage-persistence.md) | Deferred ADRs: SQLite fact store, versioning, query model (post-MVP) |
 | [`11-parser-capabilities.md`](11-parser-capabilities.md) | Exploratory parser capability map (JS demoparser2 vs Rust awpy) + Interesting Facts catalogue |
 | [`12-persistence-inventory.md`](12-persistence-inventory.md) | Persistence/cache inventory + staged JSON→SQLite migration proposal (investigation) |
+| [`12-3d-replay-prepass-findings.md`](12-3d-replay-prepass-findings.md) | 3D replay prepass root causes, fixes and remaining work |
 
 ## Working rules
 

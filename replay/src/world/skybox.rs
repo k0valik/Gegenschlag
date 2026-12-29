@@ -22,14 +22,23 @@ fn camera(root: &Value) -> Result<(Vec3, f32)> {
         .filter_map(|e| e.get("keyValues3Data")?.get("values"))
         .find(|v| v.get("classname").and_then(Value::as_str) == Some("sky_camera"))
         .context("Missing sky_camera")?;
-    let origin = v
-        .get("origin")
-        .and_then(Value::as_str)
-        .context("Missing sky origin")?;
-    let xyz = origin
-        .split_whitespace()
-        .map(str::parse::<f32>)
-        .collect::<Result<Vec<_>, _>>()?;
+    let origin = v.get("origin").context("Missing sky origin")?;
+    let xyz = match origin {
+        Value::String(origin) => origin
+            .split_whitespace()
+            .map(str::parse::<f32>)
+            .collect::<Result<Vec<_>, _>>()?,
+        Value::Array(items) => items
+            .iter()
+            .map(|value| {
+                value
+                    .as_f64()
+                    .map(|v| v as f32)
+                    .context("Invalid sky origin")
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        _ => anyhow::bail!("Missing sky origin"),
+    };
     let scale = v
         .get("scale")
         .and_then(Value::as_f64)
@@ -104,5 +113,17 @@ mod tests {
         };
         assert_eq!(read(16).unwrap(), (Vec3::new(-8., -308., 202.), 16.));
         assert!(read(0).is_err());
+
+        // Newer prefabs can store the sky_camera origin as an array instead of a string.
+        let array = heatel::kv3::parse_text(
+            br#"{ m_entityKeyValues = [
+                { keyValues3Data = { values = {
+                    classname = "sky_camera" origin = [-8, -308, 202] scale = 16
+                } } }
+            ] }"#,
+        )
+        .unwrap()
+        .root;
+        assert_eq!(camera(&array).unwrap(), (Vec3::new(-8., -308., 202.), 16.));
     }
 }

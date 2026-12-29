@@ -80,7 +80,8 @@ fn steam_library_roots() -> Vec<PathBuf> {
 
 /// Find a game `csgo` folder containing the requested map's VPK (pak01_dir.vpk is
 /// checked separately at load time so partial installs can still validate geometry).
-fn locate(file: &Path, map: &MapDescriptor) -> Result<PathBuf> {
+fn locate(file: &Path, map_name: &str) -> Result<PathBuf> {
+    let vpk_path = format!("maps/{map_name}.vpk");
     let configured = std::env::var_os("CS2_GAME_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
@@ -89,27 +90,31 @@ fn locate(file: &Path, map: &MapDescriptor) -> Result<PathBuf> {
         candidates.push(dir.clone())
     }
     candidates.extend(file.ancestors().map(Path::to_owned));
-    candidates.extend(find_cs2_dirs(&steam_library_roots(), map));
-    if let Some(dir) = candidates
-        .into_iter()
-        .find(|d| d.join(map.vpk_path()).is_file())
-    {
+    if let Some(map) = map::descriptors().iter().find(|m| m.name == map_name) {
+        candidates.extend(find_cs2_dirs(&steam_library_roots(), map));
+    } else {
+        // Generic installed map: probe the same Steam roots without requiring a
+        // static descriptor entry.
+        let probe = map::descriptor(map_name)?;
+        candidates.extend(find_cs2_dirs(&steam_library_roots(), probe));
+    }
+    if let Some(dir) = candidates.into_iter().find(|d| d.join(&vpk_path).is_file()) {
         return Ok(dir);
     }
     if let Some(dir) = configured {
         anyhow::bail!(
             "{} was not found in CS2_GAME_DIR {} (map {}). Select the CS2 game/csgo folder containing maps/{}.vpk.",
-            map.vpk_path(),
+            vpk_path,
             dir.display(),
-            map.name,
-            map.name
+            map_name,
+            map_name
         );
     }
     anyhow::bail!(
         "Could not find {} for map {}. Select the CS2 game/csgo folder containing maps/{}.vpk or set CS2_GAME_DIR.",
-        map.vpk_path(),
-        map.name,
-        map.name
+        vpk_path,
+        map_name,
+        map_name
     )
 }
 
@@ -301,26 +306,30 @@ impl App {
         sound::stop();
         self.view = None;
         self.started = Instant::now();
-        let map = match Demo::resolve_map(&path, self.map_override.as_deref()) {
-            Ok(map) => map,
+        let map_name = match Demo::resolve_map_name(&path, self.map_override.as_deref()) {
+            Ok(name) => name,
             Err(e) => {
                 self.error = Some(format!("{e:#}"));
                 return;
             }
         };
-        let dir = match self
-            .dir
-            .clone()
-            .filter(|d| d.join(map.vpk_path()).is_file())
-        {
+        let vpk_path = format!("maps/{map_name}.vpk");
+        let dir = match self.dir.clone().filter(|d| d.join(&vpk_path).is_file()) {
             Some(dir) => dir,
-            None => match locate(&path, map) {
+            None => match locate(&path, &map_name) {
                 Ok(dir) => dir,
                 Err(e) => {
                     self.error = Some(format!("{e:#}"));
                     return;
                 }
             },
+        };
+        let map = match map::descriptor_for(&dir, &map_name) {
+            Ok(map) => map,
+            Err(e) => {
+                self.error = Some(format!("{e:#}"));
+                return;
+            }
         };
         self.dir = Some(dir.clone());
         let need_map = self.renderer.is_none() || self.loaded_map.map(|m| m.name) != Some(map.name);
@@ -470,29 +479,32 @@ impl eframe::App for App {
 }
 
 fn check_map_cli(name: &str, dir: Option<&Path>) -> Result<()> {
-    let map = map::descriptor(name)?;
+    let name = map::normalize_name(name)?;
+    let vpk_path = format!("maps/{name}.vpk");
     let dir = match dir {
         Some(dir) => {
-            if !dir.join(map.vpk_path()).is_file() {
+            if !dir.join(&vpk_path).is_file() {
                 anyhow::bail!(
-                    "Map package missing: {} (looked in {}). Choose the CS2 game/csgo folder containing maps/{}.vpk.",
-                    map.vpk_path(),
-                    dir.display(),
-                    map.name
+                    "Map package missing: {} (looked in {}). Choose the CS2 game/csgo folder containing maps/{name}.vpk.",
+                    vpk_path,
+                    dir.display()
                 );
             }
             dir.to_path_buf()
         }
-        None => find_cs2_dirs(&steam_library_roots(), map)
-            .into_iter()
-            .next()
-            .with_context(|| {
-                format!(
-                    "Could not find {} in Steam libraries. Pass --csgo <game/csgo>.",
-                    map.vpk_path()
-                )
-            })?,
+        None => {
+            let probe = map::descriptor(&name)?;
+            find_cs2_dirs(&steam_library_roots(), probe)
+                .into_iter()
+                .next()
+                .with_context(|| {
+                    format!(
+                        "Could not find {vpk_path} in Steam libraries. Pass --csgo <game/csgo>."
+                    )
+                })?
+        }
     };
+    let map = map::descriptor_for(&dir, &name)?;
     let report = World::check(&dir, map)?;
     println!(
         "Map: {} ({}) — {} (present={})",
@@ -551,15 +563,21 @@ fn check_map_cli(name: &str, dir: Option<&Path>) -> Result<()> {
         "Sky material: {:?} (cube ok={})",
         report.sky_material, report.sky_cube_ok
     );
-    println!(
-        "Radar overview: transform x={} y={} scale={} lower_below={:?}; overview metadata {}; image {:?}",
-        report.radar.x,
-        report.radar.y,
-        report.radar.scale,
-        report.radar.lower_below,
-        report.overview_resource,
-        report.radar_image
-    );
+    match report.radar {
+        Some(radar) => println!(
+            "Radar overview: transform x={} y={} scale={} lower_below={:?}; overview metadata {}; image {:?}",
+            radar.x,
+            radar.y,
+            radar.scale,
+            radar.lower_below,
+            report.overview_resource,
+            report.radar_image
+        ),
+        None => println!(
+            "Radar overview: unavailable (no parsed overview transform); overview metadata {}; image {:?}",
+            report.overview_resource, report.radar_image
+        ),
+    }
     for warning in &report.warnings {
         println!("warning: {warning}");
     }

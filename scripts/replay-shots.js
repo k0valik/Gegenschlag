@@ -7,9 +7,13 @@
 //   pnpm run replay:shots -- --demo demos/dust2.dem --player 7656119... --ticks 1000,2000
 //   pnpm run replay:shots -- --cams "mid=96342:100,200,64,0,90:PlayerName"
 //   pnpm run replay:shots -- --no-build --visible
+//   pnpm run replay:shots -- --demo other.dem --ticks 10000 --out screenshots/inferno-check
+//   pnpm run replay:shots -- --exe /path/to/dust-replay --software --out docs/screenshots/3d-check
 //
 // The viewer renders the demo's map (from maps/<map>.vpk), HUD, models and effects; it needs the
 // installed CS2 game files (auto-detected, including Snap/Flatpak) and OpenGL 4.2 + BPTC.
+// On a headless Linux host it runs the viewer through Xvfb (`replay/tools/cmp/hidden.sh`);
+// pass `--software` (or LIBGL_ALWAYS_SOFTWARE=1) when no hardware GL is available.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -35,7 +39,10 @@ function usage() {
   --size <WxH>         viewer window size (default: 1600x900)
   --out <dir>          output folder (default: screenshots/replay-<timestamp>)
   --csgo <game/csgo>   CS2 game folder (default: viewer auto-detects Steam, including Snap)
-  --no-build           use the existing target/release binary
+  --exe <path>         dust-replay binary (default: DUST_REPLAY_BIN, then CARGO_TARGET_DIR/release,
+                       target/release or replay/target/release)
+  --no-build           use the existing release binary
+  --software           set LIBGL_ALWAYS_SOFTWARE=1 (Xvfb/llvmpipe without a GPU)
   --visible            run on the current desktop instead of a hidden display
   --cinema             hide the viewer's transport bars (like CS2 demo_ui_mode 0)
   --timeout <ms>       kill the viewer after this long (default: 240000)`);
@@ -94,11 +101,22 @@ function defaultTicks(demo) {
   }
 }
 
-const exe =
-  [
-    path.join(root, 'target', 'release', binaryName(process.platform)),
-    path.join(replayDir, 'target', 'release', binaryName(process.platform))
-  ].find(file => fs.existsSync(file)) || path.join(root, 'target', 'release', binaryName(process.platform));
+const exeName = binaryName(process.platform);
+const explicitExe = argValue('--exe') || process.env.DUST_REPLAY_BIN;
+const targetDir = process.env.CARGO_TARGET_DIR;
+const exeCandidates = [
+  explicitExe,
+  targetDir ? path.join(targetDir, 'release', exeName) : null,
+  path.join(root, 'target', 'release', exeName),
+  path.join(replayDir, 'target', 'release', exeName)
+]
+  .filter(Boolean)
+  .map(file => path.resolve(file));
+const exe = exeCandidates.find(file => fs.existsSync(file)) || exeCandidates[exeCandidates.length - 1];
+if (explicitExe && !fs.existsSync(exe)) {
+  console.error(`dust-replay binary not found: ${exe}`);
+  process.exit(1);
+}
 if (!hasFlag('--no-build')) {
   const build = spawnSync('cargo', ['build', '--locked', '--release'], { cwd: replayDir, encoding: 'utf8' });
   if (build.status !== 0) {
@@ -146,6 +164,7 @@ const env = {
   ...process.env,
   DUST_SHOTS: runDir,
   DUST_MUTE: '1',
+  ...(hasFlag('--software') ? { LIBGL_ALWAYS_SOFTWARE: '1' } : {}),
   ...(ticks ? { DUST_SHOT_TICKS: ticks } : {}),
   ...(cams ? { DUST_SHOT_CAMS: cams } : {}),
   ...(cam ? { DUST_SHOT_CAM: cam } : {}),

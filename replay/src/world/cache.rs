@@ -177,7 +177,9 @@ fn key_for(dir: &Path, map: &MapDescriptor) -> Option<u64> {
     let mut h = DefaultHasher::new();
     // Bump when layout or preprocessing changes, even for equal-size vertices.
     (
-        5u32,
+        // v6: environment/2way-blend shader materials are no longer dropped from
+        // world geometry; older caches would miss those map surfaces.
+        6u32,
         size_of::<Vertex>(),
         map.name,
         dir.canonicalize().ok()?,
