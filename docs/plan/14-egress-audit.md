@@ -6,6 +6,11 @@ application code changed. Full repository scope: `src/`, `crates/`, `replay/`, `
 intentionally not audited). Core local features are defined as demo analysis/review, local 2D/3D
 replay, live economy/GSI, and local highlight generation.
 
+> **Post-audit update:** the static share page and app share-link constants now target
+> `https://k0valik.github.io/Gegenschlag/`, link to `https://github.com/k0valik/Gegenschlag`, and
+> bundle radar/OG assets locally under `docs/share/`. References below to `k0valik/demo_lab`
+> describe the audited commit `6b6ccf8`.
+
 ## Executive summary
 
 - **No telemetry, analytics, crash upload, or hidden data exfiltration was found.** `crashReporter`

@@ -13,6 +13,8 @@
   const QUAX_ORIGIN = 'https://qu.ax';
   const QUAX_BASE = `${QUAX_ORIGIN}/`;
   const SHARE_HOSTS = new Set(['k0valik.github.io']);
+  const SHARE_ORIGIN = 'https://k0valik.github.io';
+  const SHARE_REPO_PATH = '/Gegenschlag/';
   const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1']);
   const MEDIA_EXT = 'jpg|png|gif|webp|svg|mp4';
   const QUAX_FILE = new RegExp(`^q/([A-Za-z0-9]{3,16})\\.(${MEDIA_EXT})$`);
@@ -96,14 +98,19 @@
     return url.href;
   }
 
-  // The link copied by the page: the short form only on the exact deployed GitHub Pages host.
+  // The link copied by the page: the short form only on the exact deployed GitHub Pages origin and
+  // repository path (…/Gegenschlag/#<id>). Anything else keeps the page's own URL.
   function sharePageLink(locationLike, code, pick = null) {
     const loc = locationLike || {};
     const suffix = `#${code}${pick != null ? `!${pick}` : ''}`;
-    const pageBase = /^[a-z0-9]{6}$/.test(String(code || '')) && isShareHost(loc.hostname);
-    const base = pageBase
-      ? `${String(loc.origin || '')}${String(loc.pathname || '').replace(/share\/(index\.html)?$/, '')}`
-      : String(loc.href || '').split('#')[0];
+    const path = String(loc.pathname || '');
+    const deployedPath = path === `${SHARE_REPO_PATH}share/` || path === `${SHARE_REPO_PATH}share/index.html`;
+    const pageBase =
+      /^[a-z0-9]{6}$/.test(String(code || '')) &&
+      isShareHost(loc.hostname) &&
+      String(loc.origin || '') === SHARE_ORIGIN &&
+      deployedPath;
+    const base = pageBase ? `${SHARE_ORIGIN}${SHARE_REPO_PATH}` : String(loc.href || '').split('#')[0];
     return `${base}${suffix}`;
   }
 

@@ -21,8 +21,8 @@ const prodLocation = {
   hostname: 'k0valik.github.io',
   search: '',
   origin: 'https://k0valik.github.io',
-  pathname: '/demo_lab/share/',
-  href: 'https://k0valik.github.io/demo_lab/share/#abc123'
+  pathname: '/Gegenschlag/share/',
+  href: 'https://k0valik.github.io/Gegenschlag/share/#abc123'
 };
 
 test('share page host allowlist is exact (no suffix/prefix tricks, no localhost)', () => {
@@ -123,24 +123,24 @@ test('fileUrl rejects non-file references, hostile schemes/hosts and unexpected 
   }
 });
 
-test('share page links keep short GitHub Pages form only on the exact deployed host', () => {
+test('share page links keep short GitHub Pages form only on the exact deployed host and repo path', () => {
   assert.equal(
-    sharePageLink({ ...prodLocation, pathname: '/demo_lab/share/index.html' }, 'abc123'),
-    'https://k0valik.github.io/demo_lab/#abc123'
+    sharePageLink({ ...prodLocation, pathname: '/Gegenschlag/share/index.html' }, 'abc123'),
+    'https://k0valik.github.io/Gegenschlag/#abc123'
   );
-  assert.equal(sharePageLink(prodLocation, 'abc123', 2), 'https://k0valik.github.io/demo_lab/#abc123!2');
+  assert.equal(sharePageLink(prodLocation, 'abc123', 2), 'https://k0valik.github.io/Gegenschlag/#abc123!2');
   assert.equal(
     sharePageLink(
       {
         ...prodLocation,
         hostname: 'evilgithub.io',
         origin: 'https://evilgithub.io',
-        pathname: '/demo_lab/share/',
-        href: 'https://evilgithub.io/demo_lab/share/#abc123'
+        pathname: '/Gegenschlag/share/',
+        href: 'https://evilgithub.io/Gegenschlag/share/#abc123'
       },
       'abc123'
     ),
-    'https://evilgithub.io/demo_lab/share/#abc123'
+    'https://evilgithub.io/Gegenschlag/share/#abc123'
   );
   assert.equal(
     sharePageLink(
@@ -148,12 +148,12 @@ test('share page links keep short GitHub Pages form only on the exact deployed h
         ...prodLocation,
         hostname: 'k0valik.github.io.evil.example',
         origin: 'https://k0valik.github.io.evil.example',
-        pathname: '/demo_lab/share/',
-        href: 'https://k0valik.github.io.evil.example/demo_lab/share/#abc123'
+        pathname: '/Gegenschlag/share/',
+        href: 'https://k0valik.github.io.evil.example/Gegenschlag/share/#abc123'
       },
       'abc123'
     ),
-    'https://k0valik.github.io.evil.example/demo_lab/share/#abc123'
+    'https://k0valik.github.io.evil.example/Gegenschlag/share/#abc123'
   );
   assert.equal(
     sharePageLink(
@@ -168,5 +168,68 @@ test('share page links keep short GitHub Pages form only on the exact deployed h
     ),
     'http://localhost:8080/share/#abc123'
   );
-  assert.equal(sharePageLink(prodLocation, 'not-a-code'), 'https://k0valik.github.io/demo_lab/share/#not-a-code');
+  for (const pathname of ['/other-repo/share/', '/Gegenschlag/elsewhere/']) {
+    assert.equal(
+      sharePageLink({ ...prodLocation, pathname, href: `https://k0valik.github.io${pathname}#abc123` }, 'abc123'),
+      `https://k0valik.github.io${pathname}#abc123`,
+      'other paths on the share host keep their own URL'
+    );
+  }
+  assert.equal(sharePageLink(prodLocation, 'not-a-code'), 'https://k0valik.github.io/Gegenschlag/share/#not-a-code');
+});
+
+test('share page assets are bundled under docs/share and use local references', () => {
+  const root = path.join(__dirname, '..');
+  const html = fs.readFileSync(path.join(root, 'docs', 'share', 'index.html'), 'utf8');
+  const redirect = fs.readFileSync(path.join(root, 'docs', 'index.html'), 'utf8');
+
+  // OG preview and script are local app-owned files; metadata uses the new repo Pages URL.
+  for (const file of ['docs/share/og.jpg', 'docs/share/urls.js']) {
+    const stat = fs.statSync(path.join(root, file));
+    assert.ok(stat.size > 0, `${file} exists`);
+  }
+  assert.match(html, /<script src="urls\.js"><\/script>/);
+  assert.match(html, /property="og:image" content="https:\/\/k0valik\.github\.io\/Gegenschlag\/share\/og\.jpg"/);
+  assert.match(html, /property="og:url" content="https:\/\/k0valik\.github\.io\/Gegenschlag\/share\/"/);
+  assert.match(redirect, /property="og:image" content="https:\/\/k0valik\.github\.io\/Gegenschlag\/share\/og\.jpg"/);
+  assert.match(redirect, /property="og:url" content="https:\/\/k0valik\.github\.io\/Gegenschlag\/"/);
+
+  // Radar overview thumbnails are copied from the app's radar set and referenced relatively.
+  assert.match(html, /const RADAR = 'radar\/';/);
+  const maps = JSON.parse(fs.readFileSync(path.join(root, 'src', 'renderer', 'radar', 'maps.json'), 'utf8'));
+  for (const map of Object.keys(maps)) {
+    const bundled = path.join(root, 'docs', 'share', 'radar', `${map}.png`);
+    const source = path.join(root, 'src', 'renderer', 'radar', `${map}.png`);
+    assert.ok(fs.statSync(bundled).size > 0, `bundled radar/${map}.png exists`);
+    assert.equal(fs.statSync(bundled).size, fs.statSync(source).size, `radar/${map}.png matches source`);
+  }
+
+  // The share page uses system fonts only and has no old repo/raw asset references.
+  assert.doesNotMatch(html, /@import|@font-face|fonts\.googleapis|fonts\.gstatic/);
+  assert.doesNotMatch(redirect, /@import|@font-face|fonts\.googleapis|fonts\.gstatic/);
+});
+
+test('share page and gallery constants point at the Gegenschlag repo, not demo_lab', () => {
+  const root = path.join(__dirname, '..');
+  const read = rel => fs.readFileSync(path.join(root, rel), 'utf8');
+  const { PAGE_URL, SHORT_URL, isPageLink } = require('../src/lib/gallery');
+
+  assert.equal(PAGE_URL, 'https://k0valik.github.io/Gegenschlag/share/');
+  assert.equal(SHORT_URL, 'https://k0valik.github.io/Gegenschlag/');
+  assert.equal(isPageLink(PAGE_URL), true);
+  assert.equal(isPageLink(`${SHORT_URL}#a1b2c3`), true);
+  assert.equal(isPageLink('https://k0valik.github.io/demo_lab/share/#abc123'), false);
+  assert.equal(isPageLink('https://k0valik.github.io/demo_lab/#abc123'), false);
+
+  for (const rel of ['docs/share/index.html', 'docs/share/urls.js', 'docs/index.html', 'src/lib/gallery.js']) {
+    const text = read(rel);
+    assert.doesNotMatch(text, /demo_lab/, rel);
+    assert.doesNotMatch(text, /k0valik\.github\.io\/demo_lab/, rel);
+    assert.doesNotMatch(text, /github\.com\/k0valik\/demo_lab/, rel);
+    assert.doesNotMatch(text, /raw\.githubusercontent\.com\/k0valik\/demo_lab/, rel);
+  }
+  const html = read('docs/share/index.html');
+  assert.match(html, /const GITHUB = 'https:\/\/github\.com\/k0valik\/Gegenschlag';/);
+  assert.match(html, /const RADAR = 'radar\/';/);
+  assert.doesNotMatch(html, /raw\.githubusercontent\.com/);
 });
