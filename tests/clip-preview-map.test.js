@@ -52,6 +52,21 @@ function standardMapBuffer() {
   });
 }
 
+function makeAwmh({ positions, indices }) {
+  const vertexCount = positions.length / 3;
+  const triangleCount = indices.length / 3;
+  const header = Buffer.alloc(16);
+  header.write('AWMH', 0, 'ascii');
+  header.writeUInt32LE(1, 4);
+  header.writeUInt32LE(vertexCount, 8);
+  header.writeUInt32LE(triangleCount, 12);
+  const posBuf = Buffer.alloc(vertexCount * 12);
+  for (let i = 0; i < positions.length; i++) posBuf.writeFloatLE(positions[i], i * 4);
+  const idxBuf = Buffer.alloc(indices.length * 4);
+  for (let i = 0; i < indices.length; i++) idxBuf.writeUInt32LE(indices[i], i * 4);
+  return Buffer.concat([header, posBuf, idxBuf]);
+}
+
 function writeCachedMap(dir, mapName, buffer) {
   const mapDir = path.join(dir, 'maps3d', mapName);
   fs.mkdirSync(mapDir, { recursive: true });
@@ -430,6 +445,155 @@ test('local map loader returns structured fallbacks for missing/corrupt/empty fi
   assert.equal(loaded.blockout.stats.mapName, 'de_mirage');
 });
 
+test('AWMH geometry grounds the rendered scene and synthetic fallback grounds multi-level players', () => {
+  const geometry = makeAwmh({
+    positions: [-300, -300, 0, 300, -300, 0, 300, 300, 0, -300, 300, 0, 300, -300, 0, 300, 300, 0, 300, 300, 180],
+    indices: [0, 1, 2, 0, 2, 3, 4, 5, 6]
+  });
+  const parsed = ClipPreviewMap.parseAwmhMap(geometry, { maxTriangles: 10 });
+  const blockout = {
+    kind: 'local-mesh',
+    walls: [],
+    stats: parsed.stats,
+    triangles: parsed.triangles
+  };
+  const plan = samplePlan();
+  plan.frames[0].players = [
+    { steamid: P1, name: 'POV One', team: 'T', alive: true, health: 100, x: 30, y: 0, z: 0, isPov: true },
+    { steamid: '76561190000000009', name: 'Mate', team: 'T', alive: true, health: 100, x: 80, y: 20, z: 0, isPov: false }
+  ];
+  const scene = ClipPreviewRender.prepareScene(plan, {
+    width: 720,
+    height: 405,
+    mapProvider: { resolve: () => blockout }
+  });
+  assert.equal(scene.hasMesh, true);
+  assert.equal(scene.floorLevels.length, 0, 'mesh floors replace synthetic grid levels');
+  const computed = ClipPreviewRender.computeFrameScene(plan, plan.frames[0], {
+    width: 720,
+    height: 405,
+    scene
+  });
+  assert.equal(computed.players.length, 2);
+  const mate = computed.players.find(p => p.steamid === '76561190000000009');
+  assert.equal(mate.feet.x > 0 && mate.feet.y > 0, true);
+  assert.ok(mate.shadow && mate.shadow.length === 12, 'ground contact shadow is projected around feet');
+  const svg = ClipPreviewRender.renderFrameSvg(plan, plan.frames[0], {
+    width: 720,
+    height: 405,
+    showMinimap: false,
+    scene
+  });
+  assert.ok(svg.includes('LOCAL MESH'));
+  assert.ok(svg.includes('player-shadow'), 'players draw a contact shadow on the floor');
+
+  const multiPlan = samplePlan();
+  multiPlan.frames[0].players = [
+    { steamid: P1, name: 'Lower', team: 'T', alive: true, health: 100, x: 0, y: 0, z: 0, isPov: true },
+    { steamid: '76561190000000009', name: 'Upper', team: 'CT', alive: true, health: 100, x: 200, y: 0, z: 400, isPov: false }
+  ];
+  const synthetic = ClipPreviewRender.prepareScene(multiPlan, { width: 720, height: 405 });
+  assert.equal(synthetic.hasMesh, false);
+  assert.ok(synthetic.floorLevels.includes(-4), 'lower synthetic floor level follows player feet');
+  assert.ok(synthetic.floorLevels.includes(396), 'upper synthetic floor level follows player feet');
+  const syntheticFrame = ClipPreviewRender.computeFrameScene(multiPlan, multiPlan.frames[0], {
+    width: 720,
+    height: 405,
+    scene: synthetic
+  });
+  assert.ok(syntheticFrame.gridSegments.length > 4, 'multi-level synthetic floor grid renders');
+});
+
+test('AWMH geometry parser loads floors/walls, rejects corrupt data and focuses local triangles', t => {
+  const positions = [
+    // local floor (z=0)
+    -100, -100, 0, 100, -100, 0, 100, 100, 0, -100, 100, 0,
+    // local vertical wall at x=100
+    100, -100, 0, 100, 100, 0, 100, 100, 120, 100, -100, 120,
+    // huge distant floor triangle far away, must be skipped when focus is local
+    5000, 5000, 0, 7000, 5000, 0, 7000, 7000, 0
+  ];
+  const indices = [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 8, 9, 10];
+  const buffer = makeAwmh({ positions, indices });
+  const parsed = ClipPreviewMap.parseAwmhMap(buffer, { maxTriangles: 10 });
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.format, 'AWMH');
+  assert.equal(parsed.vertexCount, 11);
+  assert.equal(parsed.triangleCount, 5);
+  assert.equal(parsed.triangles.length, 5);
+  assert.equal(parsed.stats.sampled, false);
+  assert.equal(parsed.stats.hasColors, false);
+  assert.ok(parsed.triangles[0].normal[2] > 0.9, 'floor winding normal points up');
+  assert.equal(parsed.triangles[0].color, '#848670', 'horizontal floor gets a warm floor color');
+  assert.notEqual(parsed.triangles[2].color, parsed.triangles[0].color, 'vertical wall gets a wall color');
+
+  const focused = ClipPreviewMap.parseAwmhMap(buffer, {
+    maxTriangles: 10,
+    focus: { minX: -300, maxX: 300, minY: -300, maxY: 300, minZ: -100, maxZ: 200 }
+  });
+  assert.equal(focused.ok, true);
+  assert.equal(focused.stats.focusApplied, true);
+  assert.equal(focused.stats.sampleStrategy, 'focus-all');
+  assert.ok(
+    focused.triangles.every(tri => tri.points.every(p => Math.abs(p[0]) <= 100 && Math.abs(p[1]) <= 100)),
+    'focus sampling keeps local floor/walls and excludes distant geometry'
+  );
+  const deterministic = ClipPreviewMap.parseAwmhMap(buffer, {
+    maxTriangles: 10,
+    focus: { minX: -300, maxX: 300, minY: -300, maxY: 300, minZ: -100, maxZ: 200 }
+  });
+  assert.deepEqual(focused.triangles, deterministic.triangles);
+
+  assert.equal(ClipPreviewMap.parseAwmhMap(Buffer.alloc(8)).code, 'truncated_header');
+  assert.equal(ClipPreviewMap.parseAwmhMap(Buffer.from('NOPE' + '\0'.repeat(12))).code, 'invalid_magic');
+  const badVersion = Buffer.from(buffer);
+  badVersion.writeUInt32LE(9, 4);
+  assert.equal(ClipPreviewMap.parseAwmhMap(badVersion).code, 'unsupported_version');
+  const badIndex = makeAwmh({ positions, indices: [0, 1, 99, 0, 2, 3, 4, 5, 6, 4, 6, 7, 0, 1, 2] });
+  assert.equal(ClipPreviewMap.parseAwmhMap(badIndex).code, 'invalid_index');
+  const truncated = buffer.subarray(0, buffer.length - 4);
+  assert.equal(ClipPreviewMap.parseAwmhMap(truncated).code, 'truncated');
+  const empty = Buffer.alloc(16);
+  empty.write('AWMH', 0, 'ascii');
+  empty.writeUInt32LE(1, 4);
+  assert.equal(ClipPreviewMap.parseAwmhMap(empty).code, 'empty_map');
+});
+
+test('map loader prefers map.bin, falls back to cached AWMH geometry and stays bounded', t => {
+  const dir = tempDir(t);
+  const mapsRoot = path.join(dir, 'maps3d');
+  const geometryRoot = path.join(dir, 'geometry');
+  fs.mkdirSync(geometryRoot, { recursive: true });
+  const floor = makeAwmh({
+    positions: [-50, -50, 0, 50, -50, 0, 50, 50, 0],
+    indices: [0, 1, 2]
+  });
+  fs.writeFileSync(path.join(geometryRoot, 'de_nuke.mesh'), floor);
+
+  const fallback = ClipPreviewMap.loadLocalMapBlockout({ mapName: 'de_nuke', mapsRoot, geometryRoot });
+  assert.equal(fallback.ok, true);
+  assert.equal(fallback.format, 'AWMH');
+  assert.equal(fallback.mapName, 'de_nuke');
+  assert.equal(fallback.blockout.kind, 'local-mesh');
+  assert.equal(fallback.blockout.stats.source, 'geometry-cache');
+  assert.equal(fallback.blockout.stats.vertices, 3);
+  assert.equal(fallback.blockout.stats.renderedTriangles, 1);
+
+  writeCachedMap(dir, 'de_nuke', standardMapBuffer());
+  const preferred = ClipPreviewMap.loadLocalMapBlockout({ mapName: 'de_nuke', mapsRoot, geometryRoot });
+  assert.equal(preferred.ok, true);
+  assert.equal(preferred.format, 'S3D2', 'explicit maps3d/map.bin still wins over AWMH fallback');
+
+  fs.writeFileSync(path.join(geometryRoot, 'de_dust2.mesh'), Buffer.from('bad'));
+  const corrupt = ClipPreviewMap.loadLocalMapBlockout({ mapName: 'de_dust2', mapsRoot, geometryRoot });
+  assert.equal(corrupt.ok, false);
+  assert.equal(corrupt.status, 'invalid');
+  assert.equal(corrupt.code, 'truncated_header');
+  assert.equal(ClipPreviewMap.resolveGeometryPath('../de_nuke', { root: geometryRoot }).mapName, 'de_nuke');
+  assert.equal(ClipPreviewMap.resolveGeometryPath('', { root: geometryRoot }).code, 'invalid_map_name');
+  assert.equal(ClipPreviewMap.resolveGeometryPath('de_nuke', { root: null }).code, 'geometry_root_missing');
+});
+
 test('local mesh provider renders colored, depth-sorted, clipped and bounded triangles deterministically', t => {
   const dir = tempDir(t);
   writeCachedMap(dir, 'de_mirage', standardMapBuffer());
@@ -585,6 +749,7 @@ test('preview plans add localized map notices for loaded, missing and invalid ca
   const loadedNotice = loadedPlan.notices.find(n => n.code === 'local_map_loaded');
   assert.ok(loadedNotice);
   assert.equal(loadedNotice.params.map, 'de_mirage');
+  assert.equal(loadedNotice.params.source, 'map.bin');
   assert.equal(loadedNotice.params.vertices, 6);
   assert.equal(loadedNotice.params.triangles, 2);
   assert.ok(!loadedPlan.notices.some(n => n.code === 'synthetic_map'));

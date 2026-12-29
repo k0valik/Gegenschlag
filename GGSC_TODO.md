@@ -111,8 +111,12 @@ Track this as a follow-up to the live-economy stabilization work.
       LRU (20 entries / ~48 MB); no disk persistence, so previews regenerate after restart. Cancelling,
       preset edits and queue clears stop pending work while completed previews stay cached; queued
       Preview opens reuse cached plans/prepared scenes/radar context.
-- [ ] Review the upgraded Clip Preview visually in Electron on real demos/maps and tune synthetic
+- [x] Review the upgraded Clip Preview visually in Electron on real demos/maps and tune synthetic
       blockout fallback/occlusion if needed before considering the in-app preview complete.
+      Rebalanced the modal (large 2D pane, summary/warnings beneath), added cached AWMH geometry
+      fallback/grounding/contact shadows, on-screen map/round/player/preset/camera/callout context,
+      and a focused headless capture script (`scripts/screenshots-clip-preview.js`, sample shots in
+      `docs/screenshots/clip-preview/`).
 
 ## Highlights / review calibration (deferred)
 

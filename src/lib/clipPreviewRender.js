@@ -258,6 +258,29 @@ const ClipPreviewRender = (() => {
     };
   }
 
+  // Distinct floor heights in the synthetic blockout so multi-level maps (Nuke, Vertigo) do not
+  // draw every player floating above one global plane. Real meshes use their own floor geometry.
+  function syntheticFloorLevels(plan, stats) {
+    const levels = [];
+    for (const frame of plan?.frames || []) {
+      for (const p of frame?.players || []) {
+        const z = Number(p?.z);
+        if (!Number.isFinite(z)) continue;
+        let cluster = levels.find(level => Math.abs(level.min - z) <= 96);
+        if (!cluster) {
+          cluster = { min: z, max: z };
+          levels.push(cluster);
+        } else {
+          cluster.min = Math.min(cluster.min, z);
+          cluster.max = Math.max(cluster.max, z);
+        }
+      }
+    }
+    if (!levels.length) return [stats.floorZ];
+    const out = [...new Set(levels.map(level => Math.round(level.min - 4)))].sort((a, b) => a - b);
+    return out.length ? out.slice(0, 3) : [stats.floorZ];
+  }
+
   // Map/mesh provider seam: the local MVP starts from the deterministic synthetic blockout.
   // A future local CS2 map provider can be passed as options.mapProvider/{resolve} without
   // touching the frame/camera/renderer code. No game assets are bundled or downloaded here.
@@ -448,6 +471,7 @@ const ClipPreviewRender = (() => {
       ];
     const customWalls = Array.isArray(blockout.walls) && blockout.walls.length > 0;
     const syntheticBoxes = !hasMesh && !customWalls ? syntheticCoverBoxes(plan, stats) : [];
+    const floorLevels = hasMesh ? [] : syntheticFloorLevels(plan, stats);
     const occluderBoxes = syntheticBoxes.map(box => ({ ...box }));
     for (const wall of customWalls ? walls : []) {
       if (!Array.isArray(wall) || wall.length < 2) continue;
@@ -473,6 +497,7 @@ const ClipPreviewRender = (() => {
       walls,
       syntheticBoxes,
       occluderBoxes,
+      floorLevels,
       floorZ: stats.floorZ
     };
   }
@@ -536,9 +561,9 @@ const ClipPreviewRender = (() => {
     return false;
   }
 
-  function gridSegments(proj, stats) {
+  function gridSegments(proj, stats, floorZ = stats.floorZ) {
     const segments = [];
-    const z = stats.floorZ;
+    const z = floorZ;
     for (let x = stats.x0; x <= stats.x1; x += GRID_STEP) {
       const seg = proj.projectSegment([x, stats.y0, z], [x, stats.y1, z]);
       if (seg) segments.push(seg);
@@ -637,13 +662,25 @@ const ClipPreviewRender = (() => {
         };
       }
     }
+    const shadowPoints = [];
+    let shadowOk = true;
+    for (let i = 0; i < 12; i++) {
+      const angle = (Math.PI * 2 * i) / 12;
+      const sp = proj.project([x + Math.cos(angle) * 24, y + Math.sin(angle) * 24, z + 0.8]);
+      if (!sp) {
+        shadowOk = false;
+        break;
+      }
+      shadowPoints.push(sp);
+    }
+    const shadow = shadowOk && shadowPoints.length >= 3 ? shadowPoints : null;
     const labelFont = clamp(bodyHeight * 0.18, 8.5, 12.5) * clamp(scale, 0.85, 1.5);
     const barW = clamp(bodyHeight * 0.55, 14, 42) * scale;
     const barH = clamp(3.2 * scale, 2, 4.5);
     const barY = headTop.y - Math.max(headRadius, 2) - 5 * scale;
     const labelY = barY - 4 * scale;
     const hp = clamp(Number(player.health) || 0, 0, 100) / 100;
-    const bbox = bboxOf([...body, { x: headCenter.x, y: headCenter.y }, ...(arrow ? arrow.head : [])]);
+    const bbox = bboxOf([...body, { x: headCenter.x, y: headCenter.y }, ...(arrow ? arrow.head : []), ...(shadow || [])]);
     if (screenOffscreen(bbox, width, height, 60 * scale)) return null;
     return {
       kind: 'player',
@@ -661,6 +698,7 @@ const ClipPreviewRender = (() => {
       headTop,
       feet,
       arrow,
+      shadow,
       bodyHeight,
       bodyWidth,
       health: {
@@ -811,7 +849,11 @@ const ClipPreviewRender = (() => {
       stats,
       proj,
       camera,
-      gridSegments: scene.hasMesh ? [] : gridSegments(proj, stats),
+      gridSegments: scene.hasMesh
+        ? []
+        : (Array.isArray(scene.floorLevels) && scene.floorLevels.length ? scene.floorLevels : [stats.floorZ]).flatMap(level =>
+            gridSegments(proj, stats, level)
+          ),
       geometryPolys,
       players,
       markers,
@@ -823,6 +865,10 @@ const ClipPreviewRender = (() => {
     const parts = [];
     const alpha = item.alpha;
     const color = item.color;
+    if (item.shadow && item.shadow.length >= 3) {
+      const d = item.shadow.map((p, i) => `${i ? 'L' : 'M'}${round(p.x)} ${round(p.y)}`).join('') + 'Z';
+      parts.push(`<path class="player-shadow" d="${d}" fill="#02060b" fill-opacity="${round(clamp(0.46 * alpha, 0.08, 0.5), 2)}"/>`);
+    }
     if (item.arrow) {
       const [a, b] = item.arrow.line;
       const [h0, h1, h2] = item.arrow.head;
@@ -1007,7 +1053,7 @@ const ClipPreviewRender = (() => {
     const badgeTextX = badgeX + badgeW / 2;
     parts.push(
       `<g class="hud"><rect x="0" y="0" width="${width}" height="${round(barH)}" fill="#050b12" fill-opacity="0.68"/>` +
-        `<text x="${round(12 * scale)}" y="${round(15 * scale)}" font-family="system-ui,Segoe UI,sans-serif" font-size="${round(11 * scale)}" font-weight="700" fill="#e6eef8">${esc(plan.map || 'unknown')} · ${esc(camMode)}${esc(requested)} · ${esc(phase)}</text>` +
+        `<text x="${round(12 * scale)}" y="${round(15 * scale)}" font-family="system-ui,Segoe UI,sans-serif" font-size="${round(11 * scale)}" font-weight="700" fill="#e6eef8">${esc(plan.map || 'unknown')}${Number.isFinite(Number(plan.round)) ? ` · R${esc(plan.round)}` : ''} · ${esc(camMode)}${esc(requested)} · ${esc(phase)}</text>` +
         `<text x="${round(12 * scale)}" y="${round(28 * scale)}" font-family="system-ui,Segoe UI,sans-serif" font-size="${round(9.5 * scale)}" fill="#9db4cd">${esc(presetName)} · ${timeSec.toFixed(2)}s / ${durationSec.toFixed(2)}s · frame ${(frame?.index ?? 0) + 1}/${frame?.frameCount ?? plan.frameCount ?? 0}</text>` +
         `<rect x="${round(badgeX)}" y="${round(7 * scale)}" width="${round(badgeW)}" height="${round(19 * scale)}" rx="${round(5 * scale)}" fill="${warnCount ? '#7a3a1c' : '#1a3248'}" fill-opacity="0.9"/>` +
         `<text x="${round(badgeTextX)}" y="${round(20 * scale)}" text-anchor="middle" font-family="system-ui,Segoe UI,sans-serif" font-size="${round(9 * scale)}" font-weight="700" fill="${warnCount ? '#ffd3a8' : '#b9d7f2'}">${esc(hudBadge)}</text></g>`
@@ -1039,6 +1085,16 @@ const ClipPreviewRender = (() => {
   function paintPlayer(ctx, item) {
     const alpha = item.alpha;
     const color = item.color;
+    if (item.shadow && item.shadow.length >= 3) {
+      ctx.globalAlpha = clamp(0.46 * alpha, 0.08, 0.5);
+      ctx.fillStyle = '#02060b';
+      ctx.beginPath();
+      ctx.moveTo(item.shadow[0].x, item.shadow[0].y);
+      for (let i = 1; i < item.shadow.length; i++) ctx.lineTo(item.shadow[i].x, item.shadow[i].y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
     if (item.arrow) {
       const [a, b] = item.arrow.line;
       const [h0, h1, h2] = item.arrow.head;

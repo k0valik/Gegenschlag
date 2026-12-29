@@ -951,6 +951,7 @@ const ClipPreview = (() => {
     preset = null,
     clipTiming = null,
     mapStatus = null,
+    context = null,
     options = {}
   } = {}) {
     void clipTiming;
@@ -974,6 +975,7 @@ const ClipPreview = (() => {
           'local_map_loaded',
           {
             map: resolvedMapStatus.mapName || map || 'unknown',
+            source: resolvedMapStatus.format || 'map.bin',
             vertices: Number.isFinite(Number(mapStats.vertices)) ? Number(mapStats.vertices) : 0,
             triangles: Number.isFinite(Number(mapStats.renderedTriangles))
               ? Number(mapStats.renderedTriangles)
@@ -981,7 +983,7 @@ const ClipPreview = (() => {
                 ? Number(mapStats.triangles)
                 : 0
           },
-          'Local cached CS2 map mesh loaded from map.bin.'
+          'Local cached CS2 map mesh loaded.'
         )
       );
     } else {
@@ -1098,7 +1100,7 @@ const ClipPreview = (() => {
     if (cameraSpec && !cameraPlan.used) {
       warnings.push(warning('camera_fallback_pov', { mode: cameraSpec.mode }, 'camera preset fell back to POV for the preview'));
     }
-    if (anchorsRaw?.geometryPath && anchors?.geometryPath) {
+    if (anchorsRaw?.geometryPath && anchors?.geometryPath && mapStatusKind !== 'loaded') {
       notices.push(warning('geometry_cached', null, 'cached map geometry is present; preview still uses the synthetic blockout map.'));
     }
 
@@ -1365,6 +1367,13 @@ const ClipPreview = (() => {
       effects,
       camera: preset?.camera && typeof preset.camera === 'object' ? { ...preset.camera } : null
     };
+    const contextText = value => (typeof value === 'string' && value.trim() ? value.trim().slice(0, 64) : null);
+    const roundNum = Number.isFinite(Number(highlight?.round)) ? Number(highlight.round) : null;
+    const previewContext = {
+      location: contextText(context?.location) || contextText(highlight?.place),
+      targetLocation: contextText(context?.targetLocation) || contextText(context?.victimLocation),
+      room: contextText(context?.room)
+    };
 
     return {
       version: PREVIEW_VERSION,
@@ -1372,7 +1381,9 @@ const ClipPreview = (() => {
       previewOnly: true,
       approximate: true,
       map: map || 'unknown',
+      round: roundNum,
       tickrate,
+      context: previewContext,
       clip: {
         startTick,
         endTick,

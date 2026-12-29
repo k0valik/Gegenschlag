@@ -21,6 +21,8 @@ const path = require('path');
 
 const S3D2_MAGIC = 'S3D2';
 const S3D1_MAGIC = 'S3D1';
+const AWMH_MAGIC = 'AWMH';
+const AWMH_VERSION = 1;
 // Sized for real CS2 maps with headroom while keeping a defensive ceiling against
 // corrupt/oversized files. Validated local exports: de_dust2 ~4.4M vertices / 13.6M indices /
 // 136 MiB; de_inferno ~8.4M vertices / 25.3M indices / 257 MiB; de_ancient ~6.7M / 24.1M /
@@ -141,6 +143,92 @@ function resolveMapFile(rawMap, { root = null } = {}) {
   };
 }
 
+function resolveGeometryPath(rawMap, { root = null } = {}) {
+  if (typeof root !== 'string' || !root.trim()) {
+    return failure('geometry_root_missing', 'A local geometry cache folder is required (no network fallback).', {
+      status: 'unavailable',
+      mapName: null,
+      root: null,
+      path: null,
+      relativePath: null
+    });
+  }
+  const normalized = normalizeMapName(rawMap);
+  if (!normalized.ok) {
+    return failure(normalized.code, `Invalid map name "${String(rawMap ?? '')}".`, {
+      status: 'invalid',
+      mapName: null,
+      root: null,
+      path: null,
+      relativePath: null
+    });
+  }
+  const rootPath = path.resolve(root);
+  const relativePath = path.join(`${normalized.mapName}.mesh`);
+  const candidate = path.resolve(rootPath, relativePath);
+  const rel = path.relative(rootPath, candidate);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return failure('unsafe_map_path', 'Resolved geometry path escaped the local cache folder.', {
+      status: 'invalid',
+      mapName: normalized.mapName,
+      root: rootPath,
+      path: null,
+      relativePath: null
+    });
+  }
+  return {
+    ok: true,
+    code: null,
+    status: 'resolved',
+    mapName: normalized.mapName,
+    root: rootPath,
+    path: candidate,
+    relativePath
+  };
+}
+
+function resolveGeometryFile(rawMap, { root = null } = {}) {
+  const resolved = resolveGeometryPath(rawMap, { root });
+  if (!resolved.ok) return resolved;
+  let stat;
+  try {
+    stat = fs.statSync(resolved.path);
+  } catch {
+    return {
+      ok: false,
+      code: 'map_missing',
+      message: `No cached geometry mesh for "${resolved.mapName}" under ${resolved.root}.`,
+      status: 'missing',
+      mapName: resolved.mapName,
+      root: resolved.root,
+      path: null,
+      relativePath: resolved.relativePath
+    };
+  }
+  if (!stat.isFile()) {
+    return {
+      ok: false,
+      code: 'map_missing',
+      message: `Cached geometry entry for "${resolved.mapName}" is not a file.`,
+      status: 'missing',
+      mapName: resolved.mapName,
+      root: resolved.root,
+      path: null,
+      relativePath: resolved.relativePath
+    };
+  }
+  return {
+    ok: true,
+    code: null,
+    status: 'found',
+    mapName: resolved.mapName,
+    root: resolved.root,
+    path: resolved.path,
+    relativePath: resolved.relativePath,
+    bytes: stat.size
+  };
+}
+
 function typedView(buffer, byteOffset, length, Type) {
   const bytes = length * Type.BYTES_PER_ELEMENT;
   const absolute = buffer.byteOffset + byteOffset;
@@ -185,27 +273,29 @@ function faceNormal(p0, p1, p2) {
 // Real CS2 maps contain millions of tiny triangles; choosing the largest surfaces keeps walls,
 // floors and silhouettes readable in the 1200-triangle blockout budget. Ties prefer the earlier
 // triangle index; the returned triangle indices are sorted ascending for deterministic output.
-function selectSampleTriangleIndices(positions, indices, totalTriangles, sampleCount) {
-  if (sampleCount >= totalTriangles) return null; // caller uses every triangle in order
-  const areaSq = triIndex => {
-    const o = triIndex * 3;
-    const a = indices[o] * 3;
-    const b = indices[o + 1] * 3;
-    const c = indices[o + 2] * 3;
-    const ax = positions[a];
-    const ay = positions[a + 1];
-    const az = positions[a + 2];
-    const ux = positions[b] - ax;
-    const uy = positions[b + 1] - ay;
-    const uz = positions[b + 2] - az;
-    const vx = positions[c] - ax;
-    const vy = positions[c + 1] - ay;
-    const vz = positions[c + 2] - az;
-    const cx = uy * vz - uz * vy;
-    const cy = uz * vx - ux * vz;
-    const cz = ux * vy - uy * vx;
-    return cx * cx + cy * cy + cz * cz;
-  };
+function triangleAreaSq(positions, indices, triIndex) {
+  const o = triIndex * 3;
+  const a = indices[o] * 3;
+  const b = indices[o + 1] * 3;
+  const c = indices[o + 2] * 3;
+  const ax = positions[a];
+  const ay = positions[a + 1];
+  const az = positions[a + 2];
+  const ux = positions[b] - ax;
+  const uy = positions[b + 1] - ay;
+  const uz = positions[b + 2] - az;
+  const vx = positions[c] - ax;
+  const vy = positions[c + 1] - ay;
+  const vz = positions[c + 2] - az;
+  const cx = uy * vz - uz * vy;
+  const cy = uz * vx - ux * vz;
+  const cz = ux * vy - uy * vx;
+  return cx * cx + cy * cy + cz * cz;
+}
+
+function selectLargestFromCandidates(positions, indices, candidates, totalTriangles, sampleCount) {
+  const available = candidates ? candidates.length : totalTriangles;
+  if (sampleCount >= available) return candidates ? [...candidates].sort((a, b) => a - b) : null;
   // Min-heap whose root is the worst kept candidate (smallest area, then largest triangle index).
   const heapArea = new Float64Array(sampleCount);
   const heapTri = new Uint32Array(sampleCount);
@@ -228,13 +318,15 @@ function selectSampleTriangleIndices(positions, indices, totalTriangles, sampleC
       i = worst;
     }
   };
-  for (let t = 0; t < sampleCount; t++) {
-    heapArea[t] = areaSq(t);
-    heapTri[t] = t;
+  for (let slot = 0; slot < sampleCount; slot++) {
+    const t = candidates ? candidates[slot] : slot;
+    heapArea[slot] = triangleAreaSq(positions, indices, t);
+    heapTri[slot] = t;
   }
   for (let i = (sampleCount >> 1) - 1; i >= 0; i--) siftDown(i);
-  for (let t = sampleCount; t < totalTriangles; t++) {
-    const area = areaSq(t);
+  for (let slot = sampleCount; slot < available; slot++) {
+    const t = candidates ? candidates[slot] : slot;
+    const area = triangleAreaSq(positions, indices, t);
     if (area > heapArea[0] || (area === heapArea[0] && t < heapTri[0])) {
       heapArea[0] = area;
       heapTri[0] = t;
@@ -242,6 +334,51 @@ function selectSampleTriangleIndices(positions, indices, totalTriangles, sampleC
     }
   }
   return Array.from(heapTri).sort((a, b) => a - b);
+}
+
+function selectSampleTriangleIndices(positions, indices, totalTriangles, sampleCount) {
+  if (sampleCount >= totalTriangles) return null; // caller uses every triangle in order
+  return selectLargestFromCandidates(positions, indices, null, totalTriangles, sampleCount);
+}
+
+function normalizeFocus(focus) {
+  if (!focus || typeof focus !== 'object' || Array.isArray(focus)) return null;
+  const minX = Number(focus.minX);
+  const maxX = Number(focus.maxX);
+  const minY = Number(focus.minY);
+  const maxY = Number(focus.maxY);
+  const minZ = Number(focus.minZ);
+  const maxZ = Number(focus.maxZ);
+  if (![minX, maxX, minY, maxY, minZ, maxZ].every(Number.isFinite)) return null;
+  if (minX > maxX || minY > maxY || minZ > maxZ) return null;
+  return { minX, maxX, minY, maxY, minZ, maxZ };
+}
+
+// Bounded deterministic candidates near the clip action (centroid inside the focus box) so local
+// walls/floors win over huge far-away surfaces in the 1200-triangle preview budget.
+function focusedTriangleCandidates(positions, indices, totalTriangles, focus) {
+  const box = normalizeFocus(focus);
+  if (!box) return null;
+  const out = [];
+  for (let t = 0; t < totalTriangles; t++) {
+    const o = t * 3;
+    const ia = indices[o] * 3;
+    const ib = indices[o + 1] * 3;
+    const ic = indices[o + 2] * 3;
+    const cx = (positions[ia] + positions[ib] + positions[ic]) / 3;
+    const cy = (positions[ia + 1] + positions[ib + 1] + positions[ic + 1]) / 3;
+    const cz = (positions[ia + 2] + positions[ib + 2] + positions[ic + 2]) / 3;
+    if (cx < box.minX || cx > box.maxX || cy < box.minY || cy > box.maxY || cz < box.minZ || cz > box.maxZ) continue;
+    out.push(t);
+  }
+  return out;
+}
+
+function geometryTriangleColor(normal) {
+  const nz = Math.abs(Number(normal?.[2]) || 0);
+  if (nz >= 0.68) return '#848670';
+  if (Math.abs(Number(normal?.[0]) || 0) >= Math.abs(Number(normal?.[1]) || 0)) return '#6c8aa4';
+  return '#64829d';
 }
 
 function parseCompactMap(input, options = {}) {
@@ -327,8 +464,16 @@ function parseCompactMap(input, options = {}) {
   }
 
   const totalTriangles = indexCount / 3;
-  const sampleCount = Math.min(totalTriangles, maxTriangles);
-  const selected = selectSampleTriangleIndices(positions, indices, totalTriangles, sampleCount);
+  // Preserve the exact legacy compact-map behavior when no focus is supplied; a focus only narrows
+  // the deterministic largest-area candidate pool.
+  const focusBox = normalizeFocus(options.focus);
+  const focusCandidates = focusBox ? focusedTriangleCandidates(positions, indices, totalTriangles, focusBox) : null;
+  const focusApplied = !!(focusCandidates && focusCandidates.length);
+  const availableTriangles = focusApplied ? focusCandidates.length : totalTriangles;
+  const sampleCount = Math.min(availableTriangles, maxTriangles);
+  const selected = focusApplied
+    ? selectLargestFromCandidates(positions, indices, focusCandidates, totalTriangles, sampleCount)
+    : selectSampleTriangleIndices(positions, indices, totalTriangles, sampleCount);
   const triangles = new Array(sampleCount);
   for (let s = 0; s < sampleCount; s++) {
     const triIndex = selected ? selected[s] : s;
@@ -377,8 +522,15 @@ function parseCompactMap(input, options = {}) {
     indices: indexCount,
     triangles: totalTriangles,
     renderedTriangles: sampleCount,
-    sampled: totalTriangles > sampleCount,
-    sampleStrategy: selected ? 'largest-area' : 'all',
+    sampled: sampleCount < totalTriangles,
+    sampleStrategy: focusApplied
+      ? focusCandidates.length > sampleCount
+        ? 'focus-largest-area'
+        : 'focus-all'
+      : selected
+        ? 'largest-area'
+        : 'all',
+    focusApplied,
     hasColors,
     bytes: buffer.length,
     bounds,
@@ -412,6 +564,163 @@ function parseCompactMap(input, options = {}) {
   };
 }
 
+function parseAwmhMap(input, options = {}) {
+  const maxFileBytes = Number(options.maxFileBytes) > 0 ? Number(options.maxFileBytes) : DEFAULT_MAX_FILE_BYTES;
+  const maxVertices = Number(options.maxVertices) > 0 ? Number(options.maxVertices) : DEFAULT_MAX_VERTICES;
+  const maxIndices = Number(options.maxIndices) > 0 ? Number(options.maxIndices) : DEFAULT_MAX_INDICES;
+  const requestedSample = Number(options.maxTriangles) > 0 ? Math.trunc(Number(options.maxTriangles)) : DEFAULT_MAX_SAMPLE_TRIANGLES;
+  const maxTriangles = clamp(requestedSample, 1, MAX_SAMPLE_TRIANGLES_LIMIT);
+
+  let buffer;
+  if (Buffer.isBuffer(input)) buffer = input;
+  else if (input instanceof Uint8Array) buffer = Buffer.from(input.buffer, input.byteOffset, input.byteLength);
+  else if (input instanceof ArrayBuffer) buffer = Buffer.from(input);
+  else return failure('invalid_input', 'Geometry data must be a Buffer or Uint8Array.');
+
+  if (buffer.length > maxFileBytes) {
+    return failure('file_too_large', `Geometry file is ${buffer.length} bytes (limit ${maxFileBytes}).`);
+  }
+  if (buffer.length < 16) return failure('truncated_header', 'Geometry file is shorter than the 16-byte header.');
+  const magic = buffer.toString('ascii', 0, 4);
+  if (magic !== AWMH_MAGIC) return failure('invalid_magic', `Unknown geometry file magic "${magic}".`);
+  const version = buffer.readUInt32LE(4);
+  if (version !== AWMH_VERSION) {
+    return failure('unsupported_version', `Unsupported geometry version ${version}.`);
+  }
+  const vertexCount = buffer.readUInt32LE(8);
+  const totalTriangles = buffer.readUInt32LE(12);
+  const indexCount = totalTriangles * 3;
+  if (vertexCount > maxVertices) {
+    return failure('too_many_vertices', `Geometry has ${vertexCount} vertices (limit ${maxVertices}).`);
+  }
+  if (indexCount > maxIndices) {
+    return failure('too_many_indices', `Geometry has ${indexCount} indices (limit ${maxIndices}).`);
+  }
+  if (vertexCount === 0 || totalTriangles === 0) return failure('empty_map', 'Geometry file has no geometry.');
+  const posOffset = 16;
+  const idxOffset = posOffset + vertexCount * 12;
+  const need = idxOffset + indexCount * 4;
+  if (!Number.isSafeInteger(need) || buffer.length < need) {
+    return failure('truncated', `Geometry file is truncated (${buffer.length} bytes, expected ${need}).`);
+  }
+
+  const positions = typedView(buffer, posOffset, vertexCount * 3, Float32Array);
+  const indices = typedView(buffer, idxOffset, indexCount, Uint32Array);
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  for (let v = 0; v < vertexCount; v++) {
+    const o = v * 3;
+    const x = positions[o];
+    const y = positions[o + 1];
+    const z = positions[o + 2];
+    if (
+      !Number.isFinite(x) ||
+      !Number.isFinite(y) ||
+      !Number.isFinite(z) ||
+      Math.abs(x) > COORD_LIMIT ||
+      Math.abs(y) > COORD_LIMIT ||
+      Math.abs(z) > COORD_LIMIT
+    ) {
+      return failure('invalid_position', `Geometry vertex ${v} has an invalid position.`);
+    }
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (z < minZ) minZ = z;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+    if (z > maxZ) maxZ = z;
+  }
+  for (let k = 0; k < indexCount; k++) {
+    if (indices[k] >= vertexCount) {
+      return failure('invalid_index', `Geometry index ${k} (${indices[k]}) is out of range (${vertexCount} vertices).`);
+    }
+  }
+
+  const focusBox = normalizeFocus(options.focus);
+  const focusCandidates = focusBox ? focusedTriangleCandidates(positions, indices, totalTriangles, focusBox) : null;
+  const focusApplied = !!(focusCandidates && focusCandidates.length);
+  const availableTriangles = focusApplied ? focusCandidates.length : totalTriangles;
+  const sampleCount = Math.min(availableTriangles, maxTriangles);
+  const selected = focusApplied
+    ? selectLargestFromCandidates(positions, indices, focusCandidates, totalTriangles, sampleCount)
+    : selectSampleTriangleIndices(positions, indices, totalTriangles, sampleCount);
+  const triangles = new Array(sampleCount);
+  for (let s = 0; s < sampleCount; s++) {
+    const triIndex = selected ? selected[s] : s;
+    const base = triIndex * 3;
+    const ia = indices[base] * 3;
+    const ib = indices[base + 1] * 3;
+    const ic = indices[base + 2] * 3;
+    const p0 = [round3(positions[ia]), round3(positions[ia + 1]), round3(positions[ia + 2])];
+    const p1 = [round3(positions[ib]), round3(positions[ib + 1]), round3(positions[ib + 2])];
+    const p2 = [round3(positions[ic]), round3(positions[ic + 1]), round3(positions[ic + 2])];
+    const normal = faceNormal(p0, p1, p2) || [0, 0, 1];
+    const roundedNormal = [round3(normal[0]), round3(normal[1]), round3(normal[2])];
+    triangles[s] = {
+      points: [p0, p1, p2],
+      color: geometryTriangleColor(roundedNormal),
+      normal: roundedNormal
+    };
+  }
+
+  const snap = 64;
+  const boundX0 = Math.floor(minX / snap) * snap;
+  const boundX1 = Math.ceil(maxX / snap) * snap;
+  const boundY0 = Math.floor(minY / snap) * snap;
+  const boundY1 = Math.ceil(maxY / snap) * snap;
+  const bounds = {
+    min: [round3(minX), round3(minY), round3(minZ)],
+    max: [round3(maxX), round3(maxY), round3(maxZ)]
+  };
+  const stats = {
+    format: AWMH_MAGIC,
+    vertices: vertexCount,
+    indices: indexCount,
+    triangles: totalTriangles,
+    renderedTriangles: sampleCount,
+    sampled: sampleCount < totalTriangles,
+    sampleStrategy: focusApplied
+      ? focusCandidates.length > sampleCount
+        ? 'focus-largest-area'
+        : 'focus-all'
+      : selected
+        ? 'largest-area'
+        : 'all',
+    focusApplied,
+    hasColors: false,
+    bytes: buffer.length,
+    bounds,
+    minX: bounds.min[0],
+    minY: bounds.min[1],
+    minZ: bounds.min[2],
+    maxX: bounds.max[0],
+    maxY: bounds.max[1],
+    maxZ: bounds.max[2],
+    x0: boundX0 === boundX1 ? boundX0 - snap / 2 : boundX0,
+    x1: boundX0 === boundX1 ? boundX1 + snap / 2 : boundX1,
+    y0: boundY0 === boundY1 ? boundY0 - snap / 2 : boundY0,
+    y1: boundY0 === boundY1 ? boundY1 + snap / 2 : boundY1
+  };
+
+  return {
+    ok: true,
+    code: null,
+    format: AWMH_MAGIC,
+    vertexCount,
+    triangleCount: totalTriangles,
+    hasColors: false,
+    bounds,
+    positions,
+    indices,
+    triangles,
+    stats
+  };
+}
+
 function blockoutFromParsed(parsed, mapName) {
   return {
     kind: 'local-mesh',
@@ -424,18 +733,23 @@ function blockoutFromParsed(parsed, mapName) {
   };
 }
 
+function blockoutFromGeometry(parsed, mapName) {
+  return {
+    kind: 'local-mesh',
+    label: `Local map geometry (${parsed.format})`,
+    mapName,
+    format: parsed.format,
+    stats: { mapSource: 'local-mesh', mapName, source: 'geometry-cache', ...parsed.stats },
+    walls: [],
+    triangles: parsed.triangles
+  };
+}
+
 // Load + validate a cached map for the preview. Never throws for missing/corrupt files; returns
 // `{ ok, status, code, message, mapName, blockout }` where `status` is one of
 // `loaded | missing | invalid | empty | unavailable`.
-function loadLocalMapBlockout({
-  mapName,
-  mapsRoot = null,
-  maxFileBytes = DEFAULT_MAX_FILE_BYTES,
-  maxVertices = DEFAULT_MAX_VERTICES,
-  maxIndices = DEFAULT_MAX_INDICES,
-  maxTriangles = DEFAULT_MAX_SAMPLE_TRIANGLES
-} = {}) {
-  const resolved = resolveMapFile(mapName, { root: mapsRoot });
+function loadCompactMapBlockout({ rawMapName, mapsRoot, maxFileBytes, maxVertices, maxIndices, maxTriangles, focus }) {
+  const resolved = resolveMapFile(rawMapName, { root: mapsRoot });
   if (!resolved.ok) {
     return {
       ok: false,
@@ -471,7 +785,7 @@ function loadLocalMapBlockout({
       blockout: null
     };
   }
-  const parsed = parseCompactMap(buffer, { maxFileBytes, maxVertices, maxIndices, maxTriangles });
+  const parsed = parseCompactMap(buffer, { maxFileBytes, maxVertices, maxIndices, maxTriangles, focus });
   if (!parsed.ok) {
     return {
       ok: false,
@@ -495,6 +809,107 @@ function loadLocalMapBlockout({
   };
 }
 
+function loadGeometryMeshBlockout({ mapName, geometryRoot, maxFileBytes, maxVertices, maxIndices, maxTriangles, focus }) {
+  const resolved = resolveGeometryFile(mapName, { root: geometryRoot });
+  if (!resolved.ok) {
+    return {
+      ok: false,
+      status: resolved.status || 'invalid',
+      code: resolved.code || 'geometry_unavailable',
+      message: resolved.message || 'Geometry cache unavailable.',
+      mapName: resolved.mapName ?? null,
+      blockout: null
+    };
+  }
+  let buffer;
+  try {
+    const stat = fs.statSync(resolved.path);
+    if (stat.size > maxFileBytes) {
+      return {
+        ok: false,
+        status: 'invalid',
+        code: 'file_too_large',
+        message: `Cached geometry mesh for "${resolved.mapName}" is ${stat.size} bytes (limit ${maxFileBytes}).`,
+        mapName: resolved.mapName,
+        blockout: null
+      };
+    }
+    buffer = fs.readFileSync(resolved.path);
+  } catch (error) {
+    const missing = error && error.code === 'ENOENT';
+    return {
+      ok: false,
+      status: missing ? 'missing' : 'invalid',
+      code: missing ? 'map_missing' : 'read_failed',
+      message: `Could not read cached geometry mesh for "${resolved.mapName}": ${error?.message || String(error)}`,
+      mapName: resolved.mapName,
+      blockout: null
+    };
+  }
+  const parsed = parseAwmhMap(buffer, { maxFileBytes, maxVertices, maxIndices, maxTriangles, focus });
+  if (!parsed.ok) {
+    return {
+      ok: false,
+      status: parsed.code === 'empty_map' ? 'empty' : 'invalid',
+      code: parsed.code,
+      message: parsed.message,
+      mapName: resolved.mapName,
+      blockout: null
+    };
+  }
+  const blockout = blockoutFromGeometry(parsed, resolved.mapName);
+  return {
+    ok: true,
+    status: 'loaded',
+    code: null,
+    message: '',
+    mapName: resolved.mapName,
+    format: parsed.format,
+    stats: blockout.stats,
+    blockout
+  };
+}
+
+// Load + validate a cached map for the preview. Prefers the explicit `maps3d/<map>/map.bin`
+// provider and falls back to the managed AWMH geometry cache under `dependencies/geometry`
+// (`<map>.mesh`) when map.bin is absent or unusable. Never throws for missing/corrupt files;
+// returns `{ ok, status, code, message, mapName, blockout }` where `status` is one of
+// `loaded | missing | invalid | empty | unavailable`.
+function loadLocalMapBlockout({
+  mapName,
+  mapsRoot = null,
+  geometryRoot = null,
+  focus = null,
+  maxFileBytes = DEFAULT_MAX_FILE_BYTES,
+  maxVertices = DEFAULT_MAX_VERTICES,
+  maxIndices = DEFAULT_MAX_INDICES,
+  maxTriangles = DEFAULT_MAX_SAMPLE_TRIANGLES
+} = {}) {
+  const limits = { maxFileBytes, maxVertices, maxIndices, maxTriangles, focus };
+  const normalizedMap = normalizeMapName(mapName);
+  const safeName = normalizedMap.ok ? normalizedMap.mapName : mapName;
+
+  const compact = mapsRoot
+    ? loadCompactMapBlockout({ rawMapName: safeName, mapsRoot, ...limits })
+    : {
+        ok: false,
+        status: 'unavailable',
+        code: 'maps_root_missing',
+        message: 'A local maps3d cache folder is required (no network fallback).',
+        mapName: normalizedMap.ok ? normalizedMap.mapName : null,
+        blockout: null
+      };
+  if (compact.ok) return compact;
+
+  if (normalizedMap.ok && geometryRoot) {
+    const geometry = loadGeometryMeshBlockout({ mapName: normalizedMap.mapName, geometryRoot, ...limits });
+    if (geometry.ok) return geometry;
+    if (compact.status !== 'invalid' && geometry.status === 'invalid') return geometry;
+    if (!mapsRoot) return geometry;
+  }
+  return compact;
+}
+
 // Optional provider object for `ClipPreviewRender.resolveMapBlockout`/`renderFrames`
 // (`options.mapProvider`): resolves the plan's map locally and returns its blockout or null.
 function createLocalMapProvider(options = {}) {
@@ -510,6 +925,8 @@ function createLocalMapProvider(options = {}) {
 module.exports = {
   S3D2_MAGIC,
   S3D1_MAGIC,
+  AWMH_MAGIC,
+  AWMH_VERSION,
   DEFAULT_MAX_FILE_BYTES,
   DEFAULT_MAX_VERTICES,
   DEFAULT_MAX_INDICES,
@@ -518,8 +935,13 @@ module.exports = {
   normalizeMapName,
   resolveMapPath,
   resolveMapFile,
+  resolveGeometryPath,
+  resolveGeometryFile,
   parseCompactMap,
+  parseAwmhMap,
   selectSampleTriangleIndices,
+  focusedTriangleCandidates,
+  geometryTriangleColor,
   loadLocalMapBlockout,
   createLocalMapProvider,
   linearToSrgbByte,

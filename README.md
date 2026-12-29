@@ -62,3 +62,10 @@ pnpm run smoke:engine   # live economy/GSI engine smoke (uses target/release or 
   `target/`.
 - `pnpm run screenshots -- --direct --pages overview,matches,settings` remains available for manual
   visual inspection; `--help` lists all pages/options.
+- **Clip Preview visual check:** `node scripts/screenshots-clip-preview.js --demos <replays-folder>
+  --seed-userdata <app-userData>` opens the real Clip Preview modal in headless Electron and saves
+  full-modal captures to `docs/screenshots/clip-preview/` (default presets `pov-only,victim-pov`;
+  override with `--presets`). `--seed-userdata` copies cached demo-data and links the local AWMH
+  geometry cache (`dependencies/geometry/<map>.mesh`) read-only into an isolated userData folder;
+  `--geometry <folder>` can point at a geometry cache explicitly. Intermediate captures and logs
+  stay under the gitignored `screenshots/clip-preview-pass/` folder.

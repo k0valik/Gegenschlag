@@ -157,6 +157,8 @@ const ClipPreview2D = (() => {
       info,
       key,
       frameInfo,
+      room,
+      roomLabel: room && typeof RadarMapsRef.roomLabel === 'function' ? RadarMapsRef.roomLabel(room) : room || null,
       image: options.image || null,
       stats,
       map: mapName,

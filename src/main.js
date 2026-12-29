@@ -590,6 +590,7 @@ function registerIpc() {
     resolvePreset,
     matchDate,
     demoData,
+    demoRounds,
     candidatePoolOf,
     replayPayload
   });

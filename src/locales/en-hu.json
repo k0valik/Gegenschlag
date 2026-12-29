@@ -13481,6 +13481,38 @@
       "en": "2D radar · same moment",
       "hu": "2D radar · ugyanaz a pillanat"
     },
+    "context_label": {
+      "en": "Preview context",
+      "hu": "Előnézet kontextusa"
+    },
+    "context_round": {
+      "en": "Round {round}",
+      "hu": "{round}. round"
+    },
+    "context_preset": {
+      "en": "Preset: {preset}",
+      "hu": "Preset: {preset}"
+    },
+    "context_pov_player": {
+      "en": "POV: {player}",
+      "hu": "POV: {player}"
+    },
+    "context_camera_player": {
+      "en": "{mode} camera · {player}",
+      "hu": "{mode} kamera · {player}"
+    },
+    "context_location": {
+      "en": "Location: {place}",
+      "hu": "Helyszín: {place}"
+    },
+    "context_location_pair": {
+      "en": "Callouts: {from} → {to}",
+      "hu": "Calloutok: {from} → {to}"
+    },
+    "radar_context": {
+      "en": "2D radar · {map} · Round {round}",
+      "hu": "2D radar · {map} · {round}. round"
+    },
     "open_replay3d": {
       "en": "Open in 3D replay",
       "hu": "Megnyitás 3D visszajátszásban"
@@ -13638,8 +13670,8 @@
       "hu": "Szintetikus 3D blockout térkép (nincs CS2 térkép mesh betöltve)."
     },
     "warn_local_map_loaded": {
-      "en": "Local cached CS2 map mesh loaded from map.bin ({map}: {vertices} vertices, {triangles} rendered triangles).",
-      "hu": "Helyi gyorsítótárazott CS2 térkép mesh betöltve a map.bin fájlból ({map}: {vertices} csúcs, {triangles} megjelenített háromszög)."
+      "en": "Local cached CS2 map mesh loaded ({source}: {map}: {vertices} vertices, {triangles} rendered triangles).",
+      "hu": "Helyi gyorsítótárazott CS2 térkép mesh betöltve ({source}: {map}: {vertices} csúcs, {triangles} megjelenített háromszög)."
     },
     "warn_local_map_missing": {
       "en": "No cached map.bin found for {map} under maps3d — using the synthetic blockout map.",
