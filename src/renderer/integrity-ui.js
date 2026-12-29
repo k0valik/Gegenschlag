@@ -1,4 +1,4 @@
-/* global $, api, state, h, icon, ICONS, clamp, pct, fmtNum, fmtDate, warnMark, worseWarn, WARN_LABEL, spinner, toast, guard, copyText, renderDetail, renderContent, mapName, avatar, sideIcon, showInReplay, openDemo, trKey, DependencyActions */
+/* global $, api, state, h, icon, ICONS, clamp, pct, fmtNum, fmtDate, warnMark, infoMark, worseWarn, WARN_LABEL, spinner, toast, guard, copyText, renderDetail, renderContent, mapName, avatar, sideIcon, showInReplay, openDemo, trKey, DependencyActions */
 'use strict';
 
 // Integrity tab (extracted from app.js; loaded after it): integrity data/progress, anomaly view,
@@ -50,6 +50,20 @@ const MOMENT_KIND = {
   landing: 'First-tick hit',
   irregular: 'Irregular kill'
 };
+// Plain-language one-liners for the newer provisional signals; the column header keeps the full
+// technical definition and normal range in its own tooltip.
+const SIGNAL_INFO = {
+  hiddenPreaim:
+    'How often the crosshair was already on an enemy as they came into view from behind cover; common angles can explain it, so it is not proof.',
+  isolatedSnaps:
+    'Sharp no-mouse turns that landed on an enemy on a quiet tick and then fired; turn keys or input quirks can look similar, so it is not proof.',
+  convergence:
+    'How often a shot that hit followed one sharp, smooth snap onto the target; flicks and pre-fire can look similar, so it is not proof.',
+  landing:
+    'How often the first aimed shot came within one tick of seeing an enemy and hit; one can be pre-fire or luck, so it is not proof.',
+  fastTtd: 'How often first damage landed within 100 ms of seeing an enemy; pre-firing known angles can explain it, so it is not proof.',
+  irregular: 'Kills that were airborne, through cover or no-scope by context; rare skill or luck can explain them, so it is not proof.'
+};
 
 function integrityView() {
   const st = integrityData();
@@ -88,7 +102,9 @@ function integrityView() {
           h('span', { class: 'team-key' }, h('i', { class: 'ally' }), 'your team', h('i', { class: 'foe' }), 'opponents')
         ),
         h('th', { title: 'One very unusual signal, or two unusual ones, make a player very unusual' }, 'Overall'),
-        ...sel.signals.map(c => h('th', { title: `${c.tip}\n\nNormal: ${c.normal}` }, c.label)),
+        ...sel.signals.map(c =>
+          h('th', { title: `${c.tip}\n\nNormal: ${c.normal}` }, c.label, SIGNAL_INFO[c.key] ? infoMark(SIGNAL_INFO[c.key]) : null)
+        ),
         h('th', { title: 'Kills and headshot percentage, for context' }, 'K · HS%')
       )
     ),

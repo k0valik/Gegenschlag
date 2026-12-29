@@ -1,4 +1,4 @@
-/* global api, state, h, trKey, warnMark, worseWarn, warnKey, WARN_LABEL, icon, ICONS, toast, guard, mapName, fmtDate, fmtDur, clamp, pct, fmtNum, spinner, card, kv, barList, big,
+/* global api, state, h, trKey, warnMark, infoMark, worseWarn, warnKey, WARN_LABEL, icon, ICONS, toast, guard, mapName, fmtDate, fmtDur, clamp, pct, fmtNum, spinner, card, kv, barList, big,
    select, modal, closeModal, renderDetail, showInReplay, viewInCs2Button, statsPending, radarInfo, radarFrame, radarImage, toPx, viewPt, applyView,
    viewScale, zoomable, newView, resetZoom, RADAR_SIZE, NADE_COLOR, SMOKE_RADIUS, MOLOTOV_RADIUS, utLabel, UT_TYPES, UT_MOVES, UT_CLICKS, utImg,
    utMoved, renderUtility, onLower, loadProfile, reloadProfileSoon, renderOverview, shownProfile, renderClips, loadClips, playClip, utMapKey, pickMap, pickSvg, PICK_ICONS */
@@ -427,6 +427,7 @@ const AIM_EVIDENCE = [
     n: 'preAimN',
     min: 10,
     label: 'Pre-visibility aim',
+    info: 'How close the crosshair was to an enemy’s head before they appeared; common angles or pre-aiming can explain it, so it is not proof.',
     pct: false,
     noBench: true,
     low: true,
@@ -441,6 +442,7 @@ const AIM_EVIDENCE = [
     n: p => p.convergenceEligibleN || 0,
     min: 10,
     label: 'Snap convergence',
+    info: 'How often a shot that hit followed one sharp, smooth snap onto the target; flicks and pre-fire can look similar, so it is not proof.',
     pct: true,
     noBench: true,
     low: false,
@@ -454,6 +456,7 @@ const AIM_EVIDENCE = [
     n: p => p.reactionN || 0,
     min: 15,
     label: 'First-tick hits',
+    info: 'How often the first aimed shot came within one tick of seeing an enemy and hit; one can be pre-fire or luck, so it is not proof.',
     pct: true,
     noBench: true,
     low: false,
@@ -466,6 +469,7 @@ const AIM_EVIDENCE = [
     n: 'timeToDamageN',
     min: 10,
     label: 'Damage ≤ 100 ms',
+    info: 'How often first damage landed within 100 ms of seeing an enemy; pre-firing known angles can explain it, so it is not proof.',
     pct: true,
     noBench: true,
     low: false,
@@ -717,7 +721,7 @@ function aimView() {
       return h(
         'div',
         { class: `aim-tile ${ok ? '' : 'muted'}`, title: tip },
-        h('div', { class: 'k' }, e.label),
+        h('div', { class: 'k' }, e.label, infoMark(e.info)),
         h('div', { class: 'v' }, ok ? e.fmt(v) : '—'),
         h('div', { class: 'aim-bench' }, detail)
       );

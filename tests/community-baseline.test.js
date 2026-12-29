@@ -33,6 +33,17 @@ const P2 = '76561190000000002';
 const E1 = '76561190000000003';
 const E2 = '76561190000000004';
 
+function findAll(node, predicate, out = []) {
+  if (Array.isArray(node)) {
+    for (const child of node) findAll(child, predicate, out);
+    return out;
+  }
+  if (!node || typeof node !== 'object') return out;
+  if (predicate(node)) out.push(node);
+  for (const child of node.children || []) findAll(child, predicate, out);
+  return out;
+}
+
 function makeCore({ map = 'de_test', players = [P1, E1], kills = [], rounds = null } = {}) {
   const roster = Object.fromEntries(
     players.map((id, i) => [id, { team: i % 2 ? 'CT' : 'T', alive: true, name: id === P1 ? 'Player One' : id === E1 ? 'Enemy One' : id }])
@@ -821,6 +832,7 @@ test('community baseline UI module renders comparison cards and flag evidence wi
     state: { cb: { match: null, compare: new Map() }, view: 'matches', demo: null, analysis: null },
     api: {},
     h,
+    infoMark: text => (text ? h('span', { class: 'info-mark', title: text, 'aria-label': text, role: 'img' }, 'i') : null),
     icon: () => h('svg'),
     ICONS: { play: 'play' },
     PICK_ICONS: { flag: 'flag' },
@@ -1066,7 +1078,22 @@ test('community baseline UI module renders comparison cards and flag evidence wi
   const card = ui.comparisonCard(comparison, { name: 'Player One', steamid: P1, highlight: true });
   assert.equal(card.tag, 'section');
   assert(card.attrs.class.includes('cb-card'));
-  assert(JSON.stringify(card).includes('communityBaseline.metric_reaction'));
+  const cardJson = JSON.stringify(card);
+  assert(cardJson.includes('communityBaseline.metric_reaction'));
+  const expectedInfoKeys = ['info_pre_aim', 'info_convergence', 'info_landing', 'info_ttd_sub100']
+    .map(key => `communityBaseline.${key}`)
+    .sort();
+  const cardMarks = findAll(card, node => node.attrs?.class === 'info-mark');
+  assert.deepEqual(
+    cardMarks.map(mark => mark.attrs.title).sort(),
+    expectedInfoKeys,
+    'only the four geometry-backed evidence metrics carry an info marker'
+  );
+  for (const mark of cardMarks) {
+    assert.equal(mark.attrs.title, mark.attrs['aria-label']);
+    assert.equal(mark.attrs.role, 'img');
+    assert.equal(mark.children[0], 'i');
+  }
   const flag = {
     id: 'flag-1',
     summary: 'Review flag: fast reaction 47 ms',
@@ -1075,6 +1102,8 @@ test('community baseline UI module renders comparison cards and flag evidence wi
       { key: 'fast_reaction', tier: 'very', value: 47, unit: 'ms' },
       { key: 'convergence', convergenceClass: 'strong', value: 8, unit: '°', beforeErrDeg: 10, afterErrDeg: 0.2 },
       { key: 'pre_aim', value: 3.5, unit: '°' },
+      { key: 'instant_landing', value: 16, unit: 'ms' },
+      { key: 'fast_ttd', value: 47, unit: 'ms' },
       { key: 'hit', value: 2, headshot: true }
     ],
     provenance: { baselineVersion: 1, aimVersion: 3 }
@@ -1085,8 +1114,20 @@ test('community baseline UI module renders comparison cards and flag evidence wi
   const evidence = ui.flagEvidence(hl);
   assert.equal(evidence.attrs.class, 'cb-flag-evidence');
   assert(JSON.stringify(evidence).includes('communityBaseline.signal_very_fast_reaction'));
-  assert(JSON.stringify(evidence).includes('communityBaseline.signal_convergence_strong'));
-  assert(JSON.stringify(evidence).includes('communityBaseline.signal_pre_aim'));
+  const evidenceJson = JSON.stringify(evidence);
+  assert(evidenceJson.includes('communityBaseline.signal_convergence_strong'));
+  assert(evidenceJson.includes('communityBaseline.signal_pre_aim'));
+  const evidenceMarks = findAll(evidence, node => node.attrs?.class === 'info-mark');
+  assert.deepEqual(
+    evidenceMarks.map(mark => mark.attrs.title).sort(),
+    expectedInfoKeys,
+    'only the four evidence-backed flag signals carry an info marker'
+  );
+  for (const mark of evidenceMarks) {
+    assert.equal(mark.attrs.title, mark.attrs['aria-label']);
+    assert.equal(mark.attrs.role, 'img');
+    assert.equal(mark.children[0], 'i');
+  }
   assert.equal(ui.flagClass(hl), 'flagged');
   assert.equal(ui.flagClass({}), '');
 });
@@ -1126,6 +1167,7 @@ test('community baseline compare section filters missing summary so no literal n
     },
     api: {},
     h,
+    infoMark: text => (text ? h('span', { class: 'info-mark', title: text, 'aria-label': text, role: 'img' }, 'i') : null),
     icon: () => h('svg'),
     ICONS: { play: 'play' },
     PICK_ICONS: { flag: 'flag' },

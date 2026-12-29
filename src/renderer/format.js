@@ -283,6 +283,9 @@ const warnMark = (level, title) =>
         level === 'very' ? '!' : '▲'
       )
     : null;
+// Small visible info marker for metrics whose label/title alone is too technical. `text` is the
+// plain-language one-liner; the surrounding tile/card keeps the deeper caveat in its own tooltip.
+const infoMark = text => (text ? h('span', { class: 'info-mark', title: text, 'aria-label': text, role: 'img' }, 'i') : null);
 const worseWarn = (...levels) => (levels.includes('very') ? 'very' : levels.includes('unusual') ? 'unusual' : null);
 // The colour key under the tables: only the parts a table uses.
 function warnKey({ aim = false, behaviour = false, rating = false } = {}) {

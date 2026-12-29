@@ -14650,6 +14650,30 @@ button.sc-prev-wrap:hover::after {
   font-size: 10px;
   font-weight: 800;
 }
+.info-mark {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-left: 4px;
+  border: 1px solid color-mix(in oklab, currentColor 55%, transparent);
+  border-radius: 50%;
+  color: var(--muted);
+  font: 700 9px/1 var(--font-sans);
+  font-style: normal;
+  letter-spacing: 0;
+  text-transform: none;
+  vertical-align: middle;
+  cursor: help;
+  user-select: none;
+  opacity: 0.85;
+}
+.info-mark:hover {
+  opacity: 1;
+  color: var(--text);
+  border-color: currentColor;
+}
 .sb td.flag-unusual {
   color: var(--warn);
   font-weight: 650;
@@ -20260,8 +20284,14 @@ table.sb {
 .cb-metric-label {
   flex: 1;
   min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0;
   font-size: 11.5px;
   color: var(--muted);
+}
+.cb-metric-label-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -20499,6 +20529,7 @@ table.sb {
 .cb-flag-signal {
   display: inline-flex;
   align-items: center;
+  gap: 1px;
   padding: 1px 6px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--panel-2) 80%, transparent);

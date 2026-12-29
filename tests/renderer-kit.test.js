@@ -154,7 +154,7 @@ function loadFormat() {
     trText: text => text
   });
   vm.runInContext(
-    `${formatSource}\nthis.__fmt = { fmtDate, fmtShort, fmtDur, fmtSize, fmtNum, pct, clamp, resultOf, tagLabel, tagTitle, starRow, stars, mapName, mapColor, WARN_LABEL, warnMark, worseWarn, warnKey, ago, setFormatLanguage, getUI: () => UI_LOCALE, h };`,
+    `${formatSource}\nthis.__fmt = { fmtDate, fmtShort, fmtDur, fmtSize, fmtNum, pct, clamp, resultOf, tagLabel, tagTitle, starRow, stars, mapName, mapColor, WARN_LABEL, warnMark, infoMark, worseWarn, warnKey, ago, setFormatLanguage, getUI: () => UI_LOCALE, h };`,
     context
   );
   return context.__fmt;
@@ -386,6 +386,14 @@ test('format helpers keep durations, sizes, map labels and stars identical', () 
   assert.equal(unusual.attrs.class, 'warn-mark unusual');
   assert.equal(unusual.children[0], '▲');
   assert.equal(fmt.warnMark('very').children[0], '!');
+  assert.equal(fmt.infoMark(''), null);
+  const info = fmt.infoMark('Plain one-line explanation · not proof');
+  assert.equal(info.tag, 'span');
+  assert.equal(info.attrs.class, 'info-mark');
+  assert.equal(info.attrs.title, 'Plain one-line explanation · not proof');
+  assert.equal(info.attrs['aria-label'], 'Plain one-line explanation · not proof');
+  assert.equal(info.attrs.role, 'img');
+  assert.equal(info.children[0], 'i');
   assert.equal(fmt.worseWarn('unusual', 'very'), 'very');
   assert.equal(fmt.worseWarn('unusual'), 'unusual');
   assert.equal(fmt.worseWarn(), null);

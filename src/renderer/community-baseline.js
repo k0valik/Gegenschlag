@@ -1,4 +1,4 @@
-/* global api, state, h, icon, ICONS, PICK_ICONS, pickSvg, trKey, trText, spinner, avatar, fmtNum, clamp, renderDetail, renderCompare, showInReplay, openFlagReplay */
+/* global api, state, h, icon, ICONS, PICK_ICONS, pickSvg, trKey, trText, infoMark, spinner, avatar, fmtNum, clamp, renderDetail, renderCompare, showInReplay, openFlagReplay */
 'use strict';
 // Local-corpus baseline UI: player comparison cards (Matches stats view + Compare page) and the
 // review-flag badge/evidence helpers used by match highlight cards and Highlight studio cards.
@@ -21,6 +21,18 @@ const CommunityBaselineUI = (() => {
     convergenceShare: 'communityBaseline.metric_convergence',
     landingInstantShare: 'communityBaseline.metric_landing',
     ttdSub100: 'communityBaseline.metric_ttd_sub100'
+  });
+  const METRIC_INFO_KEYS = Object.freeze({
+    preAim: 'communityBaseline.info_pre_aim',
+    convergenceShare: 'communityBaseline.info_convergence',
+    landingInstantShare: 'communityBaseline.info_landing',
+    ttdSub100: 'communityBaseline.info_ttd_sub100'
+  });
+  const SIGNAL_INFO_KEYS = Object.freeze({
+    pre_aim: 'communityBaseline.info_pre_aim',
+    convergence: 'communityBaseline.info_convergence',
+    instant_landing: 'communityBaseline.info_landing',
+    fast_ttd: 'communityBaseline.info_ttd_sub100'
   });
   const METRIC_UNITS = Object.freeze({
     reaction: 'ms',
@@ -160,6 +172,7 @@ const CommunityBaselineUI = (() => {
 
   function metricRow(key, metric, { compact = false } = {}) {
     const label = trKey(METRIC_KEYS[key] || key);
+    const info = METRIC_INFO_KEYS[key] ? infoMark(trKey(METRIC_INFO_KEYS[key])) : null;
     const value = metricValueText(key, metric);
     const available = !!metric?.available;
     const level = metric?.level || 'insufficient';
@@ -181,7 +194,7 @@ const CommunityBaselineUI = (() => {
       h(
         'div',
         { class: 'cb-metric-head' },
-        h('span', { class: 'cb-metric-label' }, label),
+        h('span', { class: 'cb-metric-label' }, h('span', { class: 'cb-metric-label-text' }, label), info),
         h('b', { class: `cb-metric-value ${available ? '' : 'muted'}` }, value),
         available ? h('span', { class: `cb-level cb-level-${level}` }, trKey(LEVEL_KEYS[level] || LEVEL_KEYS.typical)) : null
       ),
@@ -584,7 +597,18 @@ const CommunityBaselineUI = (() => {
             h('b', {}, loc('communityBaseline.flag_review')),
             h('span', { class: `cb-conf cb-conf-${flag.confidence || 'low'}` }, loc(CONF_KEYS[flag.confidence] || CONF_KEYS.low))
           ),
-          h('div', { class: 'cb-flag-signals' }, ...(flag.signals || []).map(s => h('span', { class: 'cb-flag-signal' }, signalNode(s)))),
+          h(
+            'div',
+            { class: 'cb-flag-signals' },
+            ...(flag.signals || []).map(s =>
+              h(
+                'span',
+                { class: 'cb-flag-signal' },
+                signalNode(s),
+                SIGNAL_INFO_KEYS[s.key] ? infoMark(trKey(SIGNAL_INFO_KEYS[s.key])) : null
+              )
+            )
+          ),
           h(
             'div',
             { class: 'cb-flag-note' },

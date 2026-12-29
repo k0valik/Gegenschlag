@@ -3,8 +3,16 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { loadCatalog, flattenCatalog } = require('../src/lib/i18n');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'renderer', 'insights.js'), 'utf8');
+const catalog = flattenCatalog(loadCatalog());
+const INFO_KEYS = {
+  preAim: 'communityBaseline.info_pre_aim',
+  convergenceShare: 'communityBaseline.info_convergence',
+  landingInstantShare: 'communityBaseline.info_landing',
+  ttdSub100: 'communityBaseline.info_ttd_sub100'
+};
 
 function h(tag, attrs = {}, ...children) {
   return {
@@ -35,6 +43,7 @@ function loadInsights() {
     trKey: key => key,
     trText: text => text,
     warnMark: () => null,
+    infoMark: text => (text ? h('span', { class: 'info-mark', title: text, 'aria-label': text, role: 'img' }, 'i') : null),
     worseWarn: () => null,
     warnKey: () => null,
     WARN_LABEL: {},
@@ -159,12 +168,30 @@ test('aimValues pools new aim evidence and excludes radar fallback from its samp
   assert.equal(JSON.stringify(roundShape.ttdSub100), JSON.stringify([0.5, 2]));
 });
 
+function findAll(node, predicate, out = []) {
+  if (Array.isArray(node)) {
+    for (const child of node) findAll(child, predicate, out);
+    return out;
+  }
+  if (!node || typeof node !== 'object') return out;
+  if (predicate(node)) out.push(node);
+  for (const child of node.children || []) findAll(child, predicate, out);
+  return out;
+}
+
 test('Aim tab wires evidence tiles, labels, tooltips and radar fallback caveats', () => {
-  const { aimView, AIM_EVIDENCE } = loadInsights();
+  const { AIM_EVIDENCE } = loadInsights();
   assert.equal(
     JSON.stringify(AIM_EVIDENCE.map(e => e.label)),
     JSON.stringify(['Pre-visibility aim', 'Snap convergence', 'First-tick hits', 'Damage ≤ 100 ms'])
   );
+  for (const e of AIM_EVIDENCE) {
+    assert.match(e.info, /not proof/i, `${e.label} one-liner states its limit`);
+    const entry = catalog[INFO_KEYS[e.k]];
+    assert.ok(entry, `${e.label} one-liner has a catalog entry`);
+    assert.equal(entry.en, e.info, `${e.label} one-liner matches its English catalog entry`);
+    assert.ok(entry.hu && entry.hu.trim(), `${e.label} one-liner has a Hungarian catalog entry`);
+  }
   const player = makePlayer();
   const ctx = loadInsights();
   ctx.state.aimRes = { id: 'd1', value: makeSummary(player) };
@@ -180,6 +207,14 @@ test('Aim tab wires evidence tiles, labels, tooltips and radar fallback caveats'
   assert.match(html, /Damage ≤ 100 ms/);
   assert.match(html, /Uncalibrated review leads, not anomaly warnings/);
   assert.match(html, /not proof/);
+  const marks = findAll(ctx.aimView(), node => node.attrs?.class === 'info-mark');
+  assert.equal(marks.length, AIM_EVIDENCE.length, 'each evidence tile has one visible info marker');
+  assert.equal(JSON.stringify(marks.map(mark => mark.attrs.title)), JSON.stringify(AIM_EVIDENCE.map(e => e.info)));
+  for (const mark of marks) {
+    assert.equal(mark.attrs.title, mark.attrs['aria-label']);
+    assert.equal(mark.attrs.role, 'img');
+    assert.equal(mark.children[0], 'i');
+  }
 
   // Radar fallback: the evidence is shown as unavailable, not as a rough number.
   ctx.state.aimRes = { id: 'd1', value: makeSummary(player, { los: false }) };
@@ -187,6 +222,7 @@ test('Aim tab wires evidence tiles, labels, tooltips and radar fallback caveats'
   assert.match(radar, /needs map geometry/);
   assert.doesNotMatch(radar, /5\.4°/);
   assert.match(radar, /Map geometry is unavailable for this match \(radar fallback\)/);
+  assert.equal(findAll(ctx.aimView(), node => node.attrs?.class === 'info-mark').length, AIM_EVIDENCE.length);
 });
 
 test('Aim progression supports evidence stats and per-round raw new metrics', () => {

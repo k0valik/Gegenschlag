@@ -14413,6 +14413,34 @@
       "en": "Sub-100 ms damage share",
       "hu": "100 ms alatti sebzés arány"
     },
+    "info_pre_aim": {
+      "en": "How close the crosshair was to an enemy’s head before they appeared; common angles or pre-aiming can explain it, so it is not proof.",
+      "hu": "Mennyire volt közel a célkereszt az ellenfél fejéhez, mielőtt megjelent; szokásos szögek vagy előcélzás is magyarázhatja, ezért nem bizonyíték."
+    },
+    "info_convergence": {
+      "en": "How often a shot that hit followed one sharp, smooth snap onto the target; flicks and pre-fire can look similar, so it is not proof.",
+      "hu": "Milyen gyakran követte egy találó lövést egy éles, sima snap a célpontra; a flick és a prefire hasonlóan nézhet ki, ezért nem bizonyíték."
+    },
+    "info_landing": {
+      "en": "How often the first aimed shot came within one tick of seeing an enemy and hit; one can be pre-fire or luck, so it is not proof.",
+      "hu": "Milyen gyakran érkezett az első célzott lövés egy ticken belül az ellenfél felbukkanásához és talált; egy eset lehet prefire vagy szerencse, ezért nem bizonyíték."
+    },
+    "info_ttd_sub100": {
+      "en": "How often first damage landed within 100 ms of seeing an enemy; pre-firing known angles can explain it, so it is not proof.",
+      "hu": "Milyen gyakran érkezett az első sebzés 100 ms-on belül az ellenfél felbukkanásához; az ismert szögek prefire-je magyarázhatja, ezért nem bizonyíték."
+    },
+    "info_hidden_preaim": {
+      "en": "How often the crosshair was already on an enemy as they came into view from behind cover; common angles can explain it, so it is not proof.",
+      "hu": "Milyen gyakran volt már az ellenfélre állítva a célkereszt, amikor fedezék mögül előbukkant; szokásos szögek is magyarázhatják, ezért nem bizonyíték."
+    },
+    "info_isolated_snaps": {
+      "en": "Sharp no-mouse turns that landed on an enemy on a quiet tick and then fired; turn keys or input quirks can look similar, so it is not proof.",
+      "hu": "Éles, egér nélküli fordulatok, amelyek nyugodt ticken landoltak ellenfélen, majd lövés következett; turn key vagy bemeneti furcsaság hasonlóan kinézhet, ezért nem bizonyíték."
+    },
+    "info_irregular": {
+      "en": "Kills that were airborne, through cover or no-scope by context; rare skill or luck can explain them, so it is not proof.",
+      "hu": "Olyan ölések, amelyek a kontextus szerint levegőben, fedezéken át vagy no-scope történtek; ritka ügyesség vagy szerencse is magyarázhatja, ezért nem bizonyíték."
+    },
     "dir_faster": {
       "en": "faster than {dir}% of local pool",
       "hu": "gyorsabb, mint a helyi pool {dir}%-a"
