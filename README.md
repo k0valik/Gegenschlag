@@ -38,7 +38,8 @@ pnpm start
 - **Rust components (sidecars/replay/economy):** build them when needed with
   `cargo build --locked --workspace --release` (or target one package, e.g.
   `cargo build --locked --release -p gegenschlag-engine`). The Windows-only recording crate can be
-  built on Windows; Linux packages include the engine and 3D replay binaries.
+  built on Windows; Linux packages include the economy engine and 3D replay binaries, but not the
+  Windows-only recording sidecar or recording helper.
 - **3D replay viewer from source:** `cargo build --locked --release -p dust-replay` and run
   `target/release/dust-replay[.exe]`, or use `pnpm run replay:shots` for headless screenshots.
 

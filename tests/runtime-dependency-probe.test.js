@@ -515,3 +515,36 @@ test('demoparser2 probe resolves nested packaged node_modules, verifies pins and
     fs.rmSync(temp, { recursive: true, force: true });
   }
 });
+
+test('unsupported platform dependencies report platform-unsupported without file probe noise', async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'gegenschlag-probe-unsupported-'));
+  let fraglightHelloCalls = 0;
+  try {
+    const probe = createRuntimeDependencyProbe({
+      root: path.join(temp, 'repo'),
+      resourcesPath: path.join(temp, 'resources'),
+      userData: path.join(temp, 'userdata'),
+      platform: 'linux',
+      arch: 'x64',
+      env: {},
+      fraglightHello: async () => {
+        fraglightHelloCalls++;
+        return {};
+      }
+    });
+    for (const id of ['fraglight-engine', 'hlae', 'recording-helper']) {
+      const result = await probe.probeDependency(realManifest, id, 'linux-x64', { includeHello: true });
+      assert.equal(result.ok, false);
+      assert.equal(result.unsupported, true);
+      assert.equal(result.reason, 'platform-unsupported');
+      assert.equal(result.missingFiles, undefined);
+      assert.match(result.error, /not supported on linux-x64/);
+      const state = deriveDependencyState({ manifest: realManifest, id, platformKey: 'linux-x64', probe: result });
+      assert.equal(state.state, 'unsupported');
+      assert.equal(state.needsAction, false);
+    }
+    assert.equal(fraglightHelloCalls, 0, 'unsupported sidecar hello must not be launched');
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});

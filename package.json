@@ -138,26 +138,6 @@
       "artifactName": "Gegenschlag-${version}.${ext}",
       "extraResources": [
         {
-          "from": "build/recording-engine",
-          "to": "recording-engine",
-          "filter": [
-            "fraglight-engine",
-            "manifest.json",
-            "LICENSE"
-          ]
-        },
-        {
-          "from": "build/recording-helper",
-          "to": "recording-helper",
-          "filter": [
-            "node",
-            "scripts/**",
-            "node_modules/**",
-            "LICENSE*",
-            "manifest.json"
-          ]
-        },
-        {
           "from": "target/release",
           "to": "replay",
           "filter": [

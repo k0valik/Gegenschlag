@@ -2,19 +2,20 @@
 //   Windows: dist/Gegenschlag-Setup-<version>.exe (NSIS, per-user)
 //   Linux:   dist/Gegenschlag-<version>.AppImage (or dist/linux-unpacked with --dir)
 // The installer ships the app code plus first-party runtime artifacts built from this monorepo:
-// the recording sidecar (Windows only, staged into build/recording-engine via
-// scripts/recording-engine.js), the optional recording helper (local hud.cjs + upstream
-// @laihoe/demoparser2 package + build-time verified Node.js staged into build/recording-helper via
-// scripts/recording-helper.js), the live-economy engine (staged into build/gegenschlag-engine from
-// target/release), the 3D replay viewer (target/release), and the embedded runtime dependency
-// manifest (resources/runtime-dependencies/manifest.json). HLAE/FFmpeg/geometry/OBS/OCR models are
-// NOT bundled or downloaded at build time: the Electron-main runtime dependency manager downloads
-// the exact pinned targets at runtime on explicit user Install/Update.
+// the live-economy engine (staged into build/gegenschlag-engine from target/release), the 3D replay
+// viewer (target/release), and the embedded runtime dependency manifest
+// (resources/runtime-dependencies/manifest.json). Windows additionally stages the recording sidecar
+// (build/recording-engine via scripts/recording-engine.js) and the optional recording helper (local
+// hud.cjs + upstream @laihoe/demoparser2 package + build-time verified Node.js staged into
+// build/recording-helper via scripts/recording-helper.js); HLAE/CS2 recording is Windows-only, so
+// Linux packages ship none of those recording assets. HLAE/FFmpeg/geometry/OBS/OCR models are NOT
+// bundled or downloaded at build time: the Electron-main runtime dependency manager downloads the
+// exact pinned targets at runtime on explicit user Install/Update.
 //   pnpm run dist
 //   pnpm run dist -- --dir   (unpacked build for local validation)
 const fs = require('fs');
 const path = require('path');
-const { ensureStagedRecordingEngine, binaryName: recordingBinaryName } = require('./recording-engine');
+const { ensureStagedRecordingEngine } = require('./recording-engine');
 const { ensureStagedRecordingHelper } = require('./recording-helper');
 const { binaryName: replayBinaryName } = require('../src/lib/replay3d');
 
@@ -67,32 +68,28 @@ function stageGegenschlagEngine() {
   return path.join(stageDir, name);
 }
 
+// Windows-only recording assets. Linux packages must not include build/recording-engine or
+// build/recording-helper (see package.json build.linux.extraResources), so staging is gated here.
+async function stageWindowsRecordingAssets({
+  platform = process.platform,
+  stageEngine = ensureStagedRecordingEngine,
+  stageHelper = ensureStagedRecordingHelper,
+  log = () => {}
+} = {}) {
+  if (platform !== 'win32') return null;
+  const engine = stageEngine({ platform, requireBinary: true });
+  log(`recording-engine: ${engine.path} (version ${engine.version}, sha256 ${engine.sha256.slice(0, 12)}…)`);
+  const helper = await stageHelper({ platform, requireHelper: true });
+  log(
+    `recording-helper: ${helper.stageDir} (node ${helper.node?.version || '?'}, sha256 ${String(helper.node?.sha256 || '').slice(0, 12)}…)`
+  );
+  return { engine, helper };
+}
+
 async function main() {
   const replay = ensureReplayBinary();
   console.log('replay:', path.relative(root, replay), `(${fs.statSync(replay).size} bytes)`);
-  const engine = ensureStagedRecordingEngine({ platform: process.platform, requireBinary: isWindows });
-  if (engine) {
-    console.log('recording-engine:', engine.path, `(version ${engine.version}, sha256 ${engine.sha256.slice(0, 12)}…)`);
-  } else {
-    // Keep the extraResources source directory present for electron-builder even when Linux does
-    // not bundle the Windows-only recording sidecar.
-    fs.mkdirSync(path.join(root, 'build', 'recording-engine'), { recursive: true });
-    console.log(`recording-engine: not staged for Linux (${recordingBinaryName('linux')} is Windows-only); packaging without the sidecar.`);
-  }
-
-  const helper = await ensureStagedRecordingHelper({ platform: process.platform, requireHelper: isWindows });
-  if (helper) {
-    console.log(
-      'recording-helper:',
-      helper.stageDir,
-      `(node ${helper.node?.version || '?'}, sha256 ${String(helper.node?.sha256 || '').slice(0, 12)}…)`
-    );
-  } else {
-    // Keep the extraResources source directory present for electron-builder when Linux does not
-    // bundle the Windows-only recording helper.
-    fs.mkdirSync(path.join(root, 'build', 'recording-helper'), { recursive: true });
-    console.log('recording-helper: not staged for Linux; packaging without the helper.');
-  }
+  await stageWindowsRecordingAssets({ platform: process.platform, log: message => console.log(message) });
 
   const economyEngine = stageGegenschlagEngine();
   console.log('gegenschlag-engine:', path.relative(root, economyEngine), `(${fs.statSync(economyEngine).size} bytes)`);
@@ -113,7 +110,11 @@ async function main() {
   console.log('Built:\n ' + files.join('\n '));
 }
 
-main().catch(e => {
-  console.error(e);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch(e => {
+    console.error(e);
+    process.exit(1);
+  });
+}
+
+module.exports = { stageWindowsRecordingAssets };

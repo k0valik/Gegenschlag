@@ -199,7 +199,7 @@ test('ensureStagedRecordingEngine reuses staged output, stages from workspace an
   }
 });
 
-test('electron-builder extraResources and the engine resolver use resources/recording-engine without POV', () => {
+test('packaging config keeps Windows recording assets on Windows only and keeps Linux replay/economy', () => {
   const pkg = require('../package.json');
   assert(JSON.stringify(pkg.build.files).includes('resources/runtime-dependencies/**'), 'app files carry the runtime manifest');
   assert(JSON.stringify(pkg.build.files).includes('licenses/**'), 'app files carry license texts');
@@ -216,32 +216,56 @@ test('electron-builder extraResources and the engine resolver use resources/reco
       `${platform} does not bundle HLAE`
     );
     assert.equal(
-      entries.some(item => item.from === 'build/recording-helper' && item.filter.includes('pov/**')),
+      entries.some(item => item.from === 'build/recording-helper' && item.filter?.includes('pov/**')),
       false
     );
   }
   assert.deepEqual(
-    pkg.build.win.extraResources.find(item => item.from === 'build/recording-helper/node_modules'),
-    { from: 'build/recording-helper/node_modules', to: 'recording-helper/node_modules' },
-    'Windows helper parser node_modules are copied separately (electron-builder skips root node_modules in extraResources)'
+    pkg.build.win.extraResources,
+    [
+      {
+        from: 'target/release',
+        to: 'replay',
+        filter: ['dust-replay.exe']
+      },
+      {
+        from: 'build/recording-engine',
+        to: 'recording-engine',
+        filter: ['fraglight-engine.exe', 'manifest.json', 'LICENSE']
+      },
+      {
+        from: 'build/recording-helper',
+        to: 'recording-helper',
+        filter: ['node.exe', 'scripts/**', 'LICENSE*', 'manifest.json']
+      },
+      {
+        from: 'build/recording-helper/node_modules',
+        to: 'recording-helper/node_modules'
+      },
+      {
+        from: 'build/gegenschlag-engine',
+        to: 'gegenschlag-engine',
+        filter: ['gegenschlag-engine.exe', 'LICENSE', 'NOTICE']
+      }
+    ],
+    'Windows keeps recording sidecar/helper (including separate node_modules copy), engine and replay'
   );
-  const findEngine = list => list.find(entry => entry.from === 'build/recording-engine');
-  assert.deepEqual(findEngine(pkg.build.win.extraResources), {
-    from: 'build/recording-engine',
-    to: 'recording-engine',
-    filter: ['fraglight-engine.exe', 'manifest.json', 'LICENSE']
-  });
-  assert.deepEqual(findEngine(pkg.build.linux.extraResources), {
-    from: 'build/recording-engine',
-    to: 'recording-engine',
-    filter: ['fraglight-engine', 'manifest.json', 'LICENSE']
-  });
-  for (const platform of ['win', 'linux']) {
-    const entries = pkg.build[platform].extraResources;
-    const economy = entries.find(entry => entry.from === 'build/gegenschlag-engine');
-    assert.ok(economy, `${platform} bundles the economy engine`);
-    assert.equal(economy.to, 'gegenschlag-engine');
-  }
+  assert.deepEqual(
+    pkg.build.linux.extraResources,
+    [
+      {
+        from: 'target/release',
+        to: 'replay',
+        filter: ['dust-replay']
+      },
+      {
+        from: 'build/gegenschlag-engine',
+        to: 'gegenschlag-engine',
+        filter: ['gegenschlag-engine', 'LICENSE', 'NOTICE']
+      }
+    ],
+    'Linux ships only replay and economy engine; Windows-only recording assets and helper stay out'
+  );
 
   const temp = tempDir('gegenschlag-engine-resources-');
   try {
@@ -267,7 +291,59 @@ test('electron-builder extraResources and the engine resolver use resources/reco
   const dist = fs.readFileSync(path.join(root, 'scripts', 'dist.js'), 'utf8');
   assert.match(dist, /ensureStagedRecordingEngine/);
   assert.match(dist, /ensureStagedRecordingHelper/);
-  assert(dist.indexOf('ensureStagedRecordingEngine') < dist.indexOf('builder.build'));
+  assert(dist.indexOf('stageWindowsRecordingAssets') < dist.indexOf('builder.build'));
   assert(dist.indexOf('stageGegenschlagEngine') < dist.indexOf('builder.build'));
+  assert.doesNotMatch(dist, /mkdirSync\(path\.join\(root, 'build', 'recording-(?:engine|helper)'/);
   assert.match(fs.readFileSync(path.join(root, '.gitignore'), 'utf8'), /build\/recording-engine\//);
+});
+
+test('dist stages Windows recording assets only on win32 and leaves Linux packaging without them', async () => {
+  const { stageWindowsRecordingAssets } = require('../scripts/dist');
+  const events = [];
+  const linuxResult = await stageWindowsRecordingAssets({
+    platform: 'linux',
+    stageEngine: () => {
+      events.push('engine');
+      throw new Error('recording engine must not be staged for Linux');
+    },
+    stageHelper: () => {
+      events.push('helper');
+      throw new Error('recording helper must not be staged for Linux');
+    },
+    log: message => events.push(message)
+  });
+  assert.equal(linuxResult, null);
+  assert.deepEqual(events, []);
+
+  const engine = {
+    path: '/tmp/build/recording-engine/fraglight-engine.exe',
+    stageDir: '/tmp/build/recording-helper',
+    version: '0.28.0',
+    sha256: 'a'.repeat(64)
+  };
+  const helper = {
+    stageDir: '/tmp/build/recording-helper',
+    node: { version: '26.15.1', sha256: 'b'.repeat(64) }
+  };
+  const calls = [];
+  const logs = [];
+  const winResult = await stageWindowsRecordingAssets({
+    platform: 'win32',
+    stageEngine: options => {
+      calls.push(['engine', options]);
+      return engine;
+    },
+    stageHelper: async options => {
+      calls.push(['helper', options]);
+      return helper;
+    },
+    log: message => logs.push(message)
+  });
+  assert.deepEqual(winResult, { engine, helper });
+  assert.deepEqual(calls, [
+    ['engine', { platform: 'win32', requireBinary: true }],
+    ['helper', { platform: 'win32', requireHelper: true }]
+  ]);
+  assert.ok(logs.some(line => /recording-engine: .*version 0\.28\.0/.test(line)));
+  assert.ok(logs.some(line => /recording-helper: .*node 26\.15\.1/.test(line)));
 });

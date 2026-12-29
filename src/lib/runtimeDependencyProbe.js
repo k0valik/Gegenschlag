@@ -838,6 +838,14 @@ function createRuntimeDependencyProbe(options = {}) {
   }
 
   async function probeOne(effective, manifest, { includeHello }) {
+    if (effective.supported === false) {
+      return {
+        ok: false,
+        unsupported: true,
+        reason: 'platform-unsupported',
+        error: `${effective.title} is not supported on ${effective.platformKey}`
+      };
+    }
     switch (effective.id) {
       case 'demoparser2':
         return probeDemoparser2(effective, manifest);
