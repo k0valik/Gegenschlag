@@ -220,6 +220,11 @@ test('electron-builder extraResources and the engine resolver use resources/reco
       false
     );
   }
+  assert.deepEqual(
+    pkg.build.win.extraResources.find(item => item.from === 'build/recording-helper/node_modules'),
+    { from: 'build/recording-helper/node_modules', to: 'recording-helper/node_modules' },
+    'Windows helper parser node_modules are copied separately (electron-builder skips root node_modules in extraResources)'
+  );
   const findEngine = list => list.find(entry => entry.from === 'build/recording-engine');
   assert.deepEqual(findEngine(pkg.build.win.extraResources), {
     from: 'build/recording-engine',

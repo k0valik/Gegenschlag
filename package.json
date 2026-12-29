@@ -105,10 +105,13 @@
           "filter": [
             "node.exe",
             "scripts/**",
-            "node_modules/**",
             "LICENSE*",
             "manifest.json"
           ]
+        },
+        {
+          "from": "build/recording-helper/node_modules",
+          "to": "recording-helper/node_modules"
         },
         {
           "from": "build/gegenschlag-engine",
