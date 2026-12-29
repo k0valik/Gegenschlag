@@ -432,7 +432,10 @@ is scattered across userData: `settings.json`, `matches.json`, `match-stacks.jso
 `gegenschlag/` (NDJSON), `demo-data/` artifacts and tracks, geometry/maps3d caches, gallery/clip
 outputs, perf logs, site captures, etc. (verify the complete list during the inventory).
 
-Produce `docs/plan/11-persistence-inventory.md` (or a section there) with one row per store:
+Produce `docs/plan/12-persistence-inventory.md` (first-pass investigation already drafted there,
+including the staged migration proposal and a wider found-store list: Chromium partitions/
+localStorage, engine `gsi.json`/`vision.json`/sessions/capture, replay OS cache, output-dir library
+and media, updates, CS2-installed configs, encrypted `steam-client.json`, etc.) with one row per store:
 
 | Column | Meaning |
 | --- | --- |
@@ -477,11 +480,13 @@ Current sources:
 - **Existing contract probe:** `tests/fixtures/parser-contract/demoparser-contract.json`
   (29 events, 44 tick properties, playerInfo fields, per-field `consumers`, local-corpus aggregate)
   + `scripts/audit-parser-contract.js` (static check against upstream source, optional local-demo
-  probe). Good seed, but **not reliable enough to build a schema from as-is**: the fixture's local
-  probe reports `player_blind` as `absent-local` (0 rows), while `parseEvent(demo, 'player_blind')`
-  on a local demo returns 115 rows, `listGameEvents` reports 49 events for that demo, and cached
-  `events.json` files contain 63–202 `blinds` per match. Either the probe settings/corpus differ or
-  the fixture is stale/unreproducible.
+  probe). Good seed, but **not reliable enough to build a schema from as-is**: the fixture's
+  12-demo ESL corpus probe reports `player_blind` as `absent-local` (0 rows), while the current
+  10-demo local corpus (`demo_lab/demos`, Valve MM GOTV) yields 63–202 blinds/match in cached
+  `events.json` and direct `parseEvent` returned 115 rows on one demo; `listGameEvents` reports 49
+  events and omits parser-generated `round_start`/`round_end` that `parseEvents` returns. So
+  event/prop availability is **corpus/source-dependent**; the fixture must be rerun per corpus and
+  the fact inventory must record availability conditions.
 
 Proposed pre-work:
 
@@ -494,6 +499,50 @@ Proposed pre-work:
 3. Record dynamic per-demo provenance at ingestion (`listGameEvents`/`listUpdatedFields` results or
    counts) — not to vary the schema per demo, but to know what a demo actually contained.
 4. Feed the results into `fact-inventory.md`; design tables only after this exists.
+
+A first capability summary + brainstormed Interesting Facts catalogue is drafted in
+[`11-parser-capabilities.md`](11-parser-capabilities.md), which also folds in the still-relevant
+findings from legacy `fork_docs/demoparser.md` (availability caveats, parseHealth behavior,
+`listGameEvents`/`parseTicks` pitfalls, historical vendoring decisions). Key findings: the Rust
+`awpy` stack already
+exposes richer structured datasets (rounds from game rules, reconstructed blinds, round economy,
+item events, chat, projectiles with durations, enriched PlayerState, PlayerStats, geometry/vision/
+nav) than the current JS extraction; the JS `demoparser2` stack is the app's canonical parser but
+lacks those higher-level datasets; facts must name one canonical provider and many fun metrics are
+tick-derived (movement, scoped time, econ at round end, ninja defuse) and therefore need a
+precomputed per-match summary if demos can be deleted.
+
+## ADR-S16 — One SQLite database with logical schema modules; split only on ownership/lifecycle
+
+**Status:** PROPOSED (deferred).
+
+Use **one** SQLite file (`gegenschlag.sqlite3` in userData, with its WAL/SHM sidecars) for all
+Electron-main-owned canonical facts, query definitions/user annotations, and any derived tables we
+decide to keep. Organize domains as tables/modules inside that file, not as separate database files.
+
+Rationale:
+
+- Cross-domain queries are the point: events ↔ players ↔ rounds ↔ demos ↔ annotations/query results.
+  SQLite has no cheap cross-database joins (ATTACH + multi-db transaction/visibility caveats), and
+  multiple DBs multiply migrations, backups, backup consistency, file lifecycle and version-skew
+  debugging for no benefit at this scale.
+- Table count is irrelevant to SQLite; 200 demos ≈ ~0.5–1 GB total, and adding tables/indexes is
+  normal. Splitting by domain (`players.sqlite`, `matches.sqlite`) would only hurt.
+- One migration chain / schema version, one `VACUUM INTO` backup/share file, one connection owner
+  (Electron main), one place to reason about pre-release reset vs frozen migrations (ADR-S09).
+- Table ownership is conceptual: each table is owned by one module in `src/lib/db/` (naming/prefix
+  by domain in README), even though they share the file. All DDL still lives in one schema home.
+
+When a separate DB file *would* be justified (decide later, only if a concrete need appears):
+
+- **Different process/owner:** e.g. the Rust engine or a standalone tool writing its own DB. Today
+  the engine stays on NDJSON/JSON (ADR-S02), so this does not apply.
+- **Disposable/rebuildable cache split:** if derived caches or tick-derived summaries grow large and
+  would bloat the canonical fact file/export, move them to an optional `cache.sqlite3` (or keep as
+  files). Start with one DB; split only if export/backup size becomes a real problem.
+- **Read-only shipped reference data:** prefer JS/JSON/SQL seed files; no separate DB needed.
+- **Not** justified: separate DB per feature/parser/domain, per-user DBs, or a network-shared DB
+  (SQLite over network filesystems is unsafe).
 
 ## Open questions (resolve before implementing)
 

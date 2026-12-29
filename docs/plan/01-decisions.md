@@ -137,6 +137,16 @@ Status values: **LOCKED** (agreed), **PROPOSED** (recommended, confirm before im
   + ~2 MB track vs ~203 MB `.dem` avg), so storing facts is cheap; re-parsing demos per cross-match
   query is not viable. See ADR-S13.
 - **D-028 (DEFERRED)** Pre-implementation prerequisites for D-025: (a) persistence/caching inventory
-  (`docs/plan/11-persistence-inventory.md`, ADR-S14) and (b) parser capability map + canonical fact
-  inventory from the existing contract probe/audit, with the JS and Rust parser stacks documented
-  (ADR-S15). Do not design tables before both exist.
+  (`docs/plan/12-persistence-inventory.md`, ADR-S14; first pass + staged migration proposal drafted)
+  and (b) parser capability map + canonical fact inventory from the existing contract probe/audit,
+  with the JS and Rust parser stacks documented (ADR-S15; first draft in
+  `docs/plan/11-parser-capabilities.md`). Do not design tables before both exist.
+- **D-029 (DEFERRED)** Use **one** SQLite database file (`gegenschlag.sqlite3`) for app-owned
+  canonical facts/analytics with logical schema domains inside it, not multiple domain databases.
+  Split only for a different process owner or a disjoint disposable/rebuildable cache, if a concrete
+  need appears. See ADR-S16 in `10-storage-persistence.md`.
+- **D-030 (LOCKED)** **Demo source scope:** official CS2 matchmaking (Valve GOTV), FACEIT, and HLTV
+  downloads (hltv.org, for validation/cross-checking). Exotic/regional platform demo formats are
+  not a requirement; do not spend parser/fixture/schema effort supporting them or adding
+  compatibility branches. Optional event/prop availability can still vary by source and CS2 patch
+  within scope; record it per source in the parser capability map / contract audit.

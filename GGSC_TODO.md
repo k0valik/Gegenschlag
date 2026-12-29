@@ -217,21 +217,29 @@ migration work until the MVP and the canonical fact inventory exist.** Pre-MVP h
 extraction passes separable/versioned, record newly collected facts, avoid new JSON artifact
 families, don't build Interesting Facts on hardcoded precomputed stats.
 
-- [ ] **Persistence inventory prerequisite** (ADR-S14): list every persistent/cache/staged location
-      (settings.json, matches.json, match-stacks.json, avatars, inventory, hltv, theme-art,
-      training, dependencies, engine sessions, demo-data artifacts/tracks, geometry/maps3d caches,
-      gallery/clips, perf logs, site captures, ...) with owner, kind, rebuildable-from, retention
-      and candidate home (SQLite/JSON/file/remove); write `docs/plan/11-persistence-inventory.md`.
-      Do not design tables before this exists.
-- [ ] **Parser capability map prerequisite** (ADR-S15): rerun/extend
+- [ ] **Persistence inventory prerequisite** (ADR-S14): first-pass inventory + staged JSON→SQLite
+      migration proposal drafted in `docs/plan/12-persistence-inventory.md` (covers demo-data
+      artifacts, userData root/subdir stores, engine `gegenschlag/` sessions+configs+capture,
+      Chromium partitions/localStorage, output-dir library/clips, CS2-installed configs, replay OS
+      cache, dependency state, and explicit keep/never-migrate lists). Before implementation:
+      re-verify the list against code, confirm SQL vs JSON/file candidates, and follow the staged
+      plan (Stage 0 prerequisites → DB skeleton → core/events flip → remaining passes/derived →
+      annotations/analytics → cleanup/freeze). Do not design tables before this exists.
+- [ ] **Parser capability map prerequisite** (ADR-S15): first draft exists in
+      `docs/plan/11-parser-capabilities.md` (JS `@laihoe/demoparser2@0.42.3` API/events/tick props
+      vs Rust `awpy =3.7.0` datasets incl. rounds/game-rules, reconstructed blinds, round economy,
+      item events, chat, projectiles, PlayerState, PlayerStats, geometry/visibility/nav;
+      `crates/recording/scripts/hud.cjs` uses demoparser2). Still to do: rerun/extend
       `scripts/audit-parser-contract.js` and `tests/fixtures/parser-contract/demoparser-contract.json`
-      against the current local corpus and `@laihoe/demoparser2@0.42.3`; document both parser stacks
-      (JS adapter API incl. `listGameEvents`/`listUpdatedFields`; Rust `awpy` in `replay/` and
-      `crates/recording/scripts/hud.cjs`) and produce a machine-readable event/prop capability map +
-      fact-source table. Known fixture drift: fixture says `player_blind` absent-local/0 rows, but
-      `parseEvent(demo,'player_blind')` returns 115 rows on a local demo and cached `events.json`
-      has 63–202 blinds/match; `listGameEvents` reports 49 events. Fix the probe/fixture and make
-      the map reproducible.
+      against the current local corpus to make the capability map reproducible, reconcile the
+      corpus-dependent availability (`player_blind` is 0 rows on the legacy 12-demo ESL corpus but
+      63–202/match on the current 10-demo demo_lab corpus and 115 rows from `parseEvent` on one
+      demo; `listGameEvents` reports 49 events and omits parser-generated round events), and add the
+      fact-source table (fact → provider JS/Rust → pass → derivable after demo delete). Demo source
+      scope is official CS2 GOTV, FACEIT and HLTV downloads only (D-030); build the validation
+      corpus from those sources, do not chase exotic/regional demo formats.
+      Decide one canonical provider per fact and do not extract the same fact twice with different
+      rules; decide which tick-derived summary facts are worth precomputing for deleted demos.
 - [ ] Build the **fact inventory** at MVP: list every fact/field extraction produces per pass
       (core/events/rounds/moves/snapshots/integrity/aim) and what future cross-match statistics
       could need from them; use it to derive the canonical fact set (the irreversible commitment
@@ -257,6 +265,9 @@ families, don't build Interesting Facts on hardcoded precomputed stats.
       ingested demos.
 - [ ] Implement the Interesting Facts query builder on a metric/dimension registry (declarative
       JSON query definitions compiled to parameterized SQL in main; no raw SQL from renderer).
+      Start from the candidate catalogue in `docs/plan/11-parser-capabilities.md`, reviewed and
+      prioritised with the friend group; separate event-only metrics (E/J) from tick-derived (T)
+      and awpy-only (A) metrics so the UI only offers metrics the canonical extractor supports.
 - [ ] Decide open questions in `10-storage-persistence.md`: canonical fact set, snapshots storage,
       auto vs user-confirmed demo deletion, shareable/exportable `.sqlite` bundle for the friend
       group, where cached aggregations live, mixed-version corpus display/query behavior, team

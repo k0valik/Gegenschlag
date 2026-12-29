@@ -32,6 +32,14 @@ src/lib/parserAdapter.js (the only module knowing demoparser2 names/fields/types
         └── optional recording helper JS scripts (shared package/adapter)
 ```
 
+### Demo source scope
+
+Supported demo sources are **official CS2 matchmaking (Valve GOTV)**, **FACEIT**, and **HLTV**
+(hltv.org, mainly for validation/cross-checking) — decision D-030. Other/exotic regional platform
+demo formats are not a requirement; do not add parser compatibility branches or fixtures for them.
+Optional events/props may still differ by source and CS2 patch within scope; track availability per
+source in the contract fixture/audit (see `11-parser-capabilities.md`).
+
 ### Policies
 
 - **D-007:** Consume upstream published `@laihoe/demoparser2` packages for Windows and Linux; stop
