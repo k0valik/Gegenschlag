@@ -249,7 +249,7 @@ fs.writeFileSync(
       demoFolders: [demosDir],
       autoProcess: { enabled: false, measure: false, notify: false, lastScan: 0 },
       downloads: { auto: false },
-      updates: { auto: false }
+      updates: { autoCheck: false, autoDownload: false }
     },
     null,
     2

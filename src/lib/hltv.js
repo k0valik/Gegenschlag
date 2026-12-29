@@ -8,6 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const { BrowserWindow } = require('electron');
+const { isHltvWebUrl } = require('./networkPolicy');
 
 const PARTITION = 'persist:hltv';
 const SITE = 'https://www.hltv.org';
@@ -97,6 +98,19 @@ class Hltv {
       webPreferences: { partition: PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true }
     });
     w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    const guard = event => {
+      if (isHltvWebUrl(event.url)) return;
+      event.preventDefault();
+      let host = '?';
+      try {
+        host = new URL(event.url).host;
+      } catch {}
+      log(`hltv: blocked navigation to ${host}`);
+    };
+    w.webContents.on?.('will-navigate', guard);
+    w.webContents.on?.('will-redirect', event => {
+      if (event.isMainFrame) guard(event);
+    });
     const ua = w.webContents.getUserAgent().replace(/\s(Electron|gegenschlag|Gegenschlag|cs2-demolab|CS2 DemoLab)\/\S+/gi, '');
     let closed = false;
     w.on('closed', () => {

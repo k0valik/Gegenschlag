@@ -6,6 +6,50 @@ application code changed. Full repository scope: `src/`, `crates/`, `replay/`, `
 intentionally not audited). Core local features are defined as demo analysis/review, local 2D/3D
 replay, live economy/GSI, and local highlight generation.
 
+## Implementation status (2026-12-29)
+
+The privacy/egress hardening and defaults workstream has been implemented (uncommitted in the main
+checkout; the audit below is kept as the original baseline/evidence):
+
+- **No global offline mode** (explicitly skipped; per-feature opt-out/explicit actions used instead).
+- **Auto-update defaults split:** `updates.autoCheck: true` keeps the startup/6-hour GitHub release
+  check and the top-bar update pill/notification/dialog; `updates.autoDownload: false` keeps automatic
+  installer download and silent install-on-quit off by default. Manual Download / Restart to update
+  clicks remain required unless the user opts into automatic download+install. The updater now uses
+  the manual-redirect fetch transport, validates the installer URL against the exact
+  `https://github.com/k0valik/Gegenschlag/releases/download/<tag>/<asset>` prefix, validates the
+  release page, allowlists per-hop GitHub/CDN redirects, and omits cookies.
+- **`downloads.auto` defaults off:** the 20 s scheduler tick performs zero Steam Community hidden
+  window / Valve GC / demo download traffic while off; enabling it explicitly still works and manual
+  Check now/Download stay available. Demo downloads and redirects are restricted to HTTPS Valve
+  replay hosts (`replay*.valve.net`).
+- **Public Steam lookups retained:** official public profile/avatar and inventory lookups remain
+  working without forcing Steam sign-in (profile/avatar and item image URLs are host-validated to
+  official Steam CDNs; public image/market/profile fetches use `credentials: 'omit'`). Private/auth
+  Storage/Community actions remain explicit only. Navigation guards restrict Steam sign-in/hidden
+  scrape windows and HLTV windows to their allowed hosts.
+- **Third-party skin/market providers trimmed:** `prices.csgotrader.app`, `api.skinport.com` and the
+  unpinned ByMykel raw GitHub catalogue fetch are removed; price/rate/catalogue reads use only local
+  cached files and degrade gracefully without network. Automatic background Steam Market sales
+  scraping on Inventory open is disabled; explicit per-item Steam Market sales lookups remain.
+- **No surprising automatic uploads:** `utility:save` / `utility:addImage` no longer upload screenshots
+  to qu.ax in the background (explicit Share still backs up images/uploads the short code); opening
+  Clips no longer runs `gallerySync`/uploads/shortens; the gallery dialog exposes explicit
+  **Update page** / **Make short link** actions and explicit Publish/Sync still work. Catbox
+  `userhash` is now encrypted via Electron `safeStorage` (stored as `userhashEnc`; legacy plaintext is
+  read in memory and rewritten encrypted on next save). Renderer remote qu.ax image references were
+  removed (local placeholder) and CSP now explicitly denies `connect-src`, `object-src`,
+  `base-uri`, `form-action` and `frame-src`.
+- **External-link validation:** update release page and Steam receipt links use parsed `new URL`
+  origin/path checks; Steam Market/profile external links are constructed from exact origins.
+- **CI/static + behavior guard:** `tests/egress-policy.test.js` asserts default settings, the source
+  URL host allowlist, banned third-party hosts, allowlisted main-process network modules,
+  offline renderer/CSP, no network on utility save / gallery page-open / cached inventory-investments
+  paths, explicit upload/share still working, encrypted userhash, and avatar host validation.
+- **Still open follow-ups:** old `k0vaclanker/*` runtime-manifest origins / OCR source metadata and
+  PGP signature verification; static share page old-repo references (separate workstream); optional
+  UI to clear site-capture/HLTV partitions; HLTV/Steam session cookie retention controls.
+
 ## Executive summary
 
 - **No telemetry, analytics, crash upload, or hidden data exfiltration was found.** `crashReporter`

@@ -635,24 +635,36 @@
       "hu": "Verzió"
     },
     "automatic_updates": {
-      "en": "Automatic updates",
-      "hu": "Automatikus frissítések"
+      "en": "Update checking",
+      "hu": "Frissítés ellenőrzése"
     },
     "check_and_download_automatically": {
-      "en": "Check and download automatically",
-      "hu": "Automatikus ellenőrzés és letöltés"
+      "en": "Check GitHub releases automatically",
+      "hu": "GitHub kiadások automatikus ellenőrzése"
     },
     "looks_for_a_new_release_when_demolab_starts_and_ever": {
-      "en": "Looks for a new release when Gegenschlag starts and every 6 hours. Turned off, use “Check now”.",
-      "hu": "Új kiadást keres a Gegenschlag indulásakor és 6 óránként. Kikapcsolva használd az „Ellenőrzés most” gombot."
+      "en": "Looks for a new release when Gegenschlag starts and every 6 hours and shows the update pill. Does not download or install anything.",
+      "hu": "Új kiadást keres a Gegenschlag indulásakor és 6 óránként, és megjeleníti a frissítésjelzőt. Semmit nem tölt le vagy telepít."
+    },
+    "automatic_download_and_install": {
+      "en": "Automatic download and install",
+      "hu": "Automatikus letöltés és telepítés"
+    },
+    "download_and_install_automatically": {
+      "en": "Download and install updates automatically",
+      "hu": "Frissítések automatikus letöltése és telepítése"
+    },
+    "automatic_download_hint": {
+      "en": "Off by default. When enabled, newer releases download in the background and install when you close Gegenschlag. When off, click Download and Restart to update yourself.",
+      "hu": "Alapból ki van kapcsolva. Bekapcsolva az új kiadások háttérben letöltődnek és bezáráskor települnek. Kikapcsolva kattints a Letöltés és az Újraindítás frissítéshez gombra."
     },
     "demolab_runs_from_its_source_code_here_so_it_can_t_r": {
       "en": "Gegenschlag runs from its source code here, so it can’t replace itself: get new versions with git pull. The check below still shows the latest release.",
       "hu": "A Gegenschlag itt forráskódból fut, ezért nem tudja magát lecserélni: az új verziókat git pull-lal szerezd be. Az alábbi ellenőrzés így is megmutatja a legújabb kiadást."
     },
     "new_versions_come_from_demolab_s_github_releases_the": {
-      "en": "New versions come from Gegenschlag’s GitHub releases. They download in the background; the update pill in the top bar shows when one is ready, and clicking it lets you restart. With Automatic updates on, it also installs automatically when you close Gegenschlag. Your matches, settings and lineups are kept.",
-      "hu": "Az új verziók a Gegenschlag GitHub kiadásaiból jönnek. Háttérben letöltődnek; a felső sáv frissítésjelzője mutatja, amikor készen áll, és kattintva újraindíthatod. Bekapcsolt automatikus frissítések esetén bezáráskor automatikusan is települ. A meccseid, beállításaid és lineupjaid megmaradnak."
+      "en": "New versions come from Gegenschlag’s GitHub releases. Checking for updates runs by default and the top-bar update pill shows when a newer release exists. Nothing is downloaded or installed until you click Download and then Restart to update, unless you enable automatic download and install below. Your matches, settings and lineups are kept.",
+      "hu": "Az új verziók a Gegenschlag GitHub kiadásaiból jönnek. Az ellenőrzés alapból fut, és a felső sáv frissítésjelzője mutatja, ha újabb kiadás van. Semmi nem töltődik le vagy települ, amíg nem kattintasz a Letöltés, majd az Újraindítás frissítéshez gombra, kivéve ha alább bekapcsolod az automatikus letöltést és telepítést. A meccseid, beállításaid és lineupjaid megmaradnak."
     },
     "up_to_date_latest_release_is_var": {
       "en": "Up to date (latest release is {version})",
@@ -695,12 +707,12 @@
       "hu": "Mi új a {version} verzióban"
     },
     "demolab_var_is_downloaded_click_to_restart_demolab_a": {
-      "en": "Gegenschlag {version} is downloaded and verified. Click to restart and install it now; with Automatic updates on, it also installs when you close Gegenschlag.",
-      "hu": "A Gegenschlag {version} letöltődött és ellenőrizve van. Kattints az újraindításhoz és az azonnali telepítéshez; bekapcsolt automatikus frissítések esetén bezáráskor is települ."
+      "en": "Gegenschlag {version} is downloaded and verified. Click to restart and install it now; if automatic download and install is on, it also installs when you close Gegenschlag.",
+      "hu": "A Gegenschlag {version} letöltődött és ellenőrizve van. Kattints az újraindításhoz és az azonnali telepítéshez; ha az automatikus letöltés és telepítés be van kapcsolva, bezáráskor is települ."
     },
     "demolab_var_is_ready_click_restart_to_update_in_the_": {
-      "en": "Gegenschlag {version} is ready — click “Restart to update” in the top bar; with Automatic updates on, it installs when you close Gegenschlag.",
-      "hu": "A Gegenschlag {version} készen áll — kattints a „Újraindítás frissítéshez” gombra a felső sávban; bekapcsolt automatikus frissítések esetén bezáráskor települ."
+      "en": "Gegenschlag {version} is ready — click “Restart to update” in the top bar; if automatic download and install is on, it installs when you close Gegenschlag.",
+      "hu": "A Gegenschlag {version} készen áll — kattints a „Újraindítás frissítéshez” gombra a felső sávban; ha az automatikus letöltés és telepítés be van kapcsolva, bezáráskor települ."
     },
     "installing_demolab_var_it_starts_again_in_a_few_seco": {
       "en": "Installing Gegenschlag {version}… it starts again in a few seconds.",
@@ -735,16 +747,16 @@
       "hu": "Frissítsük a Gegenschlagot {version} verzióra?"
     },
     "update_ready_detail": {
-      "en": "The update is downloaded and verified. Restart Gegenschlag to install it now; with Automatic updates on, it also installs when you close Gegenschlag.",
-      "hu": "A frissítés letöltődött és ellenőrizve van. Indítsd újra a Gegenschlagot a mostani telepítéshez; bekapcsolt automatikus frissítések esetén bezáráskor is települ."
+      "en": "The update is downloaded and verified. Click Restart to update to install it now. If automatic download and install is on, it also installs when you close Gegenschlag.",
+      "hu": "A frissítés letöltődött és ellenőrizve van. Kattints az Újraindítás frissítéshez gombra a mostani telepítéshez. Ha az automatikus letöltés és telepítés be van kapcsolva, bezáráskor is települ."
     },
     "update_available_detail": {
-      "en": "The installer is verified against GitHub’s SHA-256 before installation. Once downloaded you can restart to install it; with Automatic updates on, it also installs when you close Gegenschlag. Your matches, settings and lineups are kept.",
-      "hu": "A telepítőt telepítés előtt a GitHub SHA-256 ellenőrzőösszege alapján ellenőrizzük. Letöltés után újraindítva telepítheted; bekapcsolt automatikus frissítések esetén bezáráskor is települ. A meccseid, beállításaid és lineupjaid megmaradnak."
+      "en": "The installer is verified against GitHub’s SHA-256 before installation. Click Download update to download it, then Restart to update to install it. Your matches, settings and lineups are kept.",
+      "hu": "A telepítőt telepítés előtt a GitHub SHA-256 ellenőrzőösszege alapján ellenőrizzük. Kattints a Frissítés letöltése gombra a letöltéshez, majd az Újraindítás frissítéshez gombra a telepítéshez. A meccseid, beállításaid és lineupjaid megmaradnak."
     },
     "update_downloading_detail": {
-      "en": "You can keep using Gegenschlag while the update downloads. Once verified, restart to install it; with Automatic updates on, it also installs when you close Gegenschlag.",
-      "hu": "Amíg a frissítés töltődik, nyugodtan használhatod a Gegenschlagot. Miután ellenőrzött, indítsd újra a telepítéshez; bekapcsolt automatikus frissítések esetén bezáráskor is települ."
+      "en": "You can keep using Gegenschlag while the update downloads. Once verified, click Restart to update to install it. If automatic download and install is on, it also installs when you close Gegenschlag.",
+      "hu": "Amíg a frissítés töltődik, nyugodtan használhatod a Gegenschlagot. Miután ellenőrzött, kattints az Újraindítás frissítéshez gombra a telepítéshez. Ha az automatikus letöltés és telepítés be van kapcsolva, bezáráskor is települ."
     },
     "update_error_detail": {
       "en": "Gegenschlag could not check for updates. Try again in a moment.",
@@ -1915,8 +1927,12 @@
       "hu": "Lejárt"
     },
     "auto_download_new_matches": {
-      "en": "Auto-download new matches",
-      "hu": "Új meccsek automatikus letöltése"
+      "en": "Auto-check and download new matches",
+      "hu": "Új meccsek automatikus ellenőrzése és letöltése"
+    },
+    "auto_check_steam_valve_title": {
+      "en": "Off by default: checking Steam/Valve and downloading new demos automatically every interval only while this is on.",
+      "hu": "Alapból ki van kapcsolva: a Steam/Valve ellenőrzése és az új demók automatikus letöltése csak bekapcsolva történik."
     },
     "last_checked_var": {
       "en": "Last checked {date}",
@@ -1955,8 +1971,8 @@
       "hu": "az ellenőrzés {n} percenként automatikusan fut."
     },
     "automatic_checking_is_off": {
-      "en": "Automatic checking is off.",
-      "hu": "Az automatikus ellenőrzés ki van kapcsolva."
+      "en": "Automatic checking is off by default; use “Check now”.",
+      "hu": "Az automatikus ellenőrzés alapból ki van kapcsolva; használd az „Ellenőrzés most” gombot."
     },
     "also_asks_valve_for_your_latest_matches_through_your": {
       "en": "Also asks Valve for your latest matches through your Steam client (like CS2’s ",
@@ -5438,6 +5454,22 @@
     "take_it_off": {
       "en": "Take it off",
       "hu": "Levétel"
+    },
+    "gallery_update_page": {
+      "en": "Update page",
+      "hu": "Oldal frissítése"
+    },
+    "gallery_make_short_link": {
+      "en": "Make short link",
+      "hu": "Rövid link készítése"
+    },
+    "gallery_update_needed_hint": {
+      "en": "New or changed gallery data has not been uploaded yet. Use “Update page” to upload the page data and any missing pictures.",
+      "hu": "Az új vagy módosított galéria adatai még nincsenek feltöltve. Használd az „Oldal frissítése” gombot az oldal adatainak és a hiányzó képek feltöltéséhez."
+    },
+    "gallery_short_link_pending_hint": {
+      "en": "The short link is not ready yet (catbox.moe did not answer). This long link works too, or try “Make short link”.",
+      "hu": "A rövid link még nem kész (a catbox.moe nem válaszolt). Ez a hosszú link is működik, vagy próbáld a „Rövid link készítése” gombot."
     }
   },
   "utility": {

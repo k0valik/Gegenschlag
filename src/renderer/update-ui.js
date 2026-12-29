@@ -240,7 +240,8 @@ function closeUpdateDialog() {
 
 function appUpdateCard() {
   const u = state.update || {},
-    auto = state.settings.updates?.auto !== false;
+    autoCheck = state.settings.updates?.autoCheck !== false,
+    autoDownload = state.settings.updates?.autoDownload === true;
   const status = h(
     'span',
     { class: 'hint' },
@@ -274,15 +275,22 @@ function appUpdateCard() {
       { class: 'desc' },
       u.installed === false
         ? 'Gegenschlag runs from its source code here, so it can’t replace itself: get new versions with git pull. The check below still shows the latest release.'
-        : 'New versions come from Gegenschlag’s GitHub releases. They download in the background; the update pill in the top bar shows when one is ready, and clicking it lets you restart, or it installs automatically when you close Gegenschlag. Your matches, settings and lineups are kept.'
+        : 'New versions come from Gegenschlag’s GitHub releases. Checking for updates runs by default and the top-bar update pill shows when a newer release exists. Nothing is downloaded or installed until you click Download and then Restart to update, unless you enable automatic download and install below. Your matches, settings and lineups are kept.'
     ),
     row('Version', h('div', { class: 'ctl' }, h('span', { class: 'pill' }, `Gegenschlag ${u.current || '?'}`), ...buttons, status)),
     u.installed === false
       ? null
       : row(
-          'Automatic updates',
-          toggle('Check and download automatically', auto, v => save({ updates: { auto: v } })),
-          'Looks for a new release when Gegenschlag starts and every 6 hours. Turned off, use “Check now”.'
+          'Update checking',
+          toggle('Check GitHub releases automatically', autoCheck, v => save({ updates: { autoCheck: v } })),
+          'Looks for a new release when Gegenschlag starts and every 6 hours and shows the update pill. Does not download or install anything.'
+        ),
+    u.installed === false
+      ? null
+      : row(
+          'Automatic download and install',
+          toggle('Download and install updates automatically', autoDownload, v => save({ updates: { autoDownload: v } })),
+          'Off by default. When enabled, newer releases download in the background and install when you close Gegenschlag. When off, click Download and Restart to update yourself.'
         ),
     fresh && u.notes ? row(`What’s new in ${u.latest}`, h('div', { class: 'update-notes' }, plainNotes(u.notes))) : null
   );
@@ -294,6 +302,8 @@ api.onUpdate(u => {
   const was = state.update?.status;
   state.update = u;
   refreshUpdateViews();
+  if (u.status === 'available' && was !== 'available')
+    toast(trKey('settings.update_available_pill_title', { version: u.latest || '?' }), 'ok');
   if (u.status === 'ready' && was && was !== 'ready')
     toast(trKey('settings.demolab_var_is_ready_click_restart_to_update_in_the_', { version: u.latest || '?' }), 'ok');
 });

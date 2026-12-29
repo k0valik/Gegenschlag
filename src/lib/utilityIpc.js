@@ -72,14 +72,14 @@ function registerUtilityIpc(ctx) {
       }
     }
   };
-  const backgroundBackup = () => {
-    void backupImages(utility.list().map(x => x.id)).catch(e => log('utility: screenshot backup failed', e.message));
-  };
   const downloadImage = async id => {
     if (typeof id !== 'string' || !REMOTE_IMAGE.test(id)) return null;
     let reader;
     try {
-      const res = await net.fetch(`https://qu.ax/x/${id.slice(2)}`, { signal: AbortSignal.timeout(20000) });
+      const res = await net.fetch(`https://qu.ax/x/${id.slice(2)}`, {
+        signal: AbortSignal.timeout(20000),
+        credentials: 'omit'
+      });
       if (!res.ok || Number(res.headers.get('content-length')) > 15 * 1048576) return null;
       reader = res.body.getReader();
       const chunks = [];
@@ -112,18 +112,10 @@ function registerUtilityIpc(ctx) {
       .map(x => ({ ...x, missingImages: (x.images || []).filter(f => !fs.existsSync(path.join(utility.imageDir, path.basename(f)))) })),
     imageDir: utility.imageDir
   }));
-  handle('utility:save', item => {
-    const saved = utility.save(item);
-    backgroundBackup();
-    return saved;
-  });
+  handle('utility:save', item => utility.save(item));
   handle('utility:patch', (id, fields) => utility.patch(id, fields));
   handle('utility:delete', id => utility.remove(id));
-  handle('utility:addImage', img => {
-    const name = utility.addImage(img);
-    backgroundBackup();
-    return name;
-  });
+  handle('utility:addImage', img => utility.addImage(img));
   handle('utility:screenshots', () => steamScreenshots(env.steamPath, mySteamId()));
   // Share codes (lib/utility.js): the code of some lineups, and the lineups in a pasted code (not saved yet;
   // dupe = already in the library).
@@ -145,7 +137,7 @@ function registerUtilityIpc(ctx) {
   const fetchLineupFile = async id => {
     let res;
     try {
-      res = await net.fetch(`https://files.catbox.moe/${id}.json`, { cache: 'no-store' });
+      res = await net.fetch(`https://files.catbox.moe/${id}.json`, { cache: 'no-store', credentials: 'omit' });
     } catch (e) {
       throw new Error(
         `Could not reach catbox.moe, where DLU2- codes keep their lineups (${e.message}). Some internet providers block it: changing your DNS to 1.1.1.1 usually fixes that.`

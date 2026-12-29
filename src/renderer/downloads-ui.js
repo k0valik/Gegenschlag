@@ -97,9 +97,14 @@ function renderDownloads() {
   };
   const signedIn = d.community === 'ok';
   const hasMatches = d.matches.length > 0;
-  const autoToggle = toggle('Auto-download new matches', state.settings.downloads.auto, async v => {
-    await save({ downloads: { auto: v } });
-  });
+  const autoToggle = toggle(
+    'Auto-check and download new matches',
+    state.settings.downloads.auto,
+    async v => {
+      await save({ downloads: { auto: v } });
+    },
+    'Off by default: checking Steam/Valve and downloading new demos automatically every interval only while this is on.'
+  );
   const checkBtn = h(
     'button',
     { class: 'btn', disabled: d.checking, onclick: checkNow },
@@ -159,14 +164,14 @@ function renderDownloads() {
       ? 'Only available on Windows. Steam Community match history still works here; ' +
           (state.settings.downloads.auto
             ? `checks run automatically every ${state.settings.downloads.intervalMin} minutes.`
-            : 'automatic checking is off.')
+            : 'automatic checking is off by default; use “Check now”.')
       : [
           'Also asks Valve for your latest matches through your Steam client (like CS2’s ',
           h('b', {}, 'Watch → Your Matches'),
           ') when CS2 is closed. ',
           state.settings.downloads.auto
             ? `Checks automatically every ${state.settings.downloads.intervalMin} minutes and downloads new demos to your replays folder.`
-            : 'Automatic checking is off.'
+            : 'Automatic checking is off by default; use “Check now”.'
         ]
   );
 

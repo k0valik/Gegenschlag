@@ -14,7 +14,8 @@
 //    does, and the part after the # never reaches GitHub.
 //  - The short one is shared as is. The long one (catbox could not be reached) goes through a free link
 //    shortener that needs no account (is.gd, else TinyURL), like https://is.gd/AbC12; without one, as is.
-// Kept in <userData>/gallery.json: { name, showSteam, userhash, pictures, short, tiny, items: [...] }, items newest first.
+// Kept in <userData>/gallery.json: { name, showSteam, userhashEnc, pictures, short, tiny, items: [...] }, items newest first.
+// The catbox user hash is encrypted through Electron safeStorage (injected protect/unprotect) and never written plaintext.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -52,8 +53,18 @@ const SHORTENERS = [
 ];
 // The saved short link to full, unless it came from a shortener no longer used.
 const tinyFor = (g, full) => (full && g.tiny?.link === full && SHORTENERS.some(x => x.out.test(g.tiny.url)) ? g.tiny.url : null);
+const isGithubPagesLink = (url, base) => {
+  try {
+    const u = new URL(url);
+    const b = new URL(base);
+    return u.origin === b.origin && (u.pathname === b.pathname || u.pathname.startsWith(b.pathname));
+  } catch {
+    return false;
+  }
+};
 const isPageLink = url =>
-  typeof url === 'string' && (url.startsWith(SHORT_URL) || url.startsWith(PAGE_URL) || SHORTENERS.some(x => x.out.test(url)));
+  typeof url === 'string' &&
+  (isGithubPagesLink(url, SHORT_URL) || isGithubPagesLink(url, PAGE_URL) || SHORTENERS.some(x => x.out.test(url)));
 
 // Web copy of a clip: at most 1080p, ~6 Mbit/s (a 20 s clip is about 15 MB), starts playing before it
 // has fully loaded (faststart).
@@ -373,6 +384,8 @@ class Gallery {
       uploadMedia = upload === catboxUpload ? quaxUpload : upload,
       remove = catboxDelete,
       shorten = shortenLink,
+      protect,
+      unprotect,
       log = () => {}
     } = {}
   ) {
@@ -381,20 +394,43 @@ class Gallery {
     this.uploadMedia = uploadMedia;
     this.shorten = shorten;
     this.removeFiles = remove;
+    this.protect = protect;
+    this.unprotect = unprotect;
     this.log = log;
     this.busy = null;
   }
 
   load() {
-    let g = {};
+    let raw = {};
     try {
-      g = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+      raw = JSON.parse(fs.readFileSync(this.file, 'utf8'));
     } catch {}
-    return { name: '', userhash: '', items: [], ...g };
+    const g = { name: '', userhash: '', items: [], ...raw };
+    if (typeof raw.userhashEnc === 'string' && raw.userhashEnc) {
+      try {
+        g.userhash = this.unprotect ? this.unprotect(raw.userhashEnc) : '';
+      } catch (e) {
+        this.log('gallery: userhash decrypt failed', e.message);
+        g.userhash = '';
+      }
+    } else if (typeof raw.userhash === 'string') {
+      // Legacy plaintext value is read in memory; the next save writes only the encrypted field.
+      g.userhash = raw.userhash;
+    }
+    delete g.userhashEnc;
+    return g;
   }
   save(g) {
+    const out = { ...g };
+    const secret = typeof out.userhash === 'string' ? out.userhash : '';
+    delete out.userhash;
+    delete out.userhashEnc;
+    if (secret) {
+      if (!this.protect) throw new Error('Secure storage is unavailable. Gegenschlag cannot save your catbox user hash.');
+      out.userhashEnc = this.protect(secret);
+    }
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    fs.writeFileSync(this.file, JSON.stringify(g, null, 2));
+    fs.writeFileSync(this.file, JSON.stringify(out, null, 2));
   }
 
   set({ name, userhash, showSteam } = {}) {
@@ -681,20 +717,23 @@ class Gallery {
         fs.rmSync(tmp, { recursive: true, force: true });
       }
     }
-    // The long link when catbox could not be reached: shortened, it is as easy to share.
-    const full = this.fullLink(opts);
-    if (full && !this.isUploaded(opts) && !tinyFor(this.load(), full)) {
-      try {
-        const url = await this.shorten(full);
-        const g = this.load();
-        g.tiny = { link: full, url };
-        this.save(g);
-        this.log('gallery: tiny link', url);
-      } catch (e) {
-        this.log('gallery: tiny link failed', e.message);
-      }
-    }
+    // The long link always works; shortening through third-party links is only an explicit action.
     return this.link(opts);
+  }
+
+  // Explicit user action: shorten the current long gallery link (never called from page open or sync).
+  async createShortLink(opts = {}) {
+    const full = this.fullLink(opts);
+    if (!full) return null;
+    if (this.isUploaded(opts)) return this.link(opts);
+    if (tinyFor(this.load(), full)) return tinyFor(this.load(), full);
+    const url = await this.shorten(full);
+    if (!SHORTENERS.some(x => x.out.test(url))) throw new Error('The shortener returned an unexpected link.');
+    const g = this.load();
+    g.tiny = { link: full, url };
+    this.save(g);
+    this.log('gallery: tiny link', url);
+    return url;
   }
 }
 

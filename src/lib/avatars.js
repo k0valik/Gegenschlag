@@ -5,6 +5,7 @@
 // Lookups are re-checked after a week (people change pictures), failures after a day.
 const fs = require('fs');
 const path = require('path');
+const { isSteamImageUrl } = require('./networkPolicy');
 
 const FRESH = 7 * 86400e3;
 const RETRY = 86400e3;
@@ -100,13 +101,15 @@ class AvatarStore {
   }
 
   async lookup(id) {
+    if (!isSteamId(id)) throw new Error('invalid SteamID');
     const url = (await this.pageAvatar(id)) || (await this.xmlAvatar(id));
     const m = url && /\/([0-9a-f]{40})(?:_full)?\.(jpe?g|png|gif|webp)$/i.exec(url);
     if (!m) throw new Error('no picture in the profile');
+    if (!isSteamImageUrl(url)) throw new Error('profile picture is not on an official Steam image host');
     const pic = `${m[1]}.${m[2].toLowerCase()}`;
     const file = this.image(pic);
     if (!fs.existsSync(file)) {
-      const img = await this.fetch(url);
+      const img = await this.fetch(url, { credentials: 'omit' });
       if (!img.ok) throw httpError('picture', img);
       fs.mkdirSync(this.dir, { recursive: true });
       fs.writeFileSync(`${file}.tmp`, Buffer.from(await img.arrayBuffer()));
@@ -121,7 +124,7 @@ class AvatarStore {
   // The big picture in the profile header: <img srcset="…"> inside playerAvatarAutoSizeInner, a GIF for
   // animated avatars (the <source> before it is the still version, for reduced motion).
   async pageAvatar(id) {
-    const res = await this.fetch(`https://steamcommunity.com/profiles/${id}/`);
+    const res = await this.fetch(`https://steamcommunity.com/profiles/${id}/`, { credentials: 'omit' });
     if (!res.ok) throw httpError('profile', res);
     const html = await res.text();
     const at = html.indexOf('playerAvatarAutoSizeInner');
@@ -133,7 +136,7 @@ class AvatarStore {
   }
 
   async xmlAvatar(id) {
-    const res = await this.fetch(`https://steamcommunity.com/profiles/${id}/?xml=1`);
+    const res = await this.fetch(`https://steamcommunity.com/profiles/${id}/?xml=1`, { credentials: 'omit' });
     if (!res.ok) throw httpError('profile', res);
     return /<avatarFull>\s*(?:<!\[CDATA\[)?\s*(https:\/\/[^\s<\]]+)/.exec(await res.text())?.[1] || null;
   }

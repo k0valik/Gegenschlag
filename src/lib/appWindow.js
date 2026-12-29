@@ -37,6 +37,17 @@ function createMainWindow(ctx) {
   win.webContents.once('did-finish-load', () => perf.mark('main:did-finish-load'));
   win.webContents.once('did-fail-load', (_e, code, desc) => perf.mark('main:did-fail-load', { code, desc }));
   win.on('focus', () => win.flashFrame(false));
+  win.webContents.on('will-navigate', event => {
+    const current = win.webContents.getURL();
+    if (event.url !== current) {
+      event.preventDefault();
+      log(`main window: blocked navigation to ${event.url}`);
+    }
+  });
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    log(`main window: blocked popup to ${url}`);
+    return { action: 'deny' };
+  });
   win.loadFile(rendererPath, process.env.DEMOLAB_PERF === '1' ? { query: { perf: '1' } } : undefined);
 
   // Dev aid: DEMOLAB_SCREENSHOT=<file.png> saves a capture of the window after load.

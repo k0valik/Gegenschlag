@@ -66,13 +66,14 @@ function createDownloadsService(ctx) {
   // Recording assets (HLAE/FFmpeg) are checked/updated only on explicit user action through the
   // FragLight sidecar asset manager; DemoLab keeps the bundled pinned baseline for offline/repair.
   function scheduleAutoCheck() {
-    // DemoLab itself: found releases are downloaded right away, installed on "Restart to update" or on quit.
+    // Checking GitHub releases stays enabled by default; downloading/installing is opt-in only.
     if (currentCapabilities().updater) {
       const updateTick = async () => {
-        if (!s().updates.auto) return;
+        const u = s().updates || {};
+        if (u.autoCheck === false) return;
         const r = await getUpdater().check();
         if (r.status === 'error') log('update check failed:', r.error);
-        if (r.status === 'available' && r.installed)
+        if (r.status === 'available' && r.installed && u.autoDownload === true)
           await getUpdater()
             .download()
             .catch(() => {});
@@ -83,6 +84,7 @@ function createDownloadsService(ctx) {
     let last = 0;
     setIntervalFn(() => {
       const d = s().downloads;
+      // Off by default: no timer-driven hidden browser, Valve GC worker or demo download at all.
       if (!d.auto || getDownloader().checking || getRecorder()) return;
       if (Date.now() - last < d.intervalMin * 60000) return;
       last = Date.now();

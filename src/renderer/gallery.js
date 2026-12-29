@@ -98,22 +98,8 @@ function galleryStats() {
 
 async function loadGallery() {
   const look = await galleryLook();
+  // Local gallery state only: opening the Clips page never uploads or shortens anything.
   state.gallery = (await guard(() => api.gallery(look))) || state.gallery || { items: [] };
-  // Something changed (a clip, the theme, the Steam picture, the stats): upload what the page needs and
-  // its data, which gives the short link. At most once a minute, so a failing upload doesn't loop.
-  if (state.gallery.missing && !loadGallery.syncing && Date.now() - (loadGallery.last || 0) > 60e3) {
-    loadGallery.last = Date.now();
-    loadGallery.syncing = api
-      .gallerySync(look)
-      .then(g => {
-        state.gallery = g;
-        if (!$('#overlay').classList.contains('hidden') && $('#overlay .gal-link input')) galleryDialog();
-      })
-      .catch(() => {})
-      .finally(() => {
-        loadGallery.syncing = null;
-      });
-  }
   return state.gallery;
 }
 const galleryHas = c => !!state.gallery?.items.some(x => x.id === c.id);
@@ -347,13 +333,18 @@ async function galleryDialog() {
           h('button', { class: 'btn primary', onclick: () => copyGalleryLink(g.link) }, icon(LINK_ICON), 'Copy link')
         )
       : h('div', { class: 'warn-box' }, 'Your page is empty. Publish a clip first.'),
+    g.missing
+      ? h(
+          'div',
+          { class: 'hint gal-wait' },
+          'New or changed gallery data has not been uploaded yet. Use “Update page” to upload the page data and any missing pictures.'
+        )
+      : null,
     g.link && !g.short
       ? h(
           'div',
           { class: 'hint gal-wait' },
-          loadGallery.syncing
-            ? [spinner(11), ' Making the short link… (this long one works too)']
-            : 'The short link could not be made right now (catbox.moe did not answer). This long link works too.'
+          'The short link is not ready yet (catbox.moe did not answer). This long link works too, or try “Make short link”.'
         )
       : null,
     h(
@@ -382,7 +373,45 @@ async function galleryDialog() {
           : null
       )
     ),
-    h('div', { class: 'actions' }, h('button', { class: 'btn', onclick: () => closeModal() }, 'Close'))
+    h(
+      'div',
+      { class: 'actions' },
+      g.missing
+        ? h(
+            'button',
+            {
+              class: 'btn',
+              onclick: async () => {
+                const r = await guard(() => api.gallerySync(look));
+                if (r) {
+                  state.gallery = r;
+                  if (state.view === 'clips') renderClips();
+                  galleryDialog();
+                }
+              }
+            },
+            'Update page'
+          )
+        : null,
+      g.link && !g.short && !g.missing
+        ? h(
+            'button',
+            {
+              class: 'btn',
+              onclick: async () => {
+                const r = await guard(() => api.galleryShorten(look));
+                if (r) {
+                  state.gallery = r;
+                  if (state.view === 'clips') renderClips();
+                  galleryDialog();
+                }
+              }
+            },
+            'Make short link'
+          )
+        : null,
+      h('button', { class: 'btn', onclick: () => closeModal() }, 'Close')
+    )
   ]);
 }
 

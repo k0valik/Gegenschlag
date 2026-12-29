@@ -1,8 +1,8 @@
-// The GC sends numeric definitions; the public catalogue supplies Steam's English market names.
+// The GC sends numeric definitions; a locally cached catalogue supplies Steam's English market names.
+// The unpinned third-party catalogue download was removed: only an already-cached catalogue is used,
+// so storage/investment naming degrades gracefully without any external network request.
 const fs = require('fs');
 const path = require('path');
-const URL = 'https://raw.githubusercontent.com/ByMykel/CSGO-API/main/public/api/en/';
-const TTL = 7 * 864e5;
 const FILES = [
   'skins_not_grouped',
   'base_weapons',
@@ -105,26 +105,10 @@ function compactCatalogue(files) {
   return c;
 }
 
-async function loadCatalogue(file, fetch) {
+async function loadCatalogue(file, _fetch) {
   const disk = readJson(file);
-  if (disk?.version === 2 && Date.now() - disk.t < TTL) return disk;
-  try {
-    const data = await Promise.all(
-      FILES.map(async name => {
-        const res = await fetch(`${URL}${name}.json`, { signal: AbortSignal.timeout(45e3) });
-        if (!res.ok) throw new Error(`${name}: HTTP ${res.status}`);
-        const rows = await res.json();
-        if (!Array.isArray(rows) || !rows.length) throw new Error(`${name}: empty catalogue`);
-        return [name, rows];
-      })
-    );
-    const c = compactCatalogue(Object.fromEntries(data));
-    writeJson(file, c);
-    return c;
-  } catch (err) {
-    if (disk?.version === 2) return disk;
-    throw err;
-  }
+  if (disk?.version === 2) return disk;
+  throw new Error('No cached item catalogue. External catalogue downloads are disabled.');
 }
 
 // Confirmed in SteamDatabase/GameTracking-CS2's game/csgo/pak01_dir/scripts/items/items_game.txt:

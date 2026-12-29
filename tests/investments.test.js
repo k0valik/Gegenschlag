@@ -24,17 +24,14 @@ function fixture(t) {
       skins: { '7:1': [{ name: 'AK-47 | Test', hash: 'AK-47 | Test', painted: true, icon: 'skin-icon' }] }
     })
   );
-  inventory.priceList = async source => ({
+  inventory.priceList = async () => ({
     t: 123,
-    p:
-      source === 'skinport'
-        ? { 'Case Alpha': [3] }
-        : {
-            'Case Alpha': [10],
-            'Case Alpha Premium': [20],
-            'Other Case Alpha': [100],
-            'Case Beta': [40]
-          }
+    p: {
+      'Case Alpha': [10],
+      'Case Alpha Premium': [20],
+      'Other Case Alpha': [100],
+      'Case Beta': [40]
+    }
   });
   inventory.rates = async () => ({ t: 123, r: { USD: 1, EUR: 0.8 } });
   let queued = [];
@@ -142,7 +139,7 @@ test('search matches every word, ranks prefixes before prices, caps results and 
   assert.equal((await store.search('case'))[0].priceUsd, 39);
 });
 
-test('prices follow Steam sales averaging, currency conversion, expiry and Skinport selection', async t => {
+test('prices follow cached Steam sales averaging, currency conversion and expiry', async t => {
   const { store, inventory } = fixture(t);
   const now = Date.now();
   const row = await store.add({ name: 'Case Alpha', buyPrice: 1 });
@@ -163,9 +160,10 @@ test('prices follow Steam sales averaging, currency conversion, expiry and Skinp
   assert.deepEqual(result.rates, { USD: 1, EUR: 0.8 });
   assert.deepEqual(result.images, { 'case-icon': '/cache/case-icon.png' });
   result = await store.get({ source: 'skinport' });
-  assert.equal(result.sourceLabel, 'Skinport');
-  assert.equal(result.items[0].priceUsd, 3);
-  assert.equal(result.items[0].priceFrom, 'list');
+  assert.equal(result.source, 'steam');
+  assert.equal(result.sourceLabel, 'Steam Market');
+  assert(Math.abs(result.items[0].priceUsd - 6) < 1e-10);
+  assert.equal(result.items[0].priceFrom, 'sales');
   inventory.marketMem.get(row.name).t = now - 49 * 3600e3;
   assert.equal((await store.get()).items[0].priceUsd, 10);
   inventory.marketMem.get(row.name).t = now;

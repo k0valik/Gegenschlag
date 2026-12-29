@@ -14,8 +14,8 @@ function makeDownloads(overrides = {}) {
   let recorder = null;
   let cs2Running = false;
   const settings = {
-    downloads: { auto: true, intervalMin: 10 },
-    updates: { auto: true },
+    downloads: { auto: false, intervalMin: 10 },
+    updates: { autoCheck: true, autoDownload: false },
     get: () => settings
   };
   const downloader = {
@@ -137,6 +137,7 @@ test('normMap normalizes map labels and findExisting matches map, rounds and pla
 
 test('checkMatches runs sources, tracks community state and emits updates only for automatic checks', async () => {
   const env = makeDownloads();
+  env.settings.downloads.auto = true;
   const manual = await env.service.checkMatches(true);
   assert.equal(manual.community, 'ok');
   assert.equal(env.checkCalls.length, 1);
@@ -190,13 +191,19 @@ test('scheduleAutoCheck wires update and download timers with the existing inter
   assert.equal(env.intervals[0].ms, 6 * 3600 * 1000);
   assert.equal(env.intervals[1].ms, 20000);
 
-  env.settings.updates.auto = false;
+  env.settings.updates.autoCheck = false;
   await env.timeouts[0].fn();
   assert.deepEqual(env.updaterCalls, []);
-  env.settings.updates.auto = true;
+  env.settings.updates.autoCheck = true;
   await env.timeouts[0].fn();
-  assert.deepEqual(env.updaterCalls, [['check'], ['download']]);
+  assert.deepEqual(env.updaterCalls, [['check']], 'checking runs by default; download is off by default');
+  env.settings.updates.autoDownload = true;
+  await env.timeouts[0].fn();
+  assert.deepEqual(env.updaterCalls, [['check'], ['check'], ['download']]);
 
+  assert.equal(env.settings.downloads.auto, false, 'downloads.auto defaults off');
+  env.intervals[1].fn();
+  assert.equal(env.checkCalls.length, 0);
   env.settings.downloads.auto = false;
   env.intervals[1].fn();
   assert.equal(env.checkCalls.length, 0);

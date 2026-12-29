@@ -18,8 +18,7 @@ state.inv = {
   su: { busy: false, progress: null, error: null }
 };
 const invImages = new Map(); // icon_url -> file
-// The main process prices the most valuable items from their Steam sales in the background: show the
-// progress, and read the inventory again (cached, no Steam request) every few items and at the end.
+// Background Steam sales scraping is disabled; keep the handler for any explicit sales refresh events.
 api.onInventorySales(v => {
   const st = state.inv;
   st.salesJob = v.running ? v : null;

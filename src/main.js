@@ -128,7 +128,7 @@ const { UtilityStore, steamScreenshots, shareCode, shortCode, readCodes, sameLin
 const { AvatarStore } = require('./lib/avatars');
 const { ThemeArt } = require('./lib/themeArt');
 const { Updater } = require('./lib/updater');
-const { Gallery, quaxUpload, SHORT_URL: GALLERY_SHORT, isPageLink } = require('./lib/gallery');
+const { Gallery, quaxUpload, isPageLink } = require('./lib/gallery');
 const { InventoryStore, localCurrency } = require('./lib/inventory');
 const { InvestmentStore } = require('./lib/investments');
 const { captureSite } = require('./lib/siteCapture');
@@ -671,7 +671,6 @@ function registerIpc() {
     ClipTiming,
     writeEditorHandoffBundle,
     quaxUpload,
-    GALLERY_SHORT,
     isPageLink,
     scanDemos,
     parseDemo,
@@ -894,12 +893,18 @@ app.whenReady().then(() => {
   };
   gallery = new Gallery(app.getPath('userData'), {
     log,
+    protect: value => {
+      if (!safeStorage.isEncryptionAvailable())
+        throw new Error('Secure storage is unavailable. Gegenschlag cannot save your catbox user hash.');
+      return safeStorage.encryptString(value).toString('base64');
+    },
+    unprotect: value => safeStorage.decryptString(Buffer.from(value, 'base64')),
     ...(fakeDir ? { upload: fakeUpload, remove: async () => {}, shorten: async u => u } : {})
   });
   updater = new Updater({
     dir: path.join(app.getPath('userData'), 'updates'),
     version: app.getVersion(),
-    fetch: net.fetch,
+    fetch: createElectronFetch({ net }),
     installed: app.isPackaged,
     log,
     onChange: v => send('update:state', v)
@@ -1021,13 +1026,13 @@ app.on('window-all-closed', async () => {
   store?.flush();
   app.quit();
 });
-// An update downloaded in the background installs when DemoLab closes (silently, without starting it again).
+// A downloaded update installs on quit only when the user opted into automatic download/install.
 app.on('will-quit', () => {
   economyPopout?.destroy();
   economyLive?.stop({ timeoutMs: 1000 }).catch(() => {});
   globalShortcut.unregisterAll();
   if (!currentCapabilities().updater) return;
-  if (updating || updater?.state().status !== 'ready' || !s().updates.auto) return;
+  if (updating || updater?.state().status !== 'ready' || s().updates.autoDownload !== true) return;
   try {
     updater.install({ relaunch: false });
   } catch (e) {

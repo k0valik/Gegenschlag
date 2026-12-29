@@ -1128,7 +1128,7 @@ const settings = {
   demoFolders: fs.existsSync(demosDir) ? [demosDir] : [],
   autoProcess: { enabled: false, measure: false, notify: false, lastScan: Date.now() },
   downloads: { auto: false },
-  updates: { auto: false }
+  updates: { autoCheck: false, autoDownload: false }
 };
 fs.writeFileSync(path.join(userData, 'settings.json'), JSON.stringify(settings, null, 2));
 

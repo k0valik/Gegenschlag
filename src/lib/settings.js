@@ -23,7 +23,7 @@ const DEFAULTS = {
   montage: { fade: 0.25 },
   clipTiming: { beforeSec: 2, afterSec: 2 }, // extra footage kept before/after each highlight moment (1.5–5 s)
   videoSize: { clip: 0, montage: 0, minHeight: 360, minFps: 30 }, // target size in MB picked before recording / building a montage, 0 = best quality; minHeight/minFps = lowest resolution height / fps the size fitter may drop to
-  downloads: { auto: true, intervalMin: 30 },
+  downloads: { auto: false, intervalMin: 30 }, // opt-in background match check/download; off means no Steam/Valve GC traffic
   uiScale: 0, // 0 = automatic (bigger on 1440p and up), else a zoom factor like 1.1
   overviewLayout: null, // null = default; customized module/stat order, visibility and spacing
   theme: 'demolab', // a THEMES id from app.js, or 'custom'
@@ -31,7 +31,7 @@ const DEFAULTS = {
   themeShots: {}, // map theme id → the CS2 screenshot it shows (default: the map's first)
   lowEnd: false, // Low-end PC: read demos with fewer threads and less memory (slower)
   autoProcess: { enabled: true, measure: true, notify: true, lastScan: 0 }, // new matches: read, measure, notify (lastScan: when DemoLab last looked)
-  updates: { auto: true }, // look for a new DemoLab release now and then and download it in the background
+  updates: { autoCheck: true, autoDownload: false }, // check GitHub releases on launch/timer; download+install on quit only when opted in
   training: {
     weapon: 'ak47',
     botWeapon: 'ak47',

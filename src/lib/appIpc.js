@@ -4,6 +4,7 @@
 // investments, avatars, updater, downloads/community sign-in. Thin registrar with injected services
 // and mutable-state accessors; capability gates and error texts unchanged.
 const { resolveAllRuntimePaths, overrideWarnings } = require('./runtimePaths');
+const { isHelpSteamReceiptUrl, isGitHubReleasePageUrl } = require('./networkPolicy');
 
 function registerAppIpc(ctx) {
   const {
@@ -203,7 +204,7 @@ function registerAppIpc(ctx) {
     return counts;
   });
   handle('investments:storeReceipt', url => {
-    if (typeof url === 'string' && url.startsWith('https://help.steampowered.com/')) shell.openExternal(url);
+    if (isHelpSteamReceiptUrl(url)) shell.openExternal(url);
     return true;
   });
 
@@ -219,7 +220,7 @@ function registerAppIpc(ctx) {
     requireCapability('updater', 'Gegenschlag updates are only supported on Windows.');
     const r = await updater.check();
     if (r.status === 'error') throw new Error(r.error);
-    if (r.status === 'available' && r.installed && s().updates.auto) updater.download().catch(() => {});
+    if (r.status === 'available' && r.installed && s().updates.autoDownload === true) updater.download().catch(() => {});
     return updater.state();
   });
   handle('update:download', () => {
@@ -228,7 +229,7 @@ function registerAppIpc(ctx) {
   });
   handle('update:page', () => {
     const p = updater.state().page;
-    if (p?.startsWith('https://github.com/')) shell.openExternal(p);
+    if (isGitHubReleasePageUrl(p, { repo: 'k0valik/Gegenschlag' })) shell.openExternal(p);
     return true;
   });
   handle('update:install', () => {

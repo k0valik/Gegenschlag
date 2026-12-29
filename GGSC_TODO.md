@@ -315,6 +315,27 @@ families, don't build Interesting Facts on hardcoded precomputed stats.
       spawns, and RSS on a real Windows desktop host (current measurements are Linux/Xvfb).
 - [ ] Revisit fonts only if desired (explicitly deferred by user direction).
 
+## Privacy / egress hardening
+
+- [x] Default settings: `downloads.auto: false` (no automatic Steam Community/Valve GC checks or demo
+      downloads unless enabled); `updates.autoCheck: true` + `updates.autoDownload: false` (GitHub
+      release check/pill stays, automatic download/install/install-on-quit is opt-in only).
+- [x] Updater hardening: exact GitHub repo release asset URL prefix + release page validation,
+      allowlisted manual redirects, `createElectronFetch` (no cookies), explicit Download/Restart
+      required by default.
+- [x] Demo download hardening: HTTPS-only Valve replay host allowlist for initial URLs and redirects.
+- [x] Trim third-party skin/market providers (`prices.csgotrader.app`, `api.skinport.com`, unpinned
+      ByMykel catalogue fetch); keep cached local reads and official Steam public inventory/market
+      lookups working without forced sign-in; disable automatic background Steam Market sales scrape.
+- [x] Remove background uploads from `utility:save`/`utility:addImage`; remove Clips page-open
+      gallery auto-sync/shorten; add explicit Update page / Make short link actions; move catbox
+      userhash to Electron `safeStorage`.
+- [x] Navigation/external-link/CSP hardening for Steam/HLTV windows, shell/app links, renderer CSP and
+      official Steam avatar/inventory image host validation; `tests/egress-policy.test.js` guard.
+- [ ] Follow-up: remove stale `k0vaclanker/*` runtime manifest origins/OCR metadata, document/verify
+      signature metadata, add UI to clear site-capture/HLTV partitions and revisit Steam session
+      cookie retention; replace old-repo share-page references (separate workstream).
+
 ## Maintenance / security
 
 - [ ] Let Renovate/Dependabot handle routine bumps; verify dependency PRs pass `pnpm run check` +

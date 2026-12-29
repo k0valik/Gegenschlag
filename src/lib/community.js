@@ -5,6 +5,7 @@
 const { BrowserWindow, session } = require('electron');
 const { parsePage } = require('./marketHistory');
 const { parseHistory, walletCurrency } = require('./storeHistory');
+const { isValveReplayUrl, isSteamWebUrl } = require('./networkPolicy');
 
 const PARTITION = 'persist:steamcommunity';
 const BASE = 'https://steamcommunity.com/my/gcpd/730/';
@@ -32,6 +33,27 @@ class StoreSignedOut extends Error {
 
 const STEAM_DOMAIN = /(^|\.)(steamcommunity\.com|steampowered\.com)$/;
 const KEEP_DAYS = 60;
+const hostOf = u => {
+  try {
+    return new URL(u).host;
+  } catch {
+    return '?';
+  }
+};
+// Restrict the Steam sign-in / hidden scrape windows to Steam hosts so a stray navigation cannot take
+// the persistent Steam session cookies to another site.
+function guardSteamNavigation(w, log = () => {}, label = 'steam window') {
+  const contents = w.webContents;
+  const check = event => {
+    if (isSteamWebUrl(event.url)) return;
+    event.preventDefault();
+    log(`${label}: blocked navigation to ${hostOf(event.url)}`);
+  };
+  contents.on?.('will-navigate', check);
+  contents.on?.('will-redirect', event => {
+    if (event.isMainFrame) check(event);
+  });
+}
 
 // Cookies that make up a Steam login (names only are ever logged, never values).
 const LOGIN_COOKIES = new Set(['steamLoginSecure', 'steamRefresh_steam', 'sessionid', 'steamCountry']);
@@ -128,6 +150,7 @@ function signIn(log = () => {}, { store = false } = {}) {
       }, 50);
       resolve(ok);
     };
+    guardSteamNavigation(w, log, 'sign-in');
     w.webContents.on('did-navigate', (_e, url) => log('sign-in page', where(url)));
     w.webContents.on('render-process-gone', (_e, d) => log('sign-in page crashed', d.reason));
     w.webContents.setWindowOpenHandler(({ url }) => {
@@ -243,6 +266,11 @@ class Community {
       this.win = new BrowserWindow({
         show: false,
         webPreferences: { partition: PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true }
+      });
+      guardSteamNavigation(this.win, cookieLog, 'steam page');
+      this.win.webContents.setWindowOpenHandler?.(({ url }) => {
+        cookieLog(`steam page popup blocked: ${hostOf(url)}`);
+        return { action: 'deny' };
       });
     }
     return this.win;
@@ -461,7 +489,7 @@ class Community {
 
 function toEntry(tab, m) {
   const mode = tab.label.replace(/\s*Matches$/i, '').trim() || tab.id.replace(/^matchhistory/, '');
-  const u = m.link && /replay(\d+)\.valve\.net\/730\/([0-9_]+)\.dem/.exec(m.link);
+  const u = m.link && isValveReplayUrl(m.link) && /replay(\d*)\.valve\.net\/730\/([0-9_]+)\.dem/.exec(m.link);
   const [min, sec] = (m.duration || '').split(':').map(Number);
   // The label reads "<queue> <map>", e.g. "Competitive Dust II".
   const mapLabel = m.label.replace(/^(Premier|Competitive|Wingman|Scrimmage|Rush|Casual|Deathmatch|Ranked)\s+/i, '');
@@ -469,7 +497,7 @@ function toEntry(tab, m) {
     source: 'community',
     id: u ? `match730_${u[2]}_${u[1]}` : `community_${tab.id}_${m.date}`,
     fileBase: u ? `match730_${u[2]}_${u[1]}` : null,
-    url: m.link,
+    url: u ? m.link : null,
     time: m.date ? Date.parse(m.date.replace(' GMT', 'Z').replace(' ', 'T')) : null,
     mode,
     mapLabel,
@@ -492,5 +520,6 @@ module.exports = {
   loginCookieSummary,
   PARTITION,
   EXTRACT,
-  toEntry
+  toEntry,
+  guardSteamNavigation
 };

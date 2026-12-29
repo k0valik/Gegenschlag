@@ -1,18 +1,21 @@
 // Gegenschlag updates itself from the GitHub releases of k0valik/Gegenschlag. The newest release's
 // installer (Gegenschlag-Setup-<version>.exe, built and published by the tag-driven release
-// workflow) is downloaded in the background, checked against the mandatory sha256 GitHub lists for
-// it, and run silently: it replaces the installed app in place (same folder, shortcuts kept) and,
-// after "Restart to update", starts Gegenschlag again. Running from the source (not installed) only
-// reports that a release exists.
+// workflow) is downloaded only when the user asks for it or opts into automatic downloads, checked
+// against the mandatory sha256 GitHub lists for it, and run silently on restart (or on quit when
+// automatic download/install is enabled). Running from the source (not installed) only reports that a
+// release exists.
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { Readable } = require('stream');
 const { pipeline } = require('stream/promises');
+const { isGitHubReleaseAssetUrl, isGitHubReleasePageUrl, isGitHubReleaseRedirectUrl } = require('./networkPolicy');
 
 const REPO = 'k0valik/Gegenschlag';
+const API_URL = `https://api.github.com/repos/${REPO}/releases/latest`;
 const SETUP = /^Gegenschlag-Setup-.+\.exe$/i;
+const MAX_REDIRECTS = 5;
 
 // "v1.10.2" > "1.9.7"; a pre-release suffix ("1.2.0-beta") is ignored, /releases/latest never lists those.
 function cmpVersion(a, b) {
@@ -37,12 +40,17 @@ const sha256File = file =>
       .on('end', () => resolve(hash.digest('hex')));
   });
 
+function responseBody(res) {
+  if (!res?.body) return null;
+  return typeof res.body.getReader === 'function' ? Readable.fromWeb(res.body) : Readable.from(res.body);
+}
+
 class Updater {
-  // dir: where installers are kept (<userData>/updates); fetch: Electron's net.fetch (system proxy, redirects);
-  // installed: false when running from the source, which can't replace itself.
+  // dir: where installers are kept (<userData>/updates); fetch: Electron's manual-redirect net dispatch
+  // (createElectronFetch); installed: false when running from the source, which can't replace itself.
   constructor({ dir, version, fetch, installed, log = () => {}, onChange = () => {} }) {
     Object.assign(this, { dir, fetch, log, onChange });
-    this.release = null; // { version, notes, published, url, size, sha256, name, page }
+    this.release = null; // { version, tag, notes, published, url, size, sha256, name, page }
     this.file = null; // the verified installer, once downloaded
     this.job = null;
     // status: idle | checking | current | available | downloading | ready | error
@@ -69,14 +77,21 @@ class Updater {
     this.onChange(this.state());
   }
 
+  async _fetchReleaseInfo() {
+    const res = await this.fetch(API_URL, {
+      redirect: 'manual',
+      headers: { 'User-Agent': 'gegenschlag', Accept: 'application/vnd.github+json' }
+    });
+    if (res.status >= 300 && res.status < 400) throw new Error('GitHub API redirected unexpectedly.');
+    return res;
+  }
+
   async check() {
     if (['downloading', 'checking'].includes(this.st.status)) return this.state();
     const was = this.st.status;
     this.set({ status: 'checking', error: '' });
     try {
-      const res = await this.fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
-        headers: { 'User-Agent': 'gegenschlag', Accept: 'application/vnd.github+json' }
-      });
+      const res = await this._fetchReleaseInfo();
       // 404 = no release published yet (drafts and pre-releases don't count).
       if (res.status === 404) {
         this.set({ status: 'current', latest: null, checked: Date.now() });
@@ -84,16 +99,22 @@ class Updater {
       }
       if (!res.ok) throw new Error(`GitHub answered HTTP ${res.status}`);
       const r = await res.json();
-      const asset = (r.assets || []).find(a => SETUP.test(a.name));
-      const version = String(r.tag_name || '').replace(/^v/i, '');
+      const tag = typeof r.tag_name === 'string' ? r.tag_name.trim() : '';
+      const asset = (r.assets || []).find(a => typeof a?.name === 'string' && SETUP.test(a.name));
+      const version = tag.replace(/^v/i, '');
       const digest = /^sha256:([0-9a-f]{64})$/i.exec(asset?.digest || '');
+      const assetUrlOk = !!asset && isGitHubReleaseAssetUrl(asset.browser_download_url, { repo: REPO, tag, fileName: asset.name });
+      const pageOk = isGitHubReleasePageUrl(r.html_url, { repo: REPO, tag });
+      if (asset && !assetUrlOk) throw new Error('The update asset URL is not the official GitHub release of k0valik/Gegenschlag.');
+      if (!pageOk && r.html_url) throw new Error('The update release page URL is not the official GitHub repository.');
       this.release =
-        asset && version
+        asset && version && assetUrlOk
           ? {
               version,
+              tag,
               notes: (r.body || '').trim(),
               published: r.published_at,
-              page: r.html_url,
+              page: pageOk ? r.html_url : null,
               url: asset.browser_download_url,
               size: asset.size,
               name: asset.name,
@@ -135,7 +156,31 @@ class Updater {
     return this.job;
   }
 
+  async _fetchVerified(rel, url, init = {}) {
+    let current = url;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      if (hop > 0 && !isGitHubReleaseRedirectUrl(current, { repo: REPO, tag: rel.tag, fileName: rel.name })) {
+        throw new Error('Update download redirected to an untrusted host.');
+      }
+      const res = await this.fetch(current, { ...init, redirect: 'manual' });
+      if (![301, 302, 303, 307, 308].includes(res.status)) return res;
+      const location = res.headers?.get?.('location') || res.headers?.location;
+      if (!location) throw new Error('Update download redirect had no location.');
+      const next = new URL(location, current).toString();
+      if (!isGitHubReleaseRedirectUrl(next, { repo: REPO, tag: rel.tag, fileName: rel.name }))
+        throw new Error('Update download redirected to an untrusted host.');
+      current = next;
+    }
+    throw new Error('Too many redirects while downloading the update.');
+  }
+
   async _download(rel) {
+    if (!isGitHubReleaseAssetUrl(rel.url, { repo: REPO, tag: rel.tag, fileName: rel.name })) {
+      const message = 'The update asset URL is not the official GitHub release of k0valik/Gegenschlag.';
+      this.log('update download refused:', message);
+      this.set({ status: 'available', progress: 0, error: message });
+      throw new Error(message);
+    }
     if (!rel.sha256) {
       const message = 'The update has no SHA-256 checksum on GitHub; refusing to install it.';
       this.log('update download refused:', message);
@@ -150,11 +195,11 @@ class Updater {
     try {
       if (!(await this.verified(file, rel))) {
         const part = file + '.part';
-        const res = await this.fetch(rel.url, { headers: { 'User-Agent': 'gegenschlag' } });
+        const res = await this._fetchVerified(rel, rel.url, { headers: { 'User-Agent': 'gegenschlag' } });
         if (!res.ok || !res.body) throw new Error(`Download failed: HTTP ${res.status}`);
         let got = 0,
           last = 0;
-        const body = Readable.fromWeb(res.body);
+        const body = responseBody(res);
         body.on('data', d => {
           got += d.length;
           if (Date.now() - last > 300) {
@@ -189,8 +234,8 @@ class Updater {
     }
   }
 
-  // Runs the downloaded installer silently; the caller quits DemoLab right after (the installer waits for
-  // it to close, or closes it). relaunch: start DemoLab again once installed.
+  // Runs the downloaded installer silently; the caller quits Gegenschlag right after (the installer waits
+  // for it to close, or closes it). relaunch: start Gegenschlag again once installed.
   install({ relaunch }) {
     if (!this.file || !fs.existsSync(this.file)) throw new Error('The update is not downloaded yet.');
     const args = ['/S', '--updated', ...(relaunch ? ['--force-run'] : [])];
@@ -200,4 +245,4 @@ class Updater {
   }
 }
 
-module.exports = { Updater, cmpVersion, REPO };
+module.exports = { Updater, cmpVersion, REPO, API_URL, SETUP };

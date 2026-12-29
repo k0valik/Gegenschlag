@@ -162,15 +162,11 @@ function fixture(t, fetch) {
     descriptions: [{ classid: '1', instanceid: '0', name: 'Web item', market_hash_name: 'Web item', tags: [] }]
   });
   write('rates.json', { t: Date.now(), r: { USD: 1, EUR: 0.9 } });
-  let candidates, icons;
-  store.checkSales = (_id, rows) => {
-    candidates = rows;
-    return null;
-  };
+  let icons;
   store.queueImages = rows => {
     icons = rows;
   };
-  return { store, write, candidates: () => candidates, icons: () => icons };
+  return { store, write, icons: () => icons };
 }
 
 test('storage rows share inventory stacking, prices, sales, pictures and history', async t => {
@@ -182,10 +178,13 @@ test('storage rows share inventory stacking, prices, sales, pictures and history
     'Sticker | Test': { last_24h: 20 },
     'Charm | Test': { last_24h: 3 }
   });
-  const f = fixture(t, async url => {
-    assert.match(url, /steam.json$/);
-    return { ok: true, json: async () => priceList };
+  const priced = Object.fromEntries(
+    Object.entries(priceList).map(([name, p]) => [name, [p.last_24h, p.last_7d ?? null, p.last_30d ?? null]])
+  );
+  const f = fixture(t, async () => {
+    throw new Error('unexpected network request');
   });
+  f.write('prices-steam.json', { t: Date.now(), p: priced });
   f.write('catalogue.json', catalogue());
   const gun = {
     def_index: 7,
@@ -243,7 +242,6 @@ test('storage rows share inventory stacking, prices, sales, pictures and history
   assert.equal(result.applied, 12);
   assert.equal(result.trend30.then, 114);
   assert.equal(result.history.at(-1).usd, 137);
-  assert(f.candidates().some(x => x.hash === name && x.marketable));
   assert(f.icons().includes('https://example.com/ak.png'));
   assert(result.notes.some(x => /Storage units were last read/.test(x)));
 });
@@ -311,42 +309,25 @@ test('names handle exterior boundaries, souvenir and kill-eater attributes', () 
   );
 });
 
-test('catalogue downloads are compact, cached for seven days and stale on failure', async t => {
+test('catalogue uses only the local cache and never fetches', async t => {
   const f = fixture(t, async () => {
-    throw new Error('offline');
+    throw new Error('unexpected network request');
   });
-  let calls = 0;
-  const fetch = async url => {
-    calls++;
-    const key = url.split('/').at(-1).replace('.json', '');
-    return { ok: true, json: async () => (files[key].length ? files[key] : [{ def_index: '90000', name: 'Dummy' }]) };
-  };
   const file = f.store.file('catalogue.json');
-  const c = await loadCatalogue(file, fetch);
-  assert.equal(calls, 12);
-  assert(c.skins['7:1']);
-  await loadCatalogue(file, fetch);
-  assert.equal(calls, 12);
-  c.t = Date.now() - 8 * 864e5;
+  await assert.rejects(loadCatalogue(file, f.store.fetch), /No cached item catalogue/);
+  const c = catalogue();
   f.write('catalogue.json', c);
-  assert.equal((await loadCatalogue(file, f.store.fetch)).t, c.t);
+  assert.deepEqual(await loadCatalogue(file, f.store.fetch), c);
 });
 
-test('old lossy catalogue caches are rebuilt and cannot supply prices offline', async t => {
+test('old lossy catalogue caches cannot supply prices offline and are not replaced', async t => {
   const f = fixture(t, async () => {
-    throw new Error('offline');
+    throw new Error('unexpected network request');
   });
   const old = { ...catalogue(), version: 1 };
   f.write('catalogue.json', old);
-  await assert.rejects(loadCatalogue(f.store.file('catalogue.json'), f.store.fetch), /offline/);
-  let calls = 0;
-  await loadCatalogue(f.store.file('catalogue.json'), async url => {
-    calls++;
-    const key = url.split('/').at(-1).replace('.json', '');
-    return { ok: true, json: async () => (files[key].length ? files[key] : [{ def_index: '90000', name: 'Dummy' }]) };
-  });
-  assert.equal(calls, 12);
-  assert.equal(JSON.parse(fs.readFileSync(f.store.file('catalogue.json'))).version, 2);
+  await assert.rejects(loadCatalogue(f.store.file('catalogue.json'), f.store.fetch), /No cached item catalogue/);
+  assert.equal(JSON.parse(fs.readFileSync(f.store.file('catalogue.json'))).version, 1);
 });
 
 test('accessory, music, graffiti and agent definitions use their separate IDs', () => {

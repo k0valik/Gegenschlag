@@ -156,6 +156,7 @@ contextBridge.exposeInMainWorld('api', {
   onShare: on('share:update'),
   gallery: look => call('gallery:get', look),
   gallerySync: look => call('gallery:sync', look),
+  galleryShorten: look => call('gallery:shorten', look),
   galleryPublish: (id, look) => call('gallery:publish', id, look),
   galleryRemove: (id, look) => call('gallery:remove', id, look),
   galleryMove: (id, delta, look) => call('gallery:move', id, delta, look),

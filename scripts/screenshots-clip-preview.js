@@ -152,7 +152,7 @@ fs.writeFileSync(
       uiScale: 0,
       autoProcess: { enabled: false, measure: false, notify: false, lastScan: 0 },
       downloads: { auto: false },
-      updates: { auto: false }
+      updates: { autoCheck: false, autoDownload: false }
     },
     null,
     2

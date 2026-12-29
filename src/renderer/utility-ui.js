@@ -69,11 +69,12 @@ function loadUtility() {
   });
   return utilityLoadPromise;
 }
+// Local pictures only: a missing local file with a remote backup shows a placeholder instead of
+// making the renderer load a remote URL (the renderer CSP stays offline).
+const UT_MISSING_IMAGE = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 const utImg = f => {
   const x = state.ut.items.find(x => x.images?.includes(f));
-  return x?.missingImages?.includes(f) && x.remote?.[f]
-    ? `https://qu.ax/x/${x.remote[f].slice(2)}`
-    : api.fileUrl(`${state.ut.imageDir}\\${f}`);
+  return x?.missingImages?.includes(f) && x.remote?.[f] ? UT_MISSING_IMAGE : api.fileUrl(`${state.ut.imageDir}\\${f}`);
 };
 // Lineups are filed under the radar's map name, so de_ancient_night ones show with de_ancient.
 const utMapKey = m => {

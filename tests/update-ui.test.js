@@ -63,7 +63,7 @@ function mountUpdateUi(initial = { current: '1.0.0', installed: true, status: 'c
     update: null,
     updateDialog: false,
     view: 'overview',
-    settings: { updates: { auto: true } }
+    settings: { updates: { autoCheck: true, autoDownload: false } }
   };
   const api = {
     onUpdate(fn) {

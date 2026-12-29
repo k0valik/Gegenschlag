@@ -1886,9 +1886,7 @@ async function importDialog(prefill = '') {
                 label();
               }
             }),
-            x.pictures?.[0]
-              ? h('img', { src: `https://qu.ax/x/${x.pictures[0].slice(2)}`, style: { width: '72px', height: '44px', objectFit: 'cover' } })
-              : h('span', { class: 'ut-dot' }),
+            h('span', { class: 'ut-dot' }),
             h(
               'span',
               { class: 'import-t' },

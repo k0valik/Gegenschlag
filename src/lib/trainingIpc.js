@@ -103,7 +103,10 @@ function registerTrainingIpc(ctx) {
     return (
       await scenarioCodes.readCodes(text, {
         fetchShort: async id => {
-          const res = await net.fetch(`https://files.catbox.moe/${id}.json`, { signal: AbortSignal.timeout(20000) });
+          const res = await net.fetch(`https://files.catbox.moe/${id}.json`, {
+            signal: AbortSignal.timeout(20000),
+            credentials: 'omit'
+          });
           if (!res.ok) throw new Error(`catbox.moe returned HTTP ${res.status}.`);
           const text = await res.text();
           if (text.length > 4 * 1048576) throw new Error('Scenario code is too big.');

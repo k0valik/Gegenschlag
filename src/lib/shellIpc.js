@@ -3,6 +3,16 @@
 // The module has no Electron imports: main passes the Electron primitives in, which keeps every
 // handler directly testable in Node without spawning the app.
 const GITHUB_URL = 'https://github.com/k0valik/Gegenschlag';
+const STEAM_ORIGIN = 'https://steamcommunity.com';
+const externalUrl = (pathname, origin = STEAM_ORIGIN) => {
+  try {
+    const url = new URL(pathname, origin);
+    if (url.origin !== origin) return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+};
 
 function registerShellIpc({
   handle,
@@ -40,17 +50,21 @@ function registerShellIpc({
   });
   handle('shell:open', file => shell.openPath(file));
   handle('shell:github', () => {
-    shell.openExternal(GITHUB_URL);
+    shell.openExternal(new URL(GITHUB_URL).href);
     return true;
   });
   handle('shell:market', name => {
     if (typeof name !== 'string' || !name || name.length > 200) return false;
-    shell.openExternal(`https://steamcommunity.com/market/listings/730/${encodeURIComponent(name)}`);
+    const url = externalUrl(`/market/listings/730/${encodeURIComponent(name)}`);
+    if (!url || !url.startsWith(`${STEAM_ORIGIN}/market/listings/730/`)) return false;
+    shell.openExternal(url);
     return true;
   });
   handle('shell:steamProfile', steamid => {
     if (!/^7656\d{13}$/.test(String(steamid))) return false; // bots and unknown players have no profile
-    shell.openExternal(`https://steamcommunity.com/profiles/${steamid}`);
+    const url = externalUrl(`/profiles/${steamid}`);
+    if (!url || !url.startsWith(`${STEAM_ORIGIN}/profiles/`)) return false;
+    shell.openExternal(url);
     return true;
   });
 }

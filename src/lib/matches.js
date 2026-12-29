@@ -3,13 +3,13 @@
 // Watch tab treats them as already downloaded.
 const fs = require('fs');
 const path = require('path');
-const http = require('http');
 const https = require('https');
 const { spawn } = require('child_process');
 const { pipeline } = require('stream/promises');
 const { Transform } = require('stream');
 const bz2 = require('unbzip2-stream');
 const { decode, ints } = require('./proto');
+const { isValveReplayUrl } = require('./networkPolicy');
 
 function clientVersion(csgoDir) {
   try {
@@ -70,7 +70,7 @@ function parseMatch(b64) {
     [...rounds]
       .reverse()
       .map(r => r[3]?.[0]?.toString())
-      .find(u => u && /^https?:\/\//.test(u)) || null;
+      .find(u => u && isValveReplayUrl(u)) || null;
   let fileBase = null;
   if (url) {
     const u = /replay(\d+)\.valve\.net\/730\/([0-9_]+)\.dem/.exec(url);
@@ -306,11 +306,20 @@ const SOURCE_NAMES = { gc: 'Valve match list', community: 'Steam Community' };
 
 function get(url, redirects = 3) {
   return new Promise((resolve, reject) => {
-    (url.startsWith('https') ? https : http)
+    if (!isValveReplayUrl(url)) {
+      reject(new Error('Refusing to download a demo from a non-Valve replay URL.'));
+      return;
+    }
+    https
       .get(url, { timeout: 30000 }, res => {
         if ([301, 302, 307, 308].includes(res.statusCode) && res.headers.location && redirects > 0) {
           res.resume();
-          resolve(get(new URL(res.headers.location, url).toString(), redirects - 1));
+          const next = new URL(res.headers.location, url).toString();
+          if (!isValveReplayUrl(next)) {
+            reject(new Error('Refusing a demo download redirect to a non-Valve replay host.'));
+            return;
+          }
+          resolve(get(next, redirects - 1));
         } else resolve(res);
       })
       .on('error', reject)

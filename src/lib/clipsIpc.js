@@ -19,7 +19,6 @@ function registerClipsIpc(ctx) {
     ClipTiming,
     writeEditorHandoffBundle,
     quaxUpload,
-    GALLERY_SHORT,
     isPageLink,
     scanDemos,
     parseDemo,
@@ -113,13 +112,13 @@ function registerClipsIpc(ctx) {
       items: g.items,
       busy: gallery.busy,
       featured: g.featured || null,
-      // not ready yet (new clip, theme, Steam picture, stats or Discord copy): gallery:sync uploads what's
-      // missing and the page's data and the shortener's link, which give the short link
+      // not ready yet (new clip, theme, Steam picture, stats or Discord copy): explicit gallery:sync uploads
+      // what's missing and the page's data, which gives the short link
       missing:
-        gallery.picturesMissing(opts.files) ||
-        g.items.some(x => !x.ctx || x.dc === undefined) ||
-        !gallery.isTiny(opts) ||
-        !gallery.fullLink(opts)?.startsWith(GALLERY_SHORT),
+        g.items.length > 0 &&
+        (gallery.picturesMissing(opts.files) ||
+          g.items.some(x => !x.ctx || x.dc === undefined) ||
+          (!gallery.isUploaded(opts) && !gallery.isTiny(opts))),
       short: gallery.isShort(opts),
       link: gallery.link(opts)
     };
@@ -198,6 +197,10 @@ function registerClipsIpc(ctx) {
   handle('gallery:sync', async look => {
     await gallerySync(look);
     return galleryState(look);
+  });
+  handle('gallery:shorten', async look => {
+    const url = await gallery.createShortLink(galleryOpts(look));
+    return { ...galleryState(look), shortened: url };
   });
   handle('gallery:publish', async (id, look) => {
     const c = library()
