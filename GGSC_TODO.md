@@ -102,6 +102,17 @@ and companion feature set are finalized, treat this as one substantial UI/UX rew
 
 Track this as a follow-up to the live-economy stabilization work.
 
+## Highlights / clip preview follow-ups
+
+- [ ] Optional batch “Generate previews” for queued highlights: precompute previews for all currently
+      queued clips using the selected preset in the background (progress/cancel), reusing the
+      ClipPreview prepared-scene/canvas/2D APIs. Cancelling must keep already fully generated
+      previews; changing presets should stop/invalidate pending generation. Persisting generated
+      previews across restarts is only worth it if artifacts stay small (~1–2 MB/clip), otherwise
+      regenerate on demand.
+- [ ] Review the upgraded Clip Preview visually in Electron on real demos/maps and tune synthetic
+      blockout fallback/occlusion if needed before considering the in-app preview complete.
+
 ## Highlights / review calibration (deferred)
 
 - [ ] Add configurable highlight scoring weights/thresholds (`highlightRanking.js` `CONFIG`),
