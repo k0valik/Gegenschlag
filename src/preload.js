@@ -32,6 +32,21 @@ const on = channel => cb => {
   return () => ipcRenderer.removeListener(channel, h);
 };
 
+// Dev-only structured screenshot bridge (scripts/screenshots-recording.js through DEMOLAB_SHOTS):
+// main sends inert plan data; the renderer asks for the next shot and runs allowlisted actions.
+if (typeof process !== 'undefined' && process.env && process.env.DEMOLAB_SHOTS) {
+  const shotQueue = [];
+  const shotWaiters = [];
+  ipcRenderer.on('devShots:shot', (_e, shot) => {
+    const waiter = shotWaiters.shift();
+    if (waiter) waiter(shot);
+    else shotQueue.push(shot);
+  });
+  contextBridge.exposeInMainWorld('__devShots', {
+    takeShot: () => (shotQueue.length ? Promise.resolve(shotQueue.shift()) : new Promise(resolve => shotWaiters.push(resolve)))
+  });
+}
+
 contextBridge.exposeInMainWorld('api', {
   env: () => call('env:get'),
   getI18n: () => call('i18n:get'),

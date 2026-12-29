@@ -28,6 +28,7 @@
     "globaloffensive": "3.3.0",
     "i18next": "27.2.12",
     "koffi": "3.3.3",
+    "parse5": "7.3.0",
     "steam-session": "1.9.4",
     "steam-user": "5.3.0",
     "unbzip2-stream": "1.4.3"

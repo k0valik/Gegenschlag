@@ -13,6 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { loadCatalogue, itemDescription } = require('./itemNames');
+const { htmlToText } = require('./htmlText');
 
 const round2 = v => Math.round(v * 100) / 100;
 const PRICE_TTL = 6 * 3600e3;
@@ -154,14 +155,9 @@ function pricesOf(source, raw) {
 }
 
 const tag = (d, cat) => d.tags?.find(t => t.category === cat);
-const plain = html =>
-  String(html || '')
-    .replace(/<br\s*\/?>/gi, ' ')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/\s+/g, ' ')
-    .trim();
+// Visible text of a Steam HTML fragment (sticker captions, name tags): parse5 decodes entities once,
+// ignores tags/comments, keeps block boundaries as spaces and collapses whitespace.
+const plain = htmlToText;
 
 const decode = t =>
   String(t)
@@ -191,7 +187,7 @@ function applied(d) {
           .split(/,\s*(?![^()]*\))/)
           .map(n => n.trim())
           .filter(n => n.length > 1)
-          .map(n => ({ kind: m[1], name: `${m[1]} | ${decode(n)}`, img: null }))
+          .map(n => ({ kind: m[1], name: `${m[1]} | ${n}`, img: null }))
       );
   }
   return out;

@@ -28,6 +28,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const { PAGE_DEFS, buildRecordingShotPlan } = require('./recording-screenshot-plan');
 
 const root = path.join(__dirname, '..');
 const screenshotsRoot = path.join(root, 'screenshots');
@@ -133,268 +134,6 @@ function discoverSteamId(demosDir) {
   return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] || '';
 }
 
-const PRELUDE = `
-  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-  function resetOverlays() {
-    if (typeof closeModal === 'function') {
-      try { closeModal(); } catch {}
-    }
-    state.recording = null;
-    state.recordStarting = false;
-  }
-  async function ensureHighlights(timeout = 120000) {
-    if (typeof showView === 'function') showView('highlights');
-    const until = Date.now() + timeout;
-    while (Date.now() < until) {
-      if (state.hl && !state.hl.loading && Array.isArray(state.hl.items) && state.hl.items.length > 0) return state.hl.items;
-      // Background demo parsing can finish after the first queue request; re-query while waiting.
-      if (state.hl && !state.hl.loading) {
-        if (typeof loadHighlights === 'function') loadHighlights();
-        else if (typeof renderHighlights === 'function') renderHighlights(true);
-      }
-      await sleep(500);
-    }
-    throw new Error('No highlights loaded; ensure --demos contains parsed CS2 demos and --steamid belongs to a player in them');
-  }
-  function seedQueue(seed) {
-    const items = state.hl.items || [];
-    const picks = [];
-    const maps = [...new Set(items.map(it => it.map))];
-    for (const mapName of maps) {
-      const found = items.find(it => it.map === mapName && !picks.includes(it));
-      if (found) picks.push(found);
-    }
-    for (const it of items) {
-      if (picks.length >= 4) break;
-      if (!picks.includes(it)) picks.push(it);
-    }
-    const presets = seed.queue && Array.isArray(seed.queue.presets) && seed.queue.presets.length
-      ? seed.queue.presets
-      : ['pov-only'];
-    picks.forEach((it, index) => {
-      const key = RecordingDirector.queueKey(it);
-      state.hl.queue.set(key, it);
-      state.hl.presetByKey.set(key, [presets[index % presets.length]]);
-    });
-    state.hl.defaultPresetId = (seed.queue && seed.queue.defaultPresetId) || presets[0];
-    state.hl.queueOpen = true;
-    renderHighlights(false);
-    return picks.length;
-  }
-  async function openDirectorCatalog() {
-    if (!state.hl.director) RecordingDirector.open();
-    const until = Date.now() + 30000;
-    while (Date.now() < until) {
-      if (state.hl.presetCatalog && !state.hl.presetsLoading) break;
-      await sleep(150);
-    }
-    renderHighlights(false);
-  }
-  async function seedSettings(seed, withUpdate) {
-    resetOverlays();
-    if (state.hl && state.hl.director && typeof RecordingDirector !== 'undefined') {
-      try { RecordingDirector.close(); } catch {}
-    }
-    state.env = state.env || {};
-    state.env.capabilities = Object.assign({}, state.env.capabilities || {}, { recording: true, platform: 'win32' });
-    state.env.hlae = { dir: seed.hlae.dir, installed: true, version: seed.hlae.version };
-    state.env.ffmpeg = seed.ffmpeg.path;
-    if (state.settings) state.settings.outputDir = seed.outputDir;
-    if (typeof DependencyActions !== 'undefined' && typeof api?.dependenciesState === 'function') {
-      try {
-        const data = await api.dependenciesState();
-        const patchState = (id, fields) => {
-          if (!Array.isArray(data.states)) return null;
-          let entry = data.states.find(item => item.id === id);
-          if (!entry) return null;
-          Object.assign(entry, fields);
-          if (data.summary?.byId) data.summary.byId[id] = entry;
-          return entry;
-        };
-        const hlae = seed.hlae || {};
-        const ffmpeg = seed.ffmpeg || {};
-        patchState('hlae', {
-          state: 'ready',
-          provenance: 'managed',
-          version: hlae.version || '',
-          needsAction: false,
-          action: null,
-          reason: '',
-          installed: { version: hlae.version || '', path: hlae.exePath || hlae.dir || '', source: hlae.source || 'managed' },
-          probe: { ok: true, version: hlae.version || '', path: hlae.exePath || hlae.dir || '', source: hlae.source || 'managed' },
-          warnings: []
-        });
-        patchState('ffmpeg', {
-          state: 'ready',
-          provenance: 'managed',
-          version: ffmpeg.version || '',
-          needsAction: false,
-          action: null,
-          reason: '',
-          installed: { version: ffmpeg.version || '', path: ffmpeg.path || '', source: ffmpeg.source || 'managed' },
-          probe: { ok: true, version: ffmpeg.version || '', path: ffmpeg.path || '', source: ffmpeg.source || 'managed' },
-          warnings: []
-        });
-        if (data.onboarding) data.onboarding.pending = false;
-        if (data.releaseUpdate) { data.releaseUpdate.changed = false; data.releaseUpdate.pending = false; }
-        if (!state.dependencies || typeof state.dependencies !== 'object') state.dependencies = {};
-        state.dependencies.onboardingShown = true;
-        state.dependencies.releaseShown = true;
-        state.dependencies.open = false;
-        if (typeof DependencyActions.applyState === 'function') DependencyActions.applyState(data);
-        if (withUpdate && seed.update?.asset) {
-          const asset = seed.update.asset;
-          const progress = seed.update.progress || {};
-          const percent = Number(progress.progress);
-          patchState(asset, {
-            state: 'updating',
-            operation: {
-              phase: progress.step || 'downloading',
-              progress: Number.isFinite(percent) ? Math.max(0, Math.min(1, percent)) : null,
-              step: progress.step || 'download'
-            },
-            action: { type: 'wait', reason: 'downloading' },
-            needsAction: false
-          });
-          if (data.summary) data.summary.overall = 'updating';
-          if (typeof DependencyActions.applyState === 'function') DependencyActions.applyState(data);
-          for (const line of Array.isArray(seed.update.log) ? seed.update.log : []) {
-            if (typeof DependencyActions.handleEvent === 'function') {
-              DependencyActions.handleEvent({ type: 'log', ids: [asset], asset, message: line });
-            }
-          }
-        }
-      } catch {}
-    }
-    showView('settings');
-    renderSettings();
-  }
-  function scrollSettingsCard(matchText) {
-    const card = [...document.querySelectorAll('#view-settings .card')].find(el => el.textContent.includes(matchText));
-    if (card) card.scrollIntoView({ block: 'start' });
-    return Boolean(card);
-  }
-`;
-
-function asyncEval(body) {
-  return `(async () => {${PRELUDE}\n${body}\n})()`;
-}
-
-const PAGE_DEFS = [
-  {
-    name: '01-highlights-loaded',
-    alias: 'highlights-loaded',
-    timeout: 135000,
-    wait: 800,
-    eval: () => asyncEval('await ensureHighlights();'),
-    waitFor: () =>
-      "state.hl && !state.hl.loading && Array.isArray(state.hl.items) && state.hl.items.length > 0 && !!document.querySelector('.hl-card')"
-  },
-  {
-    name: '02-highlights-queue',
-    alias: 'highlights-queue',
-    timeout: 135000,
-    wait: 1000,
-    eval: seed => asyncEval(`await ensureHighlights(); resetOverlays(); seedQueue(${JSON.stringify(seed)});`),
-    waitFor: () =>
-      "state.hl && state.hl.queue.size > 0 && state.hl.queueOpen && !!document.querySelector('.hl-queue-list[open]') && document.querySelectorAll('.hl-queue-row').length === state.hl.queue.size"
-  },
-  {
-    name: '03-director-queue',
-    alias: 'director-queue',
-    timeout: 135000,
-    wait: 1200,
-    eval: seed => asyncEval(`await ensureHighlights(); resetOverlays(); seedQueue(${JSON.stringify(seed)}); await openDirectorCatalog();`),
-    waitFor: () =>
-      "state.hl && state.hl.director && state.hl.presetCatalog && !state.hl.presetsLoading && !!document.querySelector('.director-page') && document.querySelectorAll('.director-queue-row').length > 0 && document.querySelectorAll('.director-queue-row').length === state.hl.queue.size"
-  },
-  {
-    name: '04-director-presets',
-    alias: 'director-presets',
-    timeout: 135000,
-    wait: 1000,
-    eval: seed =>
-      asyncEval(`await ensureHighlights(); resetOverlays(); seedQueue(${JSON.stringify(seed)}); await openDirectorCatalog();
-        const el = document.querySelector('.director-library-panel');
-        if (el) el.scrollIntoView({ block: 'start' });`),
-    waitFor: () => "document.querySelectorAll('.director-preset-card').length > 0"
-  },
-  {
-    name: '05-director-editor',
-    alias: 'director-editor',
-    timeout: 135000,
-    wait: 1200,
-    eval: seed =>
-      asyncEval(`await ensureHighlights(); resetOverlays(); seedQueue(${JSON.stringify(seed)}); await openDirectorCatalog();
-        RecordingDirector.startCreate();
-        state.hl.directorEditing = ${JSON.stringify(seed.customPreset || {})};
-        renderHighlights(false);
-        await sleep(100);
-        const el = document.querySelector('.director-editor');
-        if (el) el.scrollIntoView({ block: 'start' });`),
-    waitFor: () => "!!document.querySelector('.director-editor') && !!document.querySelector('.director-camera-section')"
-  },
-  {
-    name: '06-record-confirm',
-    alias: 'record-confirm',
-    timeout: 135000,
-    wait: 1000,
-    eval: seed =>
-      asyncEval(`await ensureHighlights(); resetOverlays(); seedQueue(${JSON.stringify(seed)});
-        if (state.hl.director) RecordingDirector.close();
-        renderHighlights(false);
-        state.env = state.env || {};
-        state.env.capabilities = Object.assign({}, state.env.capabilities || {}, { recording: true, platform: 'win32' });
-        hlRecordQueue();`),
-    waitFor: () => "!document.getElementById('overlay').classList.contains('hidden') && !!document.querySelector('#overlay h2')"
-  },
-  {
-    name: '07-record-progress',
-    alias: 'record-progress',
-    timeout: 135000,
-    wait: 1000,
-    eval: seed => {
-      const preview = seed.progressPreview || {};
-      const step = JSON.stringify(preview.step || 'Recording clip 2 / 4');
-      const progress = Number.isFinite(Number(preview.progress)) ? Number(preview.progress) : 0.42;
-      const logs = Array.isArray(preview.logs) ? preview.logs : [];
-      return asyncEval(`await ensureHighlights(); resetOverlays(); seedQueue(${JSON.stringify(seed)});
-        if (state.hl.director) RecordingDirector.close();
-        renderHighlights(false);
-        renderRecording({ state: 'running', step: ${step}, progress: ${progress} });
-        for (const line of ${JSON.stringify(logs)}) renderRecording({ log: line });`);
-    },
-    waitFor: () => "!document.getElementById('overlay').classList.contains('hidden') && !!document.querySelector('#overlay .progress')"
-  },
-  {
-    name: '08-settings-recording',
-    alias: 'settings-recording',
-    timeout: 30000,
-    wait: 1200,
-    eval: seed => asyncEval(`await seedSettings(${JSON.stringify(seed)}, false); scrollSettingsCard(${JSON.stringify(seed.hlae.dir)});`),
-    waitFor: seed =>
-      `state.view === 'settings' && !!document.querySelector('#settingsDependenciesCard') && document.querySelector('#settingsDependenciesCard').textContent.includes(${JSON.stringify(seed.hlae.dir)})`
-  },
-  {
-    name: '09-settings-output',
-    alias: 'settings-output',
-    timeout: 30000,
-    wait: 1000,
-    eval: seed => asyncEval(`await seedSettings(${JSON.stringify(seed)}, false); scrollSettingsCard(${JSON.stringify(seed.ffmpeg.path)});`),
-    waitFor: seed =>
-      `state.view === 'settings' && !!document.querySelector('#settingsDependenciesCard') && document.querySelector('#settingsDependenciesCard').textContent.includes(${JSON.stringify(seed.ffmpeg.path)})`
-  },
-  {
-    name: '10-settings-update-progress',
-    alias: 'settings-update-progress',
-    timeout: 30000,
-    wait: 1000,
-    eval: seed => asyncEval(`await seedSettings(${JSON.stringify(seed)}, true); scrollSettingsCard(${JSON.stringify(seed.hlae.dir)});`),
-    waitFor: seed =>
-      `state.view === 'settings' && !!document.querySelector('#settingsDependenciesCard .dep-progress') && document.querySelector('#settingsDependenciesCard').textContent.includes(${JSON.stringify(seed.hlae.dir)})`
-  }
-];
-
 function usage() {
   console.log(`Usage: node scripts/screenshots-recording.js [options]
 
@@ -466,7 +205,7 @@ if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
 const pagesArg = argValue('--pages');
 let selected;
 if (!pagesArg || pagesArg === 'all') {
-  selected = PAGE_DEFS;
+  selected = [...PAGE_DEFS];
 } else {
   const requested = pagesArg
     .split(',')
@@ -559,16 +298,7 @@ if (customBinary) {
   binaryMode = 'source-electron';
 }
 
-const plan = {
-  out: runDir,
-  shots: selected.map(def => ({
-    name: def.name,
-    eval: def.eval(seed),
-    waitFor: def.waitFor(seed),
-    timeout: def.timeout,
-    wait: def.wait
-  }))
-};
+const plan = buildRecordingShotPlan({ selected, seed, out: runDir });
 const planFile = path.join(runDir, 'plan.json');
 fs.writeFileSync(planFile, JSON.stringify(plan, null, 2));
 fs.writeFileSync(path.join(runDir, 'seed.json'), JSON.stringify(seed, null, 2));

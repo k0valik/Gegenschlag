@@ -383,18 +383,18 @@
 <div class="theme-art" data-kind="pattern" aria-hidden="true"></div>
 <main class="page" id="app"></main>
 <div class="toast" id="toast"></div>
+<script src="urls.js"></script>
 <script>
 'use strict';
 (() => {
-  const FILES = (() => {
-    // Local testing only: ?files=<folder URL> serves the "catbox" files from a local server.
-    const local = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) && new URLSearchParams(location.search).get('files');
-    return local || 'https://files.catbox.moe/';
-  })();
+  const { filesBaseFromLocation, fileUrl: resolveFileUrl, sharePageLink } = ShareUrls;
+  // Local testing only: ?files=<folder URL> serves the "catbox" files from a local server.
+  const FILES = filesBaseFromLocation(location);
   // A clip's video or thumbnail: "q/<id>.<ext>" is on qu.ax, anything else a catbox file name.
-  const fileUrl = f => (f.startsWith('q/') ? `https://qu.ax/x/${f.slice(2)}` : FILES + f);
+  // Every URL is validated by urls.js (explicit origin, https outside local testing, file-name shape).
+  const fileUrl = f => resolveFileUrl(f, { base: FILES });
   // The same file for Discord, which sends no Referer: qu.ax serves it to anyone from /dc/.
-  const discordUrl = f => (f.startsWith('q/') ? `https://qu.ax/dc/${f.slice(2)}` : FILES + f);
+  const discordUrl = f => resolveFileUrl(f, { base: FILES, discord: true });
   const MEDIA = ext => new RegExp(`^(?:[a-z0-9]{6}|q/[A-Za-z0-9]{3,16})\\.${ext}$`);
   const GITHUB = 'https://github.com/k0valik/demo_lab';
   // The app's radar pictures, for the map thumbnails (src/renderer/radar in the repository).
@@ -607,16 +607,20 @@
       photo.hidden = kind !== 'map';
       if (kind === 'map') {
         const url = fileUrl(theme.art);
-        const img = new Image();
-        img.onload = () => { for (const l of [sharp, soft]) l.style.backgroundImage = `url("${url}")`; photo.classList.add('ready'); };
-        img.src = url;
+        if (url) {
+          const img = new Image();
+          img.onload = () => { for (const l of [sharp, soft]) l.style.backgroundImage = `url("${url}")`; photo.classList.add('ready'); };
+          img.src = url;
+        } else photo.classList.remove('ready');
       }
       logoWrap.hidden = kind !== 'team';
       if (kind === 'team') {
         logoWrap.dataset.look = theme.look;
         logo.style.filter = neonFilter('sc-neon', theme.accent, logoSize() / 300, theme.look);
         logo.onload = () => logo.classList.add('ready');
-        logo.src = fileUrl(theme.art);
+        const art = fileUrl(theme.art);
+        if (art) logo.src = art;
+        else logo.removeAttribute('src');
       }
       logoWrap.style.setProperty('--size', `${logoSize()}px`);
       paint(scrollY);
@@ -680,10 +684,7 @@
     return parts.length ? h('div', { class: 'ctx' }, ...parts) : null;
   }
   // The link to share: the short one (…/demo_lab/#id) when the page was opened from a short code.
-  const pageLink = (pick) => {
-    const base = /^[a-z0-9]{6}$/.test(code) && location.hostname.endsWith('github.io') ? location.origin + location.pathname.replace(/share\/(index\.html)?$/, '') : location.href.split('#')[0];
-    return `${base}#${code}${pick != null ? `!${pick}` : ''}`;
-  };
+  const pageLink = (pick) => sharePageLink(location, code, pick);
   const mapThumb = m => h('div', { class: 'map-thumb', style: { '--c': mapColor(m), backgroundImage: MAPNAME.test(m) ? `url("${RADAR}${m}.png")` : null } });
 
   let G = null, code = '';
@@ -865,11 +866,11 @@
     const x = G.featured || [...items].sort((a, b) => a.montage - b.montage || b.score - a.score || b.kills - a.kills)[0];
     if (!x) return head;
     const light = matchMedia('(max-width: 720px), (prefers-reduced-motion: reduce)').matches || navigator.connection?.saveData;
-    const pic = x.thumb ? fileUrl(x.thumb) : null;
+    const pic = x.thumb ? fileUrl(x.thumb) || null : null;
     let media;
     if (light || !pic) media = pic ? h('img', { class: `hero-media ${x.vertical ? 'vertical' : ''}`, src: pic, alt: '' }) : null;
     else {
-      media = h('video', { class: `hero-media ${x.vertical ? 'vertical' : ''}`, src: fileUrl(x.video), poster: pic, muted: true, autoplay: true, loop: true, playsinline: true, preload: 'auto' });
+      media = h('video', { class: `hero-media ${x.vertical ? 'vertical' : ''}`, src: fileUrl(x.video) || null, poster: pic, muted: true, autoplay: true, loop: true, playsinline: true, preload: 'auto' });
       media.muted = true;
       media.addEventListener('playing', () => media.classList.add('ready'), { once: true });
     }
@@ -883,7 +884,7 @@
   }
 
   function clipCard(x, i, list) {
-    const pic = x.thumb ? fileUrl(x.thumb) : '';
+    const pic = x.thumb ? fileUrl(x.thumb) || '' : '';
     const thumb = h('div', { class: `thumb ${x.vertical ? 'vertical' : ''}` },
       x.vertical && pic ? h('div', { class: 'blur', style: { backgroundImage: `url("${pic}")` } }) : null,
       pic ? h('img', { src: pic, alt: '', loading: 'lazy', decoding: 'async' }) : null,
@@ -899,7 +900,7 @@
       onmouseenter: () => {
         if (!matchMedia('(hover: hover)').matches) return;
         timer = setTimeout(() => {
-          video = h('video', { src: fileUrl(x.video), muted: true, autoplay: true, loop: true, playsinline: true, preload: 'auto' });
+          video = h('video', { src: fileUrl(x.video) || null, muted: true, autoplay: true, loop: true, playsinline: true, preload: 'auto' });
           video.muted = true;
           video.addEventListener('playing', () => { video?.classList.add('ready'); el.classList.add('previewing'); }, { once: true });
           thumb.insertBefore(video, thumb.querySelector('.badge'));
@@ -930,7 +931,7 @@
     lb?.remove();
     cur = { list, i };
     history.replaceState(null, '', `#${code}!${x.n}`);
-    const video = h('video', { src: fileUrl(x.video), controls: true, autoplay: true, playsinline: true, poster: x.thumb ? fileUrl(x.thumb) : null });
+    const video = h('video', { src: fileUrl(x.video) || null, controls: true, autoplay: true, playsinline: true, poster: x.thumb ? fileUrl(x.thumb) || null : null });
     try { video.volume = clamp(Number(localStorage.getItem('vol') ?? 0.6), 0, 1); } catch {}
     video.addEventListener('volumechange', () => { try { localStorage.setItem('vol', video.volume); } catch {} });
     video.addEventListener('ended', () => { if (i + 1 < list.length) open(list, i + 1); });
@@ -957,7 +958,7 @@
         h('div', { class: 'lb-title' }, h('h2', {}, x.title), metaEl(x)),
         h('button', { class: 'btn', title: 'A link to this page that opens this clip', onclick: () => copy(pageLink(x.n)) }, svg(ICON.link), h('span', {}, 'Copy clip link')),
         h('button', { class: 'btn', title: 'The video file itself: Discord and most chats play it right in the conversation', onclick: () => copy(discordUrl(x.discord || x.video),'Video link copied: Discord plays it right in the chat') }, svg(ICON.video), h('span', {}, 'Copy video link')),
-        h('a', { class: 'icon-btn', href: fileUrl(x.video), target: '_blank', rel: 'noopener', title: 'Open the video file' }, svg(ICON.download)),
+        h('a', { class: 'icon-btn', href: fileUrl(x.video) || null, target: '_blank', rel: 'noopener', title: 'Open the video file' }, svg(ICON.download)),
         h('button', { class: 'icon-btn', title: 'Close (Esc)', onclick: close }, svg(ICON.close))),
       h('div', { class: 'stage' }, video, killbar,
         h('button', { class: 'nav prev', title: 'Previous (←)', hidden: i === 0, onclick: () => open(list, i - 1) }, svg(ICON.left)),
