@@ -28,8 +28,28 @@ const FONT = (
       ]
 ).find(f => fs.existsSync(f));
 
-// A path inside a filter graph option: forward slashes, the drive colon escaped, in single quotes.
-const fpath = p => `'${p.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "'\\''")}'`;
+// Quote a filesystem path as a filtergraph option value (drawtext fontfile/textfile). FFmpeg parses
+// filter options twice (graph syntax, then option syntax), so a path is wrapped in single quotes and:
+//  - Windows-style separators/drive/UNC paths use forward slashes (FFmpeg accepts them and a literal
+//    backslash is then not an escape),
+//  - backslashes that remain in a POSIX filename are doubled so the option value gets one backslash,
+//  - the drive/option separator ':' is escaped as \: (keeps it inside the option value),
+//  - a single quote becomes \'\'' : the first \' survives the graph parser as an escaped quote for the
+//    option parser, then the quoted segment is reopened for the rest of the path.
+// Verified against ffmpeg 8 drawtext with spaces, quotes, colons, backslashes, newlines and Unicode.
+function quoteFfmpegFilterPath(file) {
+  let p = String(file);
+  if (/^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\')) p = p.replace(/\\/g, '/');
+  let quoted = '';
+  for (const ch of p) {
+    if (ch === '\\') quoted += '\\\\';
+    else if (ch === ':') quoted += '\\:';
+    else if (ch === "'") quoted += "\\'\\''";
+    else quoted += ch;
+  }
+  return `'${quoted}'`;
+}
+const fpath = quoteFfmpegFilterPath;
 const n3 = v => (Math.round(v * 1000) / 1000).toString();
 
 /**
@@ -200,4 +220,4 @@ function clipKills(h, tickrate = 64) {
   return out;
 }
 
-module.exports = { exportShare, clipKills, FORMATS };
+module.exports = { exportShare, clipKills, FORMATS, quoteFfmpegFilterPath };

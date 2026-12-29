@@ -5,6 +5,8 @@ const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 const { spawnSync } = require('node:child_process');
+const { parse } = require('parse5');
+const { walkElements } = require('../src/lib/htmlText');
 const E = require('../src/lib/editorHandoff');
 const { HANDOFF_FILES, writeEditorHandoffBundle } = require('../src/lib/editorHandoffWriter');
 const { finalizeJob } = require('../src/lib/recordingRun');
@@ -410,7 +412,17 @@ test('Markdown, HTML and CSV escape hostile metadata and stay self-contained', (
   const csv = E.renderClipsCsv(model);
   const json = E.renderHandoffJson(model);
 
-  assert(!/<script/i.test(html.replace(/<script[^>]*>/g, '')) || !html.includes('<script>'));
+  const sheetScripts = [];
+  const sheetElements = [];
+  walkElements(parse(html), node => {
+    sheetElements.push(node);
+    if (node.tagName === 'script') sheetScripts.push(node);
+  });
+  assert.equal(sheetScripts.length, 0, 'generated edit sheet has no script elements');
+  assert.equal(
+    sheetElements.some(node => node.tagName === 'img' && node.attrs.some(attr => attr.name === 'src' && attr.value === 'x')),
+    false
+  );
   assert(!html.includes('<script>alert'));
   assert(!html.includes('<img src=x'));
   assert(html.includes('&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;'));

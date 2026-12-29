@@ -46,14 +46,36 @@ function compareSemver(a, b) {
   return 0;
 }
 
-async function fetchJson(url, headers = {}) {
-  const res = await fetch(url, {
-    headers: {
-      'User-Agent': 'gegenschlag-upstream-watch',
-      Accept: 'application/vnd.github+json, application/json',
-      ...(token && url.startsWith('https://api.github.com') ? { Authorization: `Bearer ${token}` } : {}),
-      ...headers
-    }
+// Only send the GitHub token to the exact public API origin: https, host api.github.com, default
+// port, and no embedded credentials. A substring/prefix check would also accept lookalike hosts.
+function isGithubApiUrl(url) {
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.protocol === 'https:' &&
+      parsed.hostname === 'api.github.com' &&
+      (parsed.port === '' || parsed.port === '443') &&
+      parsed.username === '' &&
+      parsed.password === ''
+    );
+  } catch {
+    return false;
+  }
+}
+
+function requestHeaders(url, headers = {}, authToken = token) {
+  return {
+    'User-Agent': 'gegenschlag-upstream-watch',
+    Accept: 'application/vnd.github+json, application/json',
+    ...(authToken && isGithubApiUrl(url) ? { Authorization: `Bearer ${authToken}` } : {}),
+    ...headers
+  };
+}
+
+async function fetchJson(url, headers = {}, options = {}) {
+  const fetchImpl = options.fetch || fetch;
+  const res = await fetchImpl(url, {
+    headers: requestHeaders(url, headers, options.token === undefined ? token : options.token)
   });
   if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
   return res.json();
@@ -300,7 +322,11 @@ async function main() {
   process.stdout.write(markdown);
 }
 
-main().catch(err => {
-  console.error(err);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch(err => {
+    console.error(err);
+    process.exit(1);
+  });
+}
+
+module.exports = { isGithubApiUrl, requestHeaders, fetchJson };

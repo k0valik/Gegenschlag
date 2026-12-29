@@ -58,8 +58,11 @@ function createMainWindow(ctx) {
       )
     );
   }
-  // Dev aid: DEMOLAB_SHOTS=<plan.json> captures several pages in one run. The plan is
-  // { "out": "<dir>", "shots": [{ "name": "overview", "eval": "showView('overview')", "waitFor": "state.profile", "wait": 2500 }] }.
+  // Dev aid: DEMOLAB_SHOTS=<plan.json> captures several pages in one run. Legacy plan entries carry
+  // { "eval": "...", "waitFor": "..." } strings; structured entries carry allowlisted
+  // { "action": "seedQueue", "waitFor": "queueSeeded", "timeout": 30000 } names. Structured data
+  // (plan.seed) is sent over IPC as inert data to the dev preload bridge and the renderer executes a
+  // fixed runner only.
   if (process.env.DEMOLAB_SHOTS) {
     const plan = JSON.parse(fs.readFileSync(process.env.DEMOLAB_SHOTS, 'utf8'));
     fs.mkdirSync(plan.out, { recursive: true });
@@ -70,16 +73,34 @@ function createMainWindow(ctx) {
       setTimeout(
         async () => {
           for (const shot of plan.shots) {
-            if (shot.eval) await win.webContents.executeJavaScript(shot.eval).catch(e => console.log(`[${shot.name}]`, e.message));
-            if (shot.waitFor) {
-              const until = Date.now() + (shot.timeout ?? 30000);
-              let ready = false;
-              while (Date.now() < until) {
-                ready = await win.webContents.executeJavaScript(`Boolean(${shot.waitFor})`).catch(() => false);
-                if (ready) break;
-                await new Promise(r => setTimeout(r, 250));
-              }
+            if (shot.action) {
+              win.webContents.send('devShots:shot', {
+                action: String(shot.action),
+                waitFor: String(shot.waitFor || ''),
+                timeout: shot.timeout,
+                data: { ...(shot.data && typeof shot.data === 'object' ? shot.data : {}), seed: plan.seed }
+              });
+              const ready = await win.webContents
+                .executeJavaScript(
+                  '(async () => { if (!window.__devShots || !window.RecordingShots) return false; const shot = await window.__devShots.takeShot(); return window.RecordingShots.runShot(shot); })()'
+                )
+                .catch(e => {
+                  console.log(`[${shot.name}]`, e.message);
+                  return false;
+                });
               if (!ready) console.log(`[${shot.name}] waitFor timed out`);
+            } else {
+              if (shot.eval) await win.webContents.executeJavaScript(shot.eval).catch(e => console.log(`[${shot.name}]`, e.message));
+              if (shot.waitFor) {
+                const until = Date.now() + (shot.timeout ?? 30000);
+                let ready = false;
+                while (Date.now() < until) {
+                  ready = await win.webContents.executeJavaScript(`Boolean(${shot.waitFor})`).catch(() => false);
+                  if (ready) break;
+                  await new Promise(r => setTimeout(r, 250));
+                }
+                if (!ready) console.log(`[${shot.name}] waitFor timed out`);
+              }
             }
             await new Promise(r => setTimeout(r, shot.wait ?? 2500));
             fs.writeFileSync(path.join(plan.out, `${shot.name}.png`), (await win.webContents.capturePage()).toPNG());

@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { parse } = require('parse5');
+const { walkElements } = require('../src/lib/htmlText');
 
 const root = path.join(__dirname, '..');
 
@@ -114,10 +116,16 @@ test('index.html loads state and pages before app.js and keeps page modules afte
   assert.ok(at('community-baseline.js') > at('app.js'));
 });
 test('index.html defers every renderer script so loads overlap while execution order stays intact', () => {
-  const tags = [...html.matchAll(/<script\b([^>]*)>/g)].map(m => m[1]);
-  assert.ok(tags.length > 50, 'renderer still loads the module files');
-  for (const attrs of tags) {
-    assert.match(attrs, /\bsrc="/, 'external script only (no inline script)');
-    assert.match(attrs, /\bdefer\b/, 'all renderer scripts are deferred');
+  const scripts = [];
+  walkElements(parse(html), node => {
+    if (node.tagName === 'script') scripts.push(node);
+  });
+  assert.ok(scripts.length > 50, 'renderer still loads the module files');
+  for (const node of scripts) {
+    const attrs = Object.fromEntries(node.attrs.map(attr => [attr.name, attr.value]));
+    assert.equal(typeof attrs.src, 'string', 'external script only (no inline script)');
+    assert.ok(attrs.src.length > 0, 'script src is set');
+    assert.equal(Object.hasOwn(attrs, 'defer'), true, 'all renderer scripts are deferred');
+    assert.equal(Object.hasOwn(attrs, 'type'), false, 'classic script tags stay classic');
   }
 });

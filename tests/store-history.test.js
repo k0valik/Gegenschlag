@@ -103,13 +103,58 @@ test('reads CS in-game receipts and leaves gifts, wallet credit and other games 
   assert.deepEqual(page.skipped, { refunded: 0, unidentified: 0 });
 });
 
+const escapeAttr = value => String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
 test('the DOM-serialised table (escaped attributes) reads the same', () => {
   const dom = table([CAPSULE])
     .replace(/&appid/g, '&amp;appid')
     .replace(/class="wht_items ""/g, 'class="wht_items "')
-    .replace(/data-tooltip-content="(<div[^"]*)"/g, (all, v) => `data-tooltip-content="${v.replace(/</g, '&lt;').replace(/>/g, '&gt;')}"`);
+    .replace(/data-tooltip-content="(<div[^"]*)"/g, (all, v) => `data-tooltip-content="${escapeAttr(v)}"`);
   assert(dom.includes('&lt;td&gt;') && dom.includes('&amp;appid'));
   assert.deepEqual(parseHistory(dom).receipts, parseHistory(table([CAPSULE])).receipts);
+});
+
+test('the parser handles uppercase, nested/malformed markup, comments, attributes containing > and entities', () => {
+  const rowHtml = `<TR CLASS="wallet_table_row" ONCLICK="location.href='${help('909')}'">
+    <TD CLASS="wht_date">Dec 8, 2015</TD>
+    <TD data-note="a > b &amp; &lt;td&gt;" CLASS="wht_items">${item('Capsule &amp; &lt;Case&gt; &#39;A&#39;')}</TD>
+    <TD CLASS="wht_type"><!-- comment --><DIV>In-Game Purchase</DIV></TD>
+    <TD CLASS="wht_total"><B>$2.97</B></TD>
+  </TR>`;
+  const html = `<TABLE CLASS="wallet_history_table"><TBODY>${rowHtml}<TR ID="more_history"></TR></TBODY></TABLE>`;
+  const parsed = parseHistory(html);
+  assert.equal(parsed.receipts.length, 1);
+  assert.deepEqual(parsed.receipts[0].lines, ["Capsule & <Case> 'A'"]);
+  assert.equal(parsed.receipts[0].date, '2015-12-08');
+  assert.equal(parsed.receipts[0].total, 2.97);
+  assert.equal(parsed.receipts[0].game, 'Counter-Strike 2');
+  assert.equal(parsed.receipts[0].structured, false);
+  // Malformed/unclosed markup and encoded angle brackets stay text, not a second parse.
+  const encoded = row({
+    onclick: help('910'),
+    date: 'Dec 8, 2015',
+    items: item('A &amp;lt;script&amp;gt; &amp;amp; B'),
+    total: '$1.00'
+  });
+  assert.deepEqual(parseHistory(table([encoded])).receipts[0].lines, ['A &lt;script&gt; &amp; B']);
+  const malformed = parseHistory(
+    table([row({ onclick: help('911'), date: 'Dec 8, 2015', items: item('Nested <b>bold</b>'), total: '$1.00' })])
+  );
+  assert.deepEqual(malformed.receipts[0].lines, ['Nested bold']);
+  assert.throws(() => parseHistory('<table><tr class="wallet_table_row"><td class="other">x</td></tr></table>'), /unexpected format/);
+});
+
+test('attributes with quotes, ampersands and angle brackets serialize and parse without breaking cells', () => {
+  const value = `a&b "q" <tag> 'single'`;
+  const encoded = escapeAttr(value);
+  assert.equal(encoded, `a&amp;b &quot;q&quot; &lt;tag&gt; 'single'`);
+  const encodedRow = row({
+    onclick: help('912'),
+    date: 'Dec 8, 2015',
+    items: item('Attr Capsule'),
+    total: '$1.00'
+  }).replace('data-tooltip-content="Click to get help with this purchase"', `data-tooltip-content="${encoded}"`);
+  assert.deepEqual(parseHistory(table([encodedRow])).receipts[0].lines, ['Attr Capsule']);
 });
 
 test('a row without an app id counts only under a Counter-Strike game name', () => {

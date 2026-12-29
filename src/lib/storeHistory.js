@@ -11,6 +11,7 @@
 // `div.wth_payment`). A receipt listing several different items was not available to check: such rows are
 // read line by line and always flagged.
 const { CURRENCIES } = require('./marketHistory');
+const { parseFragment, attrValue, hasClass, isElement, findFirstElement, collectEvents, eventsToLines } = require('./htmlText');
 
 const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
 // Steam's price prefixes and suffixes that name exactly one currency.
@@ -62,28 +63,63 @@ const SYMBOLS = {
 const SHARED = { '¥': ['JPY', 'CNY'], kr: ['NOK', 'SEK', 'DKK'], 'kr.': ['DKK', 'NOK', 'SEK'] };
 const CODES = new Set([...Object.values(CURRENCIES), 'SEK', 'DKK', 'CZK', 'HUF', 'RON', 'BGN']);
 
-const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
-function decode(s) {
-  return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (all, k) => {
-    if (k[0] !== '#') return Object.hasOwn(ENTITIES, k.toLowerCase()) ? ENTITIES[k.toLowerCase()] : all;
-    const code = k[1].toLowerCase() === 'x' ? parseInt(k.slice(2), 16) : parseInt(k.slice(1), 10);
-    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : all;
-  });
-}
-// The text of a piece of HTML, one entry per line or block.
-function lines(html) {
-  return decode(
-    String(html || '')
-      .replace(/<(?:br|\/div|div|\/p|p|\/li|li)\b[^>]*>/gi, '\n')
-      .replace(/<[^>]*>/g, '')
-  )
-    .split('\n')
-    .map(s => s.replace(/[\s ]+/g, ' ').trim())
-    .filter(Boolean);
+// The text of a piece of HTML, one entry per line or block. parse5 decodes entities exactly once and
+// treats malformed/uppercase markup the way the browser does; only visible text is returned.
+function linesOfChildren(node) {
+  return node ? eventsToLines(collectEvents(node)) : [];
 }
 function cell(row, cls) {
-  const m = new RegExp(`<td\\b[^>]*\\bclass="[^"]*\\b${cls}\\b[^>]*>([\\s\\S]*?)</td>`, 'i').exec(row);
-  return m ? m[1] : null;
+  return findFirstElement(row, node => node.tagName.toLowerCase() === 'td' && hasClass(node, cls));
+}
+// Content of an items cell from its payment block on, plus the game prefix before it.
+function itemCellParts(items) {
+  if (!items) return { game: '', lines: [], structured: false };
+  const payment = findFirstElement(items, node => node.tagName.toLowerCase() === 'div' && hasClass(node, 'wth_payment'));
+  if (!payment) return { game: '', lines: [], structured: false };
+  const events = collectEvents(items);
+  const start = events.findIndex(ev => ev.type === 'enter' && ev.node === payment);
+  if (start < 0) return { game: '', lines: [], structured: false };
+  let divCount = 0;
+  let structured = false;
+  for (let i = start; i < events.length; i++) {
+    const ev = events[i];
+    if (ev.type !== 'enter') continue;
+    if (ev.tag === 'div') divCount++;
+    else if (ev.tag !== 'br') structured = true;
+  }
+  return {
+    game: eventsToLines(events, 0, start).join(' '),
+    lines: eventsToLines(events, start),
+    structured: structured || divCount > 1
+  };
+}
+function rowRefunded(row, typeText) {
+  if (/refund/i.test(typeText)) return true;
+  let refunded = false;
+  const visit = node => {
+    if (refunded) return;
+    for (const child of node.childNodes || []) {
+      if (!isElement(child)) continue;
+      if (hasClass(child, 'wht_refunded') || hasClass(child, 'wth_item_refunded')) {
+        refunded = true;
+        return;
+      }
+      visit(child);
+    }
+  };
+  visit(row);
+  return refunded;
+}
+function findRowNodes(node, out = []) {
+  for (const child of node.childNodes || []) {
+    if (!isElement(child)) continue;
+    if (child.tagName.toLowerCase() === 'tr' && hasClass(child, 'wallet_table_row')) {
+      out.push(child);
+      continue;
+    }
+    findRowNodes(child, out);
+  }
+  return out;
 }
 
 // "Dec 8, 2015" or "8 Dec, 2015" (the page is asked for in English) → "2015-12-08".
@@ -147,30 +183,31 @@ function parseAmount(text, walletCurrency = null) {
 // Every history row of a page or of a "load more" answer, as plain fields.
 function parseRows(html) {
   const rows = [];
-  const re = /<tr\b([^>]*\bwallet_table_row\b[^>]*)>([\s\S]*?)(?=<tr\b[^>]*\bwallet_table_row\b|<tr\b[^>]*\bid="more_history"|$)/gi;
-  for (let m; (m = re.exec(String(html || '')));) {
-    const onclick = decode((/\bonclick="([^"]*)"/i.exec(m[1]) || [])[1] || ''),
-      body = m[2];
-    const items = cell(body, 'wht_items'),
-      type = cell(body, 'wht_type'),
-      total = cell(body, 'wht_total'),
-      date = cell(body, 'wht_date');
-    const at = items == null ? -1 : items.search(/<div\b[^>]*\bwth_payment\b/i);
-    const itemHtml = at < 0 ? '' : items.slice(at);
+  for (const row of findRowNodes(parseFragment(html))) {
+    const onclick = attrValue(row, 'onclick') || '';
+    const items = cell(row, 'wht_items');
+    const type = cell(row, 'wht_type');
+    const total = cell(row, 'wht_total');
+    const date = cell(row, 'wht_date');
+    const item = itemCellParts(items);
+    const typeLines = linesOfChildren(type);
+    const dateLines = linesOfChildren(date);
+    const totalLines = linesOfChildren(total);
+    const typeText = typeLines[0] || '';
     rows.push({
       transid: (/[?&]transid=(\d+)/.exec(onclick) || [])[1] || null,
       appid: (/[?&]appid=(\d+)/.exec(onclick) || [])[1] || null,
       itemPurchase: /HelpWithItemPurchase/i.test(onclick),
       link: (/https:\/\/help\.steampowered\.com\/[^'"\s]*/.exec(onclick) || [])[0] || null,
-      cells: items != null && total != null && date != null,
-      dateText: lines(date)[0] || '',
-      game: at < 0 ? '' : lines(items.slice(0, at)).join(' '),
-      lines: lines(itemHtml),
+      cells: Boolean(items && total && date),
+      dateText: dateLines[0] || '',
+      game: item.game,
+      lines: item.lines,
       // Anything but plain text and line breaks inside the item block (a gift's recipient, a refund mark).
-      structured: /<(?!\/?div\b|br\b)[a-z]/i.test(itemHtml) || (itemHtml.match(/<div\b/gi) || []).length > 1,
-      type: lines(type)[0] || '',
-      totalText: lines(total).join(' '),
-      refunded: /\bwht_refunded\b|\bwth_item_refunded\b/.test(body) || /refund/i.test(lines(type)[0] || '')
+      structured: item.structured,
+      type: typeText,
+      totalText: totalLines.join(' '),
+      refunded: rowRefunded(row, typeText)
     });
   }
   return rows;
