@@ -30,13 +30,24 @@ are consolidated here so the current backlog lives in one place.
       existing Integrity facts (snaps without mouse, hidden wall tracking, wall hits, pre-aim/contact),
       Aim mechanics, the scoreboard Behaviour lens, and local-pool baseline into a per-player
       behavior dossier with progressive loading (Behaviour/Aim/baseline render while the tick pass
-      runs). Keep the non-punitive “evidence/moments, not proof” framing; threshold calibration is
-      tracked in the separate item below.
+      runs). Wording cleanup and the Review → Highlights pipeline are tracked in the items below.
+- [ ] Remove repetitive negative disclaimer framing from Review and evidence UI: drop repeated
+      “not proof”, “leads to look into, not proof”, “not an automatic accusation”, “not a guarantee”
+      and similar disclaimers from headlines, annotations, tooltips, caveats and locale strings.
+      Prefer concise factual labels, normal threshold/rule explanations and confidence/context; do
+      not restate disclaimers at every annotation. Audit `review-page.js`, `integrity-ui.js`,
+      `community-baseline.js`, `match-stats.js` and `en-hu.json`.
+- [ ] Cross-surface suspicious-moment pipeline (Review → Highlights / Clip recording): Review is
+      currently one selected match + one player. Surface collected Behaviour/Aim/Integrity/local-pool
+      evidence tags in the Highlights / Clip recording page through a tag sidebar/filter set,
+      including a visually distinct colored “Sus highlights” bucket/group. Sus moment entries should
+      be piped into the highlight creation/export funnel and open the exact round/moment window in
+      3D replay for quick checking/flagging, while keeping the per-match/per-player dossier path.
 - [ ] Calibrate the provisional prior-art aim/integrity thresholds (pre-visibility aim, snap
       convergence, first-tick landing, sub-100 ms damage, isolated snaps, pre-aimed cover contacts,
       irregular kill context) against a real local corpus and review false positives; consider
-      extending Profile Overview tiles and per-weapon baseline evidence once calibrated. Keep the
-      evidence/context/not-proof framing.
+      extending Profile Overview tiles and per-weapon baseline evidence once calibrated. Keep
+      evidence contextual and factual; threshold/confidence explanations should be concise.
 - [ ] Optional external player metadata enrichment once a SteamID64 is known (Leetify, CSstats,
       Steam profile): verify acceptable public endpoints/ToS/rate limits first; add Electron-main
       provider adapters with explicit user action/opt-in, caching/TTL, provenance and timestamps,
@@ -116,6 +127,11 @@ Track this as a follow-up to the live-economy stabilization work.
       `pnpm why`.
 - [ ] Finalize the Linux release package + Windows/Linux parity audit, and run a fresh packaging
       dry-run/smoke for Windows NSIS + Linux AppImage after the parser/rebranding/UI changes.
+- [ ] Tie prebuilt `dust-replay` binaries into root CI/Cargo release packaging for Windows + Linux
+      and ship them with the installer/artifacts so normal users never need cargo. Keep the source
+      build only as a dev fallback; update Dependency Center (“First-party 3D replay viewer”) and
+      Matches → Replay → 3D player to use the packaged/verified binary, and verify clean-install
+      launch on both platforms.
 - [ ] Validate the Windows installer and Linux package runtime behavior; archive old repos and
       publish the new `k0valik/Gegenschlag` release.
 - [ ] Decide retained `steamStorage`/inventory/investments scope (Windows guards vs Linux storage
@@ -127,6 +143,23 @@ Track this as a follow-up to the live-economy stabilization work.
       inventory/investments/marketplaces, player comparison, Steam GC/Community download,
       training/scenarios, gallery/sharing, HLTV, 3D viewer, and themes. Do not iterate/redesign them
       unless they block core work or have a security issue.
+
+## 3D replay viewer follow-ups (real-CS2 testing)
+
+- [ ] Fix real-CS2 world rendering on Linux/installed CS2: current playback renders white ground and
+      missing map walls while props, foliage, characters and skybox appear floating (evidence:
+      `docs/screenshots/3d-replay-missing-world.png` and
+      `docs/screenshots/3d-replay-missing-world-cinema.png`). Validate world mesh/material/VPK
+      extraction and map-version/asset matching against current CS2 installs before treating
+      textured playback as complete.
+- [ ] Fix 3D game-audio quality: sounds are harsh, screeching and nearly unbearable; audit
+      sound-event resolution, decoded sample format/rate/resampling/channel layout, volume
+      normalization/clipping, cue selection/dedup and spatial mixing. Add mute/volume controls and
+      validate against real demos on Linux/Windows.
+- [ ] Make Cinema/clean mode exit discoverable: clicking the top-right Cinema button (or pressing
+      `H`) hides the HUD and all controls with no visible exit or keybinding hint. Add an explicit
+      Exit/Show-controls affordance while clean, an `Esc`/`H` hint, and a visible shortcut help
+      overlay so users can recover without closing the viewer.
 
 ## Windows / real-runtime validation
 
