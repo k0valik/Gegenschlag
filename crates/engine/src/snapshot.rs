@@ -2017,11 +2017,11 @@ mod tests {
         let (state, raw) = fixture("freezetime_round6");
         let mut tracker = LiveTracker::new();
         tracker.apply(&state, &raw);
-        // Change round to 12 (next is half start 13).
+        // Change to freezetime of round 12 (map.round=11 completed rounds; next is half start 13).
         let mut raw12 = raw.clone();
-        raw12["map"]["round"] = serde_json::json!("12");
+        raw12["map"]["round"] = serde_json::json!("11");
         let mut state12 = state.clone();
-        state12.map.as_mut().unwrap().round = 12;
+        state12.map.as_mut().unwrap().round = 11;
         tracker.apply(&state12, &raw12);
         let empty = serde_json::json!({});
         let snapshot = build(&tracker, &empty, 1, 1_766_657_700_000);
@@ -2168,7 +2168,7 @@ mod tests {
             .assumptions
             .iter()
             .any(|a| a.contains("player.activity=menu")));
-        assert_eq!(snapshot.r#match.round.value, Some(9));
+        assert_eq!(snapshot.r#match.round.value, Some(10));
         assert_eq!(snapshot.r#match.bomb.value, None);
         assert_eq!(snapshot.r#match.win_team.value, None);
     }

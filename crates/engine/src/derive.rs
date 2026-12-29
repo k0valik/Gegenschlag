@@ -326,7 +326,11 @@ pub struct RecordedRound {
     pub ct_loss_paid: Option<i32>,
     /// Loss bonus paid to T if T lost this round.
     pub t_loss_paid: Option<i32>,
-    /// Local player money observed at round end.
+    /// Local player money observed at the last live state before round end
+    /// (pre-round-income base; falls back to the over payload when no live
+    /// state was observed). Real CS2 over/menu payload timing varies and demo
+    /// ticks can already include round-end income, so ledger income prediction
+    /// uses the last live money as its base.
     pub local_money_at_over: Option<i32>,
     /// Local alive state observed at round end.
     pub local_alive_at_over: Option<bool>,
@@ -338,6 +342,9 @@ pub struct RecordedRound {
     pub observed_money_delta: Option<i32>,
     /// Observed local/player snapshots captured at round end.
     pub observed_players: BTreeMap<String, PlayerObservation>,
+    /// First live-phase player snapshots captured during the round (freeze-end/post-buy
+    /// values suitable for causal history replay; distinct from round-end states).
+    pub live_observations: BTreeMap<String, PlayerObservation>,
 }
 
 /// Sticky derived state for the active session.
@@ -349,8 +356,11 @@ pub struct LiveTracker {
     pub mode: Option<String>,
     /// Map phase string.
     pub map_phase: Option<String>,
-    /// Round number (map.round) if known and > 0.
+    /// Current/normalized round number (1-based) derived from real CS2 `map.round`
+    /// (completed-round count) plus `round.phase`/`map.phase`.
     pub round_number: Option<u32>,
+    /// Raw `map.round` value as reported by GSI (completed rounds count in real CS2).
+    pub map_round: Option<u32>,
     /// Round phase string.
     pub round_phase: Option<String>,
     /// Round winner if observed.
@@ -385,6 +395,9 @@ pub struct LiveTracker {
     pub allplayers: BTreeMap<String, PlayerObservation>,
     /// Per-round last player observations, keyed by round then SteamID/label.
     pub round_snapshots: BTreeMap<u32, BTreeMap<String, PlayerObservation>>,
+    /// Per-round first live-phase player observations (freeze-end/post-buy values),
+    /// keyed by round then SteamID/label.
+    pub round_live_snapshots: BTreeMap<u32, BTreeMap<String, PlayerObservation>>,
     /// Observed `map.round_wins` entries keyed by round.
     pub map_round_wins: BTreeMap<u32, Side>,
     /// Whether loss tracker was hydrated from `map.round_wins`.
@@ -393,6 +406,10 @@ pub struct LiveTracker {
     pub rounds_seen: BTreeSet<u32>,
     /// Completed rounds observed in order.
     pub recorded_rounds: BTreeMap<u32, RecordedRound>,
+    /// Round whose live payload last supplied the local player's money.
+    pub last_live_round: Option<u32>,
+    /// Local player money from the last live payload in `last_live_round`.
+    pub last_live_local_money: Option<i32>,
     /// Loss-bonus tracker updated on observed completed rounds/hydrated map history.
     pub loss_tracker: LossBonusTracker,
     /// Whether a gameover payload was observed (next non-gameover starts new session).
@@ -446,9 +463,12 @@ impl LiveTracker {
         {
             return true;
         }
-        // Same-map new match: round resets to 1 after a later round was seen.
+        // Same-map new match: map.round (completed-round count) jumps back near 0 after
+        // a later round was seen. During normal play live round r has map.round=r-1, so
+        // only a drop below prev_round-1 is a reset (a map.round<=1 check would split
+        // every session at round 2 because live round 2 reports map.round=1).
         if let Some(prev_round) = self.round_number {
-            if prev_round > 1 && map.round <= 1 {
+            if prev_round > 1 && map.round.saturating_add(1) < prev_round {
                 return true;
             }
         }
@@ -589,32 +609,8 @@ impl LiveTracker {
                         self.loss_streak_t = Some(map.team_t.consecutive_round_losses);
                     }
                 }
-                if (raw_map.get("round").is_some() || map.round > 0) && map.round > 0 {
-                    let changed = prev_round_number != Some(map.round);
-                    self.round_number = Some(map.round);
-                    self.rounds_seen.insert(map.round);
-                    if changed {
-                        // New round: clear previous-round transient state so a
-                        // delta payload that omits win_team/bomb cannot leak the
-                        // previous round's winner/bomb into the new round.
-                        self.round_winner = None;
-                        self.bomb_state = None;
-                        self.current_round_planted = None;
-                        self.current_round_defused = None;
-                        if is_half_start_round(map.round) {
-                            self.last_events.push(TransitionEvent::new(
-                                "half.start",
-                                Some(map.round),
-                                None,
-                            ));
-                        } else {
-                            self.last_events.push(TransitionEvent::new(
-                                "round.started",
-                                Some(map.round),
-                                None,
-                            ));
-                        }
-                    }
+                if raw_map.get("round").is_some() || (self.map_round.is_none() && map.round > 0) {
+                    self.map_round = Some(map.round);
                 }
                 if let Some(round_wins) = raw_map.get("round_wins") {
                     if let Some(object) = round_wins.as_object() {
@@ -629,9 +625,52 @@ impl LiveTracker {
                         self.map_round_wins = parsed;
                     }
                 }
-                self.hydrate_loss_tracker(rules);
             }
         }
+
+        // Normalize real CS2 GSI round numbering. In live GSI `map.round` is
+        // the count of completed rounds: `round.phase=over` reports the round
+        // that just ended, while `freezetime`/`live` are the next round being
+        // played (map.round=0 during round 1). Gameover reports the final
+        // round number with a freezetime round phase.
+        let raw_round_phase = raw
+            .get("round")
+            .and_then(|value| value.get("phase"))
+            .and_then(Value::as_str);
+        let map_round_present = raw
+            .get("map")
+            .and_then(|value| value.get("round"))
+            .is_some();
+        let effective_round = effective_round_number(
+            prev_round_number,
+            prev_round_phase.as_deref(),
+            self.map_round,
+            map_round_present,
+            self.map_phase.as_deref(),
+            raw_round_phase.or(self.round_phase.as_deref()),
+        );
+        let round_changed = prev_round_number != effective_round;
+        if round_changed {
+            self.round_number = effective_round;
+            if let Some(round) = effective_round {
+                self.rounds_seen.insert(round);
+                if is_half_start_round(round) {
+                    self.last_events
+                        .push(TransitionEvent::new("half.start", Some(round), None));
+                } else {
+                    self.last_events
+                        .push(TransitionEvent::new("round.started", Some(round), None));
+                }
+            }
+            // New round: clear previous-round transient state so a delta
+            // payload that omits win_team/bomb cannot leak the previous
+            // round's winner/bomb into the new round.
+            self.round_winner = None;
+            self.bomb_state = None;
+            self.current_round_planted = None;
+            self.current_round_defused = None;
+        }
+        self.hydrate_loss_tracker(rules);
 
         // Round block.
         let round_changed = prev_round_number != self.round_number;
@@ -839,6 +878,21 @@ impl LiveTracker {
             ));
         }
 
+        // Remember the last live-phase local money as the pre-income base for
+        // completed-round ledger prediction.
+        if self.round_phase.as_deref() == Some("live") {
+            if let Some(round) = self.round_number {
+                if let Some(money) = self
+                    .local_observation
+                    .as_ref()
+                    .and_then(|observation| observation.money)
+                {
+                    self.last_live_round = Some(round);
+                    self.last_live_local_money = Some(money);
+                }
+            }
+        }
+
         // allplayers (observer mode) - merge entries field-presence aware;
         // empty object clears, absent block keeps previous observations.
         if let Some(raw_allplayers) = raw.get("allplayers") {
@@ -856,6 +910,26 @@ impl LiveTracker {
                 }
                 for (steamid, merged) in updates {
                     self.allplayers.insert(steamid, merged);
+                }
+            }
+        }
+
+        // Capture first live-phase snapshots (post-buy/freeze-end values) for
+        // causal history replay; later over/menu states must not overwrite them.
+        if self.round_phase.as_deref() == Some("live") {
+            if let Some(round) = self.round_number {
+                let live_snapshot = self.round_live_snapshots.entry(round).or_default();
+                if let Some(local) = self.local_observation.as_ref() {
+                    let key = local
+                        .steam_id
+                        .clone()
+                        .unwrap_or_else(|| "local".to_string());
+                    live_snapshot.entry(key).or_insert_with(|| local.clone());
+                }
+                for (steamid, player) in &self.allplayers {
+                    live_snapshot
+                        .entry(steamid.clone())
+                        .or_insert_with(|| player.clone());
                 }
             }
         }
@@ -879,7 +953,12 @@ impl LiveTracker {
         if let Some(round) = self.round_number {
             let winner = self.round_winner;
             let phase_is_over = self.round_phase.as_deref() == Some("over");
-            let local_money = self.local_observation.as_ref().and_then(|obs| obs.money);
+            let local_money_over = self.local_observation.as_ref().and_then(|obs| obs.money);
+            let local_money = if self.last_live_round == Some(round) {
+                self.last_live_local_money.or(local_money_over)
+            } else {
+                local_money_over
+            };
             let local_side = self.local_observation.as_ref().and_then(|obs| obs.side);
             let local_round_kills = self
                 .local_observation
@@ -887,7 +966,8 @@ impl LiveTracker {
                 .and_then(|obs| obs.round_kills);
             let local_alive = self.local_observation.as_ref().and_then(|obs| obs.alive);
 
-            if phase_is_over {
+            let map_is_gameover = self.map_phase.as_deref() == Some("gameover");
+            if phase_is_over || map_is_gameover {
                 if let Some(winner) = winner {
                     if !self.recorded_rounds.contains_key(&round) {
                         let update = self.loss_tracker.record_round_with(rules, round, winner);
@@ -908,6 +988,11 @@ impl LiveTracker {
                             observed_money_delta: None,
                             observed_players: self
                                 .round_snapshots
+                                .get(&round)
+                                .cloned()
+                                .unwrap_or_default(),
+                            live_observations: self
+                                .round_live_snapshots
                                 .get(&round)
                                 .cloned()
                                 .unwrap_or_default(),
@@ -971,6 +1056,49 @@ impl LiveTracker {
 
 fn is_half_start_round(round: u32) -> bool {
     round == 1 || round == 13 || (round >= 25 && (round - 25).is_multiple_of(3))
+}
+
+/// Normalize GSI `map.round` (completed-round count in real CS2) with map/round phases into the
+/// 1-based round currently being played or just completed.
+#[allow(clippy::too_many_arguments)]
+fn effective_round_number(
+    prev_round: Option<u32>,
+    prev_round_phase: Option<&str>,
+    map_round: Option<u32>,
+    map_round_present: bool,
+    map_phase: Option<&str>,
+    round_phase: Option<&str>,
+) -> Option<u32> {
+    let raw = map_round?;
+    match map_phase {
+        Some("warmup") => None,
+        Some("gameover") => {
+            if map_round_present && raw >= 1 {
+                Some(raw)
+            } else {
+                prev_round.or((raw >= 1).then_some(raw))
+            }
+        }
+        _ => match round_phase {
+            Some("freezetime") | Some("live") => {
+                if map_round_present {
+                    raw.checked_add(1)
+                } else if prev_round_phase == Some("over") {
+                    prev_round.and_then(|round| round.checked_add(1))
+                } else {
+                    prev_round.or_else(|| raw.checked_add(1))
+                }
+            }
+            Some("over") => {
+                if map_round_present {
+                    (raw >= 1).then_some(raw)
+                } else {
+                    prev_round.or((raw >= 1).then_some(raw))
+                }
+            }
+            _ => (raw >= 1).then_some(raw).or(prev_round),
+        },
+    }
 }
 
 fn raw_object_empty(value: &Value) -> bool {
@@ -1514,9 +1642,9 @@ mod tests {
             Some(17)
         );
 
-        // 5: round 9 live; activity menu, health 0, money 0, empty weapons.
+        // 5: map.round=9 live means round 10 is being played; activity menu, health 0, money 0, empty weapons.
         let events = apply(&mut tracker, "rec-05-live-menu-activity-dead-zeroed.json");
-        assert_eq!(tracker.round_number, Some(9));
+        assert_eq!(tracker.round_number, Some(10));
         assert_eq!(tracker.round_phase.as_deref(), Some("live"));
         let local = tracker.local_observation.as_ref().unwrap();
         assert_eq!(local.activity.as_deref(), Some("menu"));
@@ -1533,7 +1661,7 @@ mod tests {
         // kept and removal events are emitted; activity is menu.
         let events = apply(&mut tracker, "rec-06-menu-partial-sections-removed.json");
         assert_eq!(tracker.map_name.as_deref(), Some("de_dust2"));
-        assert_eq!(tracker.round_number, Some(9));
+        assert_eq!(tracker.round_number, Some(10));
         assert!(events.iter().any(|e| e.code == "map.removed"));
         assert!(events.iter().any(|e| e.code == "round.removed"));
         assert_eq!(
@@ -1558,7 +1686,7 @@ mod tests {
         );
         assert!(events.iter().any(|e| e.code == "map.removed"));
         assert_eq!(tracker.map_name.as_deref(), Some("de_dust2"));
-        assert_eq!(tracker.round_number, Some(9));
+        assert_eq!(tracker.round_number, Some(10));
     }
 
     #[test]
@@ -1572,7 +1700,7 @@ mod tests {
         assert_eq!(tracker.bomb_state.as_deref(), Some("defused"));
         // Delta-style next-round freezetime payload that omits win_team/bomb.
         let raw = serde_json::json!({
-            "map": {"round": "6", "phase": "live"},
+            "map": {"round": "5", "phase": "live"},
             "round": {"phase": "freezetime"}
         });
         let state = GameState::from_str(&raw.to_string()).unwrap();
@@ -1636,6 +1764,76 @@ mod tests {
         // Hydrated rounds 1-4 with custom ladder end at T last_paid 2500; round 5 loss -> 3000.
         assert_eq!(recorded.t_loss_paid, Some(3_000));
         assert_eq!(recorded.ct_loss_paid, None);
+    }
+
+    #[test]
+    fn real_gsi_map_round_semantics_track_live_rounds_and_gameover_without_split() {
+        let (_base_state, base_raw) = fixture("live_player");
+        let apply_clone = |tracker: &mut LiveTracker, edit: fn(&mut serde_json::Value)| {
+            let mut full = base_raw.clone();
+            edit(&mut full);
+            // Rebuild parsed state from the mutated raw JSON.
+            let state: GameState = serde_json::from_value(full.clone()).unwrap();
+            tracker.apply(&state, &full);
+        };
+        let mut tracker = LiveTracker::new();
+        // Round 1 freezetime/live reports map.round=0 in real CS2 GSI.
+        apply_clone(&mut tracker, |raw| {
+            raw["map"]["round"] = serde_json::json!("0");
+            raw["round"]["phase"] = serde_json::json!("freezetime");
+            raw["player"]["state"]["money"] = serde_json::json!("800");
+        });
+        assert_eq!(tracker.round_number, Some(1));
+        apply_clone(&mut tracker, |raw| {
+            raw["map"]["round"] = serde_json::json!("0");
+            raw["round"]["phase"] = serde_json::json!("live");
+            raw["player"]["state"]["money"] = serde_json::json!("800");
+        });
+        assert_eq!(tracker.round_number, Some(1));
+        // Round 1 ends at map.round=1 with round.phase=over.
+        apply_clone(&mut tracker, |raw| {
+            raw["map"]["round"] = serde_json::json!("1");
+            raw["round"]["phase"] = serde_json::json!("over");
+            raw["round"]["win_team"] = serde_json::json!("CT");
+            raw["player"]["state"]["money"] = serde_json::json!("2700");
+        });
+        assert!(tracker.recorded_rounds.contains_key(&1));
+        // Round 2 live reports map.round=1 (completed count) and must not split a new session.
+        let mut round2_raw = base_raw.clone();
+        round2_raw["map"]["round"] = serde_json::json!("1");
+        round2_raw["round"]["phase"] = serde_json::json!("live");
+        let round2_state: GameState = serde_json::from_value(round2_raw.clone()).unwrap();
+        assert!(!tracker.needs_new_session(&round2_state, &round2_raw));
+        apply_clone(&mut tracker, |raw| {
+            raw["map"]["round"] = serde_json::json!("1");
+            raw["round"]["phase"] = serde_json::json!("live");
+        });
+        assert_eq!(tracker.round_number, Some(2));
+        assert!(tracker.recorded_rounds.contains_key(&1));
+        // Final round gameover quirk: map.phase=gameover, round.phase=freezetime, win_team set.
+        apply_clone(&mut tracker, |raw| {
+            raw["map"]["phase"] = serde_json::json!("gameover");
+            raw["map"]["round"] = serde_json::json!("3");
+            raw["round"]["phase"] = serde_json::json!("freezetime");
+            raw["round"]["win_team"] = serde_json::json!("T");
+        });
+        assert_eq!(tracker.round_number, Some(3));
+        assert!(tracker.recorded_rounds.contains_key(&3));
+        assert_eq!(tracker.recorded_rounds.get(&3).unwrap().winner, Side::T);
+    }
+
+    #[test]
+    fn ledger_base_uses_last_live_money_not_post_income_over_payload() {
+        let (live_state, live_raw) = fixture("live_player");
+        let (_over_state, mut over_raw) = fixture("round_over_ct_defuse");
+        over_raw["player"]["state"]["money"] = serde_json::json!("9000");
+        let over_state: GameState = serde_json::from_value(over_raw.clone()).unwrap();
+        let mut tracker = LiveTracker::new();
+        tracker.apply(&live_state, &live_raw);
+        tracker.apply(&over_state, &over_raw);
+        let recorded = tracker.recorded_rounds.get(&5).unwrap();
+        assert_eq!(recorded.local_money_at_over, Some(3500));
+        assert!(!recorded.live_observations.is_empty());
     }
 
     #[test]

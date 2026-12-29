@@ -124,10 +124,29 @@ then use the resulting corpus to check economy estimation logic and drive the co
       correlation: 274/279 facts matched; mismatches are final-gameover loss-streak counter and
       live-only chat/menu activity not reconstructible from demos. Cadence configurable
       (`--sample-seconds`, default 2s); synthetic provenance/limitations recorded in `synthetic.json`.
-- [ ] Agent 2: run economy estimate/forecast/observe/smooth/replay logic against the synthetic
+- [x] Agent 2: run economy estimate/forecast/observe/smooth/replay logic against the synthetic
       corpus and the real captured session; identify wrong assumptions, calibration/threshold
       problems, missing data paths, and edge cases; propose/implement targeted fixes with regression
       tests and a findings summary.
+      Done: `scripts/validate-economy-corpus.js` + `tests/economy-validation-harness.test.js`
+      (ground-truth extraction via `parserAdapter`, replay, raw + ledger-enriched smoothing, live
+      estimate/forecast/observe through the real engine; report under gitignored
+      `eval/gsi-analysis/full/economy-validation-report.json`). Fixed normalized round semantics
+      for real CS2 `map.round` (completed-round count), gameover final-round recording, session
+      split bug at round 2, last-live pre-income ledger base, dropped historical live player
+      observations/over-payload post-income contamination in causal frames, player-subject legacy
+      arm fallback, suicide/world kills rejected by observation ingestion, anonymous-roster
+      killfeed enemy deaths/awards in the particle estimator, planter/defuser bonus attribution and
+      double-counted keyed deaths in generic-rules history, knife/model-alias kill awards
+      (`knife_*`, `hkp2000`, `bizon`, `worldent`), and late post-end bomb detonation precedence in
+      ledger income. Follow-ups: recalibrate adaptive policy/behavior/smoothing conformal fixtures
+      on the wider local corpus (live adaptive picks `static-prior`/interval/particle arms with
+      higher error than `generic-rules` in several contexts; raw-GSI smoothing still excludes
+      unobserved kill awards/CT bonus causing ~-$1.5k/team-round income bias while ledger-enriched
+      sessions reach 703/722 synthetic + 46/46 real exact income; interval coverage under nominal
+      in places); decide whether smoothing should use a transparent expected-income prior;
+      support short-handed rosters (<5) and add optional kill timing to normalized observations for
+      timeout-zero/post-end kill edge cases.
 - [ ] Agent 3: economy companion UI/UX usability pass using real/synthetic scenarios. Keep the
       existing developer tooling available but move/collapse it below the primary experience; make
       live mode automatic (e.g. forecast/estimate updates without pressing a “Forecast now” button),

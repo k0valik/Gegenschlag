@@ -2453,13 +2453,16 @@ impl ObservationLedger {
             .as_deref()
             .map(crate::core::rules::canonical_weapon_key)
             .unwrap_or_default();
-        if attacker_key.is_none() || victim_key.is_none() || attacker_key == victim_key {
+        let world_death = matches!(weapon_key.as_str(), "world" | "worldent" | "planted_c4");
+        let self_kill = attacker_key.is_some() && attacker_key == victim_key;
+        let suicide = kill.suicide.unwrap_or(false) || self_kill || world_death;
+        if victim_key.is_none() || (attacker_key.is_none() && !suicide) {
             report.rejected += 1;
             self.record_rejection(
                 &batch.batch_id,
                 batch.round,
                 ObservationRejectReason::Malformed,
-                "kill missing/identical attacker and victim".to_string(),
+                "kill missing/invalid attacker or victim".to_string(),
             );
             self.evidence.observations_rejected += 1;
             return Err(());
@@ -2520,12 +2523,16 @@ impl ObservationLedger {
             assister_name,
             weapon: kill.weapon.clone(),
             headshot: kill.headshot,
-            teamkill: kill.teamkill.or_else(|| {
-                kill.attacker_side
-                    .zip(kill.victim_side)
-                    .map(|(attacker, victim)| attacker == victim)
-            }),
-            suicide: kill.suicide,
+            teamkill: if suicide {
+                Some(false)
+            } else {
+                kill.teamkill.or_else(|| {
+                    kill.attacker_side
+                        .zip(kill.victim_side)
+                        .map(|(attacker, victim)| attacker == victim)
+                })
+            },
+            suicide: if suicide { Some(true) } else { kill.suicide },
             source,
             confidence,
         });
@@ -3190,6 +3197,54 @@ mod tests {
             confidence: 0.95,
             observations: obs,
         }
+    }
+
+    #[test]
+    fn accepts_suicide_and_world_deaths_for_death_accounting() {
+        let mut ledger = ObservationLedger::new();
+        let batch = batch(
+            23,
+            "suicide-world-1",
+            vec![
+                EconomyObservation::Kill(KillObservation {
+                    attacker_id: Some("t1".into()),
+                    attacker_side: Some(Side::T),
+                    victim_id: Some("t1".into()),
+                    victim_side: Some(Side::T),
+                    weapon: Some("world".into()),
+                    suicide: Some(true),
+                    source: Source::Vision,
+                    confidence: 0.95,
+                    ..Default::default()
+                }),
+                EconomyObservation::Kill(KillObservation {
+                    attacker_id: Some("ct1".into()),
+                    attacker_side: Some(Side::CT),
+                    victim_id: Some("t2".into()),
+                    victim_side: Some(Side::T),
+                    weapon: Some("ak47".into()),
+                    suicide: Some(false),
+                    source: Source::Vision,
+                    confidence: 0.95,
+                    ..Default::default()
+                }),
+            ],
+        );
+        let report = ledger.ingest_batch(&batch);
+        assert_eq!(
+            report.accepted, 2,
+            "suicide/world death must not be rejected"
+        );
+        assert_eq!(report.rejected, 0);
+        let round = ledger.round(23).unwrap();
+        assert_eq!(round.kills.len(), 2);
+        let suicide = round
+            .kills
+            .iter()
+            .find(|k| k.attacker_id.as_deref() == Some("t1"))
+            .unwrap();
+        assert_eq!(suicide.suicide, Some(true));
+        assert_eq!(suicide.teamkill, Some(false));
     }
 
     #[test]

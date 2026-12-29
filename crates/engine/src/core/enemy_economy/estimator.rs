@@ -2301,12 +2301,28 @@ fn commit_particles(
         let mut t_deaths_count: Option<usize> = None;
 
         if has_killfeed {
+            let mut matched_keys = BTreeSet::new();
             for (idx, slot) in particle.slots.iter().enumerate() {
                 if let Some(key) = normalize_key(slot.key.as_deref().or(slot.name.as_deref())) {
                     if killfeed_enemy_deaths.contains(&key) {
                         enemy_dead[idx] = true;
+                        matched_keys.insert(key);
                     }
                 }
+            }
+            // Unknown/anonymous enemy roster: distribute killfeed-reported
+            // enemy deaths that could not be matched by identity across the
+            // remaining anonymous slots instead of leaving everyone alive.
+            let mut remaining_deaths = killfeed_enemy_deaths
+                .len()
+                .saturating_sub(matched_keys.len());
+            let mut candidates: Vec<usize> =
+                (0..TEAM_SIZE).filter(|idx| !enemy_dead[*idx]).collect();
+            while remaining_deaths > 0 && !candidates.is_empty() {
+                let pick = local_rng.below(candidates.len());
+                let idx = candidates.remove(pick);
+                enemy_dead[idx] = true;
+                remaining_deaths -= 1;
             }
             let t_deaths = killfeed_t_deaths.len();
             t_deaths_count = Some(t_deaths);
@@ -2458,12 +2474,24 @@ fn commit_particles(
         // Enemy kill awards per slot.
         let mut kill_awards: Vec<f64> = vec![0.0; TEAM_SIZE];
         if has_killfeed {
+            let mut matched_keys: BTreeSet<String> = BTreeSet::new();
             for (idx, slot) in particle.slots.iter().enumerate() {
                 if let Some(key) = normalize_key(slot.key.as_deref().or(slot.name.as_deref())) {
                     if let Some(award) = killfeed_awards_by_key_or_side.get(&key) {
                         kill_awards[idx] = *award;
+                        matched_keys.insert(key);
                     }
                 }
+            }
+            // Attackers that cannot be matched to a named slot (anonymous
+            // enemy roster or unobserved identity) still earned awards; keep
+            // the total team kill-award income by assigning them to slots.
+            for (key, award) in &killfeed_awards_by_key_or_side {
+                if matched_keys.contains(key) {
+                    continue;
+                }
+                let idx = local_rng.below(TEAM_SIZE);
+                kill_awards[idx] += *award;
             }
         } else if !kda.enemy_kills_by_key.is_empty() {
             // KDA kill counts: known kills per slot, remaining kills
@@ -2508,26 +2536,30 @@ fn commit_particles(
 
         // Planter/defuser bonuses.
         let planter_bonus_slot: Option<usize> = if enemy_side == Side::T && planted {
-            if let Some(planter_id) = normalize_key(outcome.planter_id.as_deref()) {
-                particle
-                    .slots
-                    .iter()
-                    .position(|s| slot_matches_key(s, &planter_id))
-            } else {
-                Some(local_rng.below(TEAM_SIZE))
-            }
+            Some(
+                normalize_key(outcome.planter_id.as_deref())
+                    .and_then(|planter_id| {
+                        particle
+                            .slots
+                            .iter()
+                            .position(|s| slot_matches_key(s, &planter_id))
+                    })
+                    .unwrap_or_else(|| local_rng.below(TEAM_SIZE)),
+            )
         } else {
             None
         };
         let defuser_bonus_slot: Option<usize> = if enemy_side == Side::CT && defused {
-            if let Some(defuser_id) = normalize_key(outcome.defuser_id.as_deref()) {
-                particle
-                    .slots
-                    .iter()
-                    .position(|s| slot_matches_key(s, &defuser_id))
-            } else {
-                Some(local_rng.below(TEAM_SIZE))
-            }
+            Some(
+                normalize_key(outcome.defuser_id.as_deref())
+                    .and_then(|defuser_id| {
+                        particle
+                            .slots
+                            .iter()
+                            .position(|s| slot_matches_key(s, &defuser_id))
+                    })
+                    .unwrap_or_else(|| local_rng.below(TEAM_SIZE)),
+            )
         } else {
             None
         };

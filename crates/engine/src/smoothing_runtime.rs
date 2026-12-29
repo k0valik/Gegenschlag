@@ -945,8 +945,14 @@ fn build_round_schema(
                 schema.defused = Some(true);
             }
             if outcome.exploded == Some(true) {
-                schema.reason = Some(RoundEndReason::BombExploded);
                 schema.planted = Some(true);
+                // An explicit elimination/timeout reason takes precedence over
+                // a late post-round bomb detonation event; only infer the bomb
+                // objective reason when the outcome did not state one.
+                if schema.reason.is_none() || matches!(schema.reason, Some(RoundEndReason::Unknown))
+                {
+                    schema.reason = Some(RoundEndReason::BombExploded);
+                }
             }
             schema.planter_id = outcome.planter_id.clone();
             schema.planter_name = outcome.planter_name.clone();

@@ -1828,7 +1828,7 @@ fn recorded_ggsc_testtool_payloads_ingest_persist_and_replay() {
     assert_eq!(snapshot["localPlayer"]["activity"]["value"], "menu");
     assert_eq!(snapshot["localPlayer"]["money"]["value"], 0);
     assert_eq!(snapshot["match"]["map"]["value"], "de_dust2");
-    assert_eq!(snapshot["match"]["round"]["value"], 9);
+    assert_eq!(snapshot["match"]["round"]["value"], 10);
     assert_eq!(snapshot["match"]["bomb"]["value"], Value::Null);
     assert_eq!(snapshot["match"]["winTeam"]["value"], Value::Null);
 

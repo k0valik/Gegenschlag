@@ -382,19 +382,32 @@ pub fn build_replay_frames(
                     .players
                     .push(player_state_from_observation(obs, moment));
             };
-            if let Some(obs) = tracker.local_observation.as_ref() {
-                add_player(obs, "freeze_end");
-            }
-            if let Some(obs) = tracker.spectated_observation.as_ref() {
-                let same_as_local = obs.steam_id.is_some()
-                    && obs.steam_id == local_player_id
-                    && obs.side == local_side;
-                if !same_as_local {
+            // Observed over/gameover player money can already include round-end
+            // income (and demo-derived streams carry post-income values), so use
+            // the current round's first live post-buy observations when present.
+            let live_snapshot = tracker
+                .round_live_snapshots
+                .get(&replay_round)
+                .filter(|map| !map.is_empty());
+            if let Some(snapshot) = live_snapshot {
+                for obs in snapshot.values() {
                     add_player(obs, "freeze_end");
                 }
-            }
-            for obs in tracker.allplayers.values() {
-                add_player(obs, "freeze_end");
+            } else {
+                if let Some(obs) = tracker.local_observation.as_ref() {
+                    add_player(obs, "freeze_end");
+                }
+                if let Some(obs) = tracker.spectated_observation.as_ref() {
+                    let same_as_local = obs.steam_id.is_some()
+                        && obs.steam_id == local_player_id
+                        && obs.side == local_side;
+                    if !same_as_local {
+                        add_player(obs, "freeze_end");
+                    }
+                }
+                for obs in tracker.allplayers.values() {
+                    add_player(obs, "freeze_end");
+                }
             }
         } else if let Some(rec) = tracker.recorded_rounds.get(&replay_round) {
             for obs in rec.observed_players.values() {
@@ -407,6 +420,23 @@ pub fn build_replay_frames(
                         frame.roster.push(roster);
                     }
                 }
+            }
+            // Restore the round's first live/post-buy player observations for
+            // causal history replay so direct player states anchor each prior
+            // round instead of silently falling back to hidden-model drift.
+            for obs in rec.live_observations.values() {
+                if let Some(roster) = roster_from_observation(obs) {
+                    let dup = frame.roster.iter().any(|existing| {
+                        (roster.player_id.is_some() && existing.player_id == roster.player_id)
+                            || (roster.name.is_some() && existing.name == roster.name)
+                    });
+                    if !dup {
+                        frame.roster.push(roster);
+                    }
+                }
+                frame
+                    .players
+                    .push(player_state_from_observation(obs, "freeze_end"));
             }
         }
         if let Some(ledger_round) = ledger.round(replay_round) {
@@ -564,6 +594,15 @@ pub fn estimate_subjects(
             ));
             "generic-rules".to_string()
         };
+        let mut arm = arm;
+        let mut estimator = registry.create_estimator(Some(&arm), &strategy_context)?;
+        if !estimator.supports(&subject) && arm != "generic-rules" {
+            response.assumptions.push(format!(
+                "strategy '{arm}' does not support player subjects; falling back to generic-rules"
+            ));
+            arm = "generic-rules".to_string();
+            estimator = registry.create_estimator(Some(&arm), &strategy_context)?;
+        }
         options.strategy = Some(arm.clone());
         let request = EstimateRequest {
             round: frames.current.round,
@@ -574,8 +613,6 @@ pub fn estimate_subjects(
             manual: overrides.clone(),
             options: options.clone(),
         };
-        let estimator = registry.create_estimator(Some(&arm), &strategy_context)?;
-        let mut estimator = estimator;
         let result = estimator.estimate(&request)?;
         response.evidence.merge_from(&result.evidence);
         for assumption in result.assumptions {
@@ -1131,6 +1168,79 @@ mod tests {
         assert!(frames.history.len() >= 4);
         assert_eq!(frames.perspective.local_side, Some(Side::CT));
         assert_eq!(frames.perspective.enemy_side, Some(Side::T));
+    }
+
+    #[test]
+    fn history_frames_restore_live_player_observations_and_player_subject_falls_back() {
+        let (live_state, live_raw) = (
+            serde_json::from_str::<GameState>(
+                &std::fs::read_to_string(format!(
+                    "{}/fixtures/gsi/live_player.json",
+                    env!("CARGO_MANIFEST_DIR")
+                ))
+                .unwrap(),
+            )
+            .unwrap(),
+            serde_json::from_str::<serde_json::Value>(
+                &std::fs::read_to_string(format!(
+                    "{}/fixtures/gsi/live_player.json",
+                    env!("CARGO_MANIFEST_DIR")
+                ))
+                .unwrap(),
+            )
+            .unwrap(),
+        );
+        let over_path = format!(
+            "{}/fixtures/gsi/round_over_ct_defuse.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let over_text = std::fs::read_to_string(&over_path).unwrap();
+        let over_state: GameState = serde_json::from_str(&over_text).unwrap();
+        let over_raw: serde_json::Value = serde_json::from_str(&over_text).unwrap();
+        let next_path = format!(
+            "{}/fixtures/gsi/freezetime_round6.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let next_text = std::fs::read_to_string(&next_path).unwrap();
+        let next_state: GameState = serde_json::from_str(&next_text).unwrap();
+        let next_raw: serde_json::Value = serde_json::from_str(&next_text).unwrap();
+        let mut tracker = LiveTracker::new();
+        tracker.apply(&live_state, &live_raw);
+        tracker.apply(&over_state, &over_raw);
+        tracker.apply(&next_state, &next_raw);
+        let overrides = parse_overrides(&serde_json::json!({})).unwrap();
+        let ledger = ObservationLedger::new();
+        let frames = build_replay_frames(&tracker, &RuleTable::default(), &ledger, &overrides)
+            .expect("frames");
+        let history = frames
+            .history
+            .iter()
+            .find(|frame| frame.round == 5)
+            .expect("round 5 history frame");
+        assert!(
+            history.players.iter().any(|p| p.money == Some(3500)),
+            "history frame must retain the round's live local observation"
+        );
+
+        let model = EconomyModel::builtin();
+        let policy = resolved_adaptive_policy(&model);
+        let response = estimate_subjects(
+            &tracker,
+            &model,
+            &overrides,
+            &ledger,
+            &policy,
+            vec![EconomySubject::LocalPlayer],
+            Some("enemy-economy-intervals"),
+            EstimateOptions::default(),
+        )
+        .unwrap();
+        assert!(response
+            .assumptions
+            .iter()
+            .any(|a| a.contains("does not support player subjects")));
+        let estimate = &response.estimates[0];
+        assert_eq!(estimate.method, "generic_rules_baseline");
     }
 
     #[test]

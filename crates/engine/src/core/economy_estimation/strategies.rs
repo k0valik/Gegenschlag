@@ -994,7 +994,20 @@ impl RuleBaselineEstimator {
                 }
             }
             target_dead_keys = target_dead_set.clone();
-            target_deaths_unmatched += target_dead_set.len() as f64;
+            // Only deaths that cannot be matched to a known slot key are
+            // distributed across anonymous slots; matching keyed deaths must
+            // not be counted a second time.
+            let keyed_unmatched = target_dead_set
+                .iter()
+                .filter(|key| {
+                    !sim.slots.iter().any(|slot| {
+                        normalize_identity_key(slot.key.as_deref().or(slot.name.as_deref()))
+                            .as_deref()
+                            == Some(key.as_str())
+                    })
+                })
+                .count() as f64;
+            target_deaths_unmatched += keyed_unmatched;
             let td = target_dead_set.len() as f64;
             let od = opponent_dead_set.len() as f64;
             let tdv = t_dead_set.len() as f64;
@@ -1060,6 +1073,40 @@ impl RuleBaselineEstimator {
         let slot_count = sim.slots.len().max(1);
         let timeout_zero =
             !target_won && sim.side == Side::T && !planted && winner == Side::CT && !objective;
+        let planter_key = normalize_identity_key(
+            outcome
+                .planter_id
+                .as_deref()
+                .or(outcome.planter_name.as_deref()),
+        )
+        .or_else(|| {
+            frame.bomb_events.iter().find_map(|event| {
+                (event.kind == BombEventKind::Planted)
+                    .then(|| {
+                        normalize_identity_key(
+                            event.player_id.as_deref().or(event.player_name.as_deref()),
+                        )
+                    })
+                    .flatten()
+            })
+        });
+        let defuser_key = normalize_identity_key(
+            outcome
+                .defuser_id
+                .as_deref()
+                .or(outcome.defuser_name.as_deref()),
+        )
+        .or_else(|| {
+            frame.bomb_events.iter().find_map(|event| {
+                (event.kind == BombEventKind::Defused)
+                    .then(|| {
+                        normalize_identity_key(
+                            event.player_id.as_deref().or(event.player_name.as_deref()),
+                        )
+                    })
+                    .flatten()
+            })
+        });
         // Allocate unmatched target deaths across unknown keys.
         let mut unmatched = target_deaths_unmatched;
         for (idx, slot) in sim.slots.iter_mut().enumerate() {
@@ -1127,13 +1174,29 @@ impl RuleBaselineEstimator {
                 }
             }
             if sim.side == Side::T && planted {
-                let bonus = self.rules.planter_bonus as f64 / slot_count as f64;
+                let bonus = if let Some(planter) = planter_key.as_ref() {
+                    if key_norm.as_deref() == Some(planter.as_str()) {
+                        self.rules.planter_bonus as f64
+                    } else {
+                        0.0
+                    }
+                } else {
+                    self.rules.planter_bonus as f64 / slot_count as f64
+                };
                 income_point += bonus;
                 income_low += bonus;
                 income_high += bonus;
             }
             if sim.side == Side::CT && target_won && defused {
-                let bonus = self.rules.defuser_bonus as f64 / slot_count as f64;
+                let bonus = if let Some(defuser) = defuser_key.as_ref() {
+                    if key_norm.as_deref() == Some(defuser.as_str()) {
+                        self.rules.defuser_bonus as f64
+                    } else {
+                        0.0
+                    }
+                } else {
+                    self.rules.defuser_bonus as f64 / slot_count as f64
+                };
                 income_point += bonus;
                 income_low += bonus;
                 income_high += bonus;
@@ -1888,6 +1951,17 @@ impl EconomyEstimator for RuleBaselineEstimator {
                     )
                     .to_string();
                     self.simulate_buy(&mut sim, frame, frame.round, &bucket, None, false);
+                    // Assimilate historical freeze-end direct/scoreboard rows (e.g. the
+                    // local player's observed post-buy money/equipment from GSI) before
+                    // committing income; otherwise hidden spend priors drift over a match.
+                    let mut history_assumptions = Vec::new();
+                    self.apply_current_observations(
+                        &mut sim,
+                        frame,
+                        &request.options,
+                        false,
+                        &mut history_assumptions,
+                    );
                     self.commit_outcome(&mut sim, frame, frame.round, &mut tracker);
                 }
                 // Initialize current round.
@@ -2025,10 +2099,8 @@ impl EconomyEstimator for RuleBaselineEstimator {
                         ));
                     }
                 } else {
-                    estimate.assumptions.push(
-                        "requested player not resolved in current observations/roster; metrics are team-level fallback"
-                            .to_string(),
-                    );
+                    let reason = "requested player not resolved in current observations/roster; player metrics are unknown (not team totals)";
+                    estimate.assumptions.push(reason.to_string());
                     estimate.unknowns.push(EstimationUnknown {
                         path: format!(
                             "estimate.player.{}",
@@ -2037,6 +2109,16 @@ impl EconomyEstimator for RuleBaselineEstimator {
                         reason: "player identity not matched in roster/direct rows".to_string(),
                         hint: Some("Capture scoreboard/killfeed/manual roster entry".to_string()),
                     });
+                    for metric in estimate.metrics.values_mut() {
+                        let mut unknown = NumericEstimate::unknown();
+                        unknown.assumptions.push(reason.to_string());
+                        *metric = unknown;
+                    }
+                    for tag in estimate.tags.values_mut() {
+                        let mut unknown = CategoricalEstimate::unknown();
+                        unknown.assumptions.push(reason.to_string());
+                        *tag = unknown;
+                    }
                     estimate.basis = EstimateBasis::Unknown;
                     estimate.source = Source::Unknown;
                 }
@@ -2827,8 +2909,14 @@ impl EconomyEstimator for LegacyEconomyEstimator {
         self.descriptor_inner()
     }
 
-    fn supports(&self, _subject: &EconomySubject) -> bool {
-        true
+    fn supports(&self, subject: &EconomySubject) -> bool {
+        // Legacy enemy-economy arms are team-level estimators (rule intervals /
+        // static priors expose no per-player breakdown; particle player rows are
+        // partial). Player subjects use the generic-rules estimator instead.
+        !matches!(
+            subject,
+            EconomySubject::LocalPlayer | EconomySubject::Player { .. }
+        )
     }
 
     fn estimate(&mut self, request: &EstimateRequest) -> Result<EstimateResponse, StrategyError> {
@@ -2946,10 +3034,8 @@ impl EconomyEstimator for LegacyEconomyEstimator {
                     estimate.basis = cloned.basis;
                     estimate.assumptions.extend(cloned.assumptions);
                 } else {
-                    estimate.assumptions.push(
-                        "requested player not resolved in legacy estimate; team-level fallback returned"
-                            .to_string(),
-                    );
+                    let reason = "requested player not resolved in legacy estimate; player metrics are unknown (not team totals)";
+                    estimate.assumptions.push(reason.to_string());
                     estimate.unknowns.push(EstimationUnknown {
                         path: format!(
                             "estimate.player.{}",
@@ -2959,6 +3045,18 @@ impl EconomyEstimator for LegacyEconomyEstimator {
                             .to_string(),
                         hint: Some("Capture scoreboard/killfeed/manual roster entry".to_string()),
                     });
+                    for metric in estimate.metrics.values_mut() {
+                        let mut unknown = NumericEstimate::unknown();
+                        unknown.assumptions.push(reason.to_string());
+                        *metric = unknown;
+                    }
+                    for tag in estimate.tags.values_mut() {
+                        let mut unknown = CategoricalEstimate::unknown();
+                        unknown.assumptions.push(reason.to_string());
+                        *tag = unknown;
+                    }
+                    estimate.basis = EstimateBasis::Unknown;
+                    estimate.source = Source::Unknown;
                 }
             }
             response.evidence.merge_from(&estimate.evidence);
@@ -3395,6 +3493,60 @@ mod tests {
         let forecaster = registry.create_forecaster(None, &ctx).unwrap();
         assert_eq!(forecaster.descriptor().id, "scenario-rules");
         assert!(registry.create_estimator(Some("missing"), &ctx).is_err());
+    }
+
+    #[test]
+    fn legacy_estimators_do_not_support_player_subjects_and_unresolved_player_metrics_are_unknown()
+    {
+        let ctx = context();
+        let registry = StrategyRegistry::builtin();
+        let legacy = registry
+            .create_estimator(Some("enemy-economy-intervals"), &ctx)
+            .unwrap();
+        assert!(!legacy.supports(&EconomySubject::LocalPlayer));
+        assert!(!legacy.supports(&EconomySubject::Player {
+            side: Side::CT,
+            player_id: Some("missing".into()),
+            name: None,
+            slot: None,
+        }));
+        assert!(legacy.supports(&EconomySubject::OwnTeam));
+
+        let mut generic = registry
+            .create_estimator(Some("generic-rules"), &ctx)
+            .unwrap();
+        let request = EstimateRequest {
+            round: 1,
+            perspective: EconomyPerspective {
+                local_side: Some(Side::CT),
+                local_player_id: Some("local".into()),
+                local_player_name: Some("alice".into()),
+                enemy_side: Some(Side::T),
+            },
+            subjects: vec![EconomySubject::Player {
+                side: Side::CT,
+                player_id: Some("missing-player".into()),
+                name: Some("nobody".into()),
+                slot: None,
+            }],
+            history: Vec::new(),
+            observations: freeze_with_local_and_enemy(1, Side::CT),
+            manual: ManualOverrides::default(),
+            options: EstimateOptions::default(),
+        };
+        let response = generic.estimate(&request).unwrap();
+        let estimate = &response.estimates[0];
+        assert_eq!(estimate.basis, EstimateBasis::Unknown);
+        assert_eq!(estimate.source, Source::Unknown);
+        assert_eq!(
+            estimate.metric(METRIC_PRE_BUY_MONEY).and_then(|m| m.point),
+            None,
+            "unresolved player must not receive team total metrics"
+        );
+        assert!(estimate
+            .assumptions
+            .iter()
+            .any(|a| a.contains("player metrics are unknown")));
     }
 
     #[test]

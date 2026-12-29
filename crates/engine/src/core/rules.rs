@@ -349,7 +349,7 @@ pub fn kill_award(weapon: &str, is_teamkill: bool) -> i32 {
     match key.as_str() {
         // Pistols
         "glock" | "usp_silencer" | "usp" | "elite" | "dual_berettas" | "p250" | "tec9"
-        | "fiveseven" | "cz75a" | "deagle" | "revolver" => 300,
+        | "fiveseven" | "cz75a" | "deagle" | "revolver" | "hkp2000" | "p2000" => 300,
         // SMGs (exception: P90 is $300)
         "mp9" | "mac10" | "mp7" | "mp5sd" | "ump45" | "bizon" => 600,
         "p90" => 300,
@@ -363,13 +363,14 @@ pub fn kill_award(weapon: &str, is_teamkill: bool) -> i32 {
         "xm1014" => 300,
         // Snipers / taser
         "awp" | "zeus" | "taser" | "zeusx27" => 100,
-        // Knife
-        "knife" | "knife_t" | "knife_ct" => 1500,
+        // Knife (including default knife model names such as knife_cord /
+        // knife_css / knife_widowmaker)
+        key if key == "knife" || key.starts_with("knife_") => 1500,
         // Grenades
         "hegrenade" | "inferno" | "molotov" | "incgrenade" | "flashbang" | "smokegrenade"
         | "decoy" => 300,
         // World / bomb deaths
-        "planted_c4" | "world" | "" => 0,
+        "planted_c4" | "world" | "worldent" | "" => 0,
         _ => 0,
     }
 }
@@ -1167,9 +1168,14 @@ mod tests {
         assert_eq!(kill_award("awp", false), 100);
         assert_eq!(kill_award("zeus", false), 100);
         assert_eq!(kill_award("knife", false), 1500);
+        assert_eq!(kill_award("knife_widowmaker", false), 1500);
+        assert_eq!(kill_award("knife_cord", false), 1500);
+        assert_eq!(kill_award("hkp2000", false), 300);
+        assert_eq!(kill_award("bizon", false), 600);
         assert_eq!(kill_award("hegrenade", false), 300);
         assert_eq!(kill_award("planted_c4", false), 0);
         assert_eq!(kill_award("world", false), 0);
+        assert_eq!(kill_award("worldent", false), 0);
         assert_eq!(kill_award("weapon_unknown_future", false), 0);
         assert_eq!(kill_award("ak47", true), -300);
     }
