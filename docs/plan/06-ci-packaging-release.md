@@ -53,8 +53,8 @@ Current root workflows:
     is recorded for inspection but explicitly reported as not cryptographically verified until an
     optional verifier/trusted key path exists. See `04-runtime-dependencies.md`.
   - `crates/engine/scripts/ocr` validation-only Python/Cargo probe pins were bumped/cleaned
-    (Pillow 13.0.0, removed stale nested `ocr-probe` Cargo.lock whose missing prior-art path broke
-    Dependabot/alerts); these are maintainer validation tooling, not app runtime deps.
+    (Pillow 13.0.0; nested `ocr-probe` Cargo.lock is restored with the exact historical pins after
+    monorepo path repair); these are maintainer validation tooling, not app runtime deps.
 - Note: Renovate cannot atomically refresh the runtime media-manifest URL/hash/layout data for
   arbitrary upstream binary releases; the scheduled upstream watcher handles that notification
   path until/unless a manifest-bump bot is added.
