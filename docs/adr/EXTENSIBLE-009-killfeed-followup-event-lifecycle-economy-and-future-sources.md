@@ -13,11 +13,11 @@ Related: [EXTENSIBLE-001](EXTENSIBLE-001-evidence-store-and-projection-boundary.
 
 ## Context
 
-A second-pass review of the saved rough notes (`docs/killfeed_ocr_scoreboard_rough_ideas.md`,
-original prompts plus Claude/ChatGPT discussions) against ADRs 001–008 found most architectural
-points already captured. This follow-up ADR records the remaining cross-cutting nuances and
-implementation guardrails so they are not lost while the earlier ADRs stay focused on their
-primary topics:
+A second-pass review of external design discussion notes (original prompts plus Claude/ChatGPT
+suggestions, intentionally kept outside the repo for reference) against ADRs 001–008 found most
+architectural points already captured. This follow-up ADR records only the reviewed cross-cutting
+nuances and implementation guardrails so they are not lost while the earlier ADRs stay focused on
+their primary topics:
 
 - the normalized event layer needs an explicit event taxonomy and a clean direct-vs-derived
   distinction;
