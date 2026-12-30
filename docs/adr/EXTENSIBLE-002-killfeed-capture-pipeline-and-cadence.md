@@ -11,7 +11,9 @@ Related: [EXTENSIBLE-001](EXTENSIBLE-001-evidence-store-and-projection-boundary.
 Killfeed is the main visual source for kills on both teams. It lives in a predictable HUD region
 (top-right corner in normal play), but:
 
-- a line stays visible for roughly 6 seconds and then disappears;
+- a line stays visible for roughly 6 seconds by default (`hud_deathnotice_time`, configurable;
+  planning observations suggest ~5 s normally and ~7.5 s when the local player is involved — treat
+  exact durations as setting/observation-dependent, not universal);
 - multiple kills can arrive close together and stack in the feed;
 - text names may be colored by team, with icons/flags (weapon icon, wallbang, flashed, headshot,
   through-smoke, airborne/“flying”, etc. — exact icon taxonomy must be calibrated);
@@ -69,9 +71,17 @@ Considerations:
 - **Avoid OCR churn:** if the ROI is unchanged and rows are already recognized, do not re-run full
   OCR every frame; use a cached snapshot. Trigger when pixels/row layout change, when a new row
   appears, and on a modest refresh cadence while the feed is visible.
+- **Deadline and priority:** the economy only needs the result by the next buy time; frame
+  monitoring should stay extremely cheap/continuous, row segmentation cheap and change-only, and
+  OCR recognition event-driven/asynchronous. Under CPU/GPU contention with CS2, heavy recognition
+  may be deferred/batched within that deadline (e.g. later in the round/at round end) while cheap
+  detection continues and crops are pinned in memory; never let scoreboard/background jobs starve
+  killfeed capture or delay evidence past the next buy phase.
 - **Game-state gating:** do not feed warmup, menus, alt-tab/loading screens, demo playback or
   spectator/observer contexts into the economy evidence unless explicitly supported; gate capture
-  on game state/mode and record the gate decision.
+  on game state/mode and record the gate decision. Default scope is regular 5v5 competitive /
+  Premier matches; ignore Wingman, casual, deathmatch/arms race, danger zone and other modes until
+  explicitly supported and tested (side counts/rules/economy differ).
 - **Deterministic scheduling:** define sampling relative to captured `frameId`/timestamps (e.g.,
   every Nth retained frame) rather than wall-clock jitter; detector run on a frame may be skipped
   for performance only if the policy is explicit and recorded.
@@ -95,8 +105,12 @@ real capture; the architecture must allow tuning without changing the evidence m
 - Account for game HUD scale/settings changes between sessions; a config change should be able to
   update ROI parameters without rewriting evidence. Calibrate for resolution, stretched aspect
   ratio, HUD scale and safe zone.
-- Name/display settings may sanitize, truncate or hide parts of names; document assumptions and do
-  not assume full names are always rendered.
+- Name/display settings may sanitize, truncate or hide parts of names. Ask/configure players to
+  disable name-sanitizing/censor settings where the game offers them, record the setting state in
+  the capture profile, and do not assume full names are always rendered; if names are partially
+  hidden, alias matching may be genuinely impossible and must stay unresolved.
+- Capture only the CS2 game viewport/source, not the whole desktop or other application windows;
+  normal operation should keep ROI crops in memory (debug raw retention explicit and bounded).
 - Killfeed can show several rows vertically; the crop must include the full stack area (not just
   the single top/bottom line), and row ordering/position must not be assumed fixed across frames
   without validation.

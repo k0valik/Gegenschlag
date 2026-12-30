@@ -34,6 +34,10 @@ halftime/OT.
   spectated player rather than always the local player, and `allplayers_*` blocks are
   spectator/observer-oriented. Track the currently observed/spectated actor separately and never
   overwrite the local-player anchor just because the observed actor changes.
+- If verified, a spectated teammate's GSI money/weapons and buy-phase teammate/team-loadout UI
+  displays can be recorded as observations for that observed actor/local team; they are optional
+  opportunistic anchors, not a full roster or enemy-money source. Record which actor was observed
+  and keep local-player identity distinct.
 - Known roster/scoreboard observations can seed or confirm player entries (scoreboard OCR later).
   One complete scoreboard snapshot can show all ten names and seed the roster; once seeded,
   killfeed reads become constrained classification ("which of these five?") rather than
@@ -64,6 +68,10 @@ halftime/OT.
   preserve the raw text for audit.
 - Expect duplicate or copied names, clipped long names, emoji/non-Latin scripts, full-width and
   lookalike characters (`l`/`I`/`1`, `0`/`O`); a name string is evidence, never a key.
+- Do not use scoreboard row position/sort order or killfeed vertical slot as player identity;
+  scoreboard sort columns change and rows move. Visual position/row context may only help match the
+  same row across adjacent frames when content/timing agree, never override name/team/roster
+  identity evidence.
 - When multiple names/rows appear in one frame (killfeed/scoreboard), resolve them jointly with
   roster constraints (e.g. each roster slot/team used at most once where appropriate), rather
   than independent greedy per-name merges; allow unresolved rows.
@@ -84,9 +92,10 @@ halftime/OT.
 
 ### Roster constraints and lifecycle
 
-- Competitive assumption: 5 players per team, fixed sides during a half; use roster caps and
-  side constraints as guards, not as a reason to silently drop evidence when observed data violates
-  expectations.
+- Competitive assumption: 5 players per team, fixed teams with a half/OT side swap; use roster
+  caps and side constraints as guards, not as a reason to silently drop evidence when observed
+  data violates expectations. Default data collection to regular 5v5 competitive/Premier only;
+  treat Wingman/casual/deathmatch/other modes as unsupported/ignored unless explicitly added.
 - Handle halftime/OT side swap explicitly: identities persist, sides change; do not create new
   players merely because color/team changed.
 - Handle disconnects/reconnects/bots/substitutions/abandoned matches pragmatically: extra/missing
@@ -140,6 +149,9 @@ halftime/OT.
   minimum evidence for confirming a roster slot?
 - Should a persistent alias dictionary be opt-in/local-only later, and how to avoid cross-match
   identity leakage?
+- What exactly does GSI expose for a currently spectated/dead teammate (name, money, weapons/stats),
+  and how reliably can buy-phase teammate/team-loadout UI provide local-team cash/equipment anchors?
+- How should Wingman/casual/other modes be gated/labeled if support is ever considered?
 
 ## Extensible markers
 

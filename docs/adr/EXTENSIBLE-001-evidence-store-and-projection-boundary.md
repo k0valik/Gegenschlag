@@ -59,7 +59,9 @@ The Match Evidence Store must:
   states rather than flattening everything to one boolean;
 - allow deterministic recomputation of Round Facts from the same evidence + GSI facts;
 - be match-scoped by default; raw frames and raw OCR rows should not be committed to the repo or
-  retained forever by default (debug modes can opt into bounded raw retention).
+  retained forever by default. Normal operation should process ROI/name crops in memory; raw
+  frame/crop persistence requires an explicit debug-capture opt-in with bounded retention, is
+  local-only, and should capture only the CS2 viewport (not the desktop/chat/other apps).
 
 Round Facts are projections, not another source of truth. Recomputing them from the same stored
 evidence and same versions must produce the same result.
@@ -79,7 +81,25 @@ Keep the layers explicitly rebuildable and versioned:
 
 Manual fixes and model upgrades must be new records/links/revisions, never destructive
 overwrites of prior evidence. Economy rules/prices/versioning must also be identified so a
-projection or replay can explain which rule version produced a result.
+projection or replay can explain which rule version produced a result. Record the CS2 game/build
+version (when available) alongside app/model/rule versions: game updates can change HUD layout,
+icon assets and economy rules, so calibration and replay interpretations must be version-aware.
+
+### Direct vs derived events and temporal fields
+
+Keep direct observations distinguishable from deterministic derivations even when both live in the
+normalized-event layer:
+
+- Useful normalized event types include `RoundStarted`, `RoundFreezeEnded`, `PlayerDeath`,
+  `WeaponUseObserved`, `PlayerNameObserved`, `PlayerCashObserved`, `PlayerInventoryObserved`,
+  `RoundEnded`, `SideChanged`, and derived `PlayerSurvivedRound`; every event references
+  `evidence_ids` and the rule/parser version when derived.
+- A normalized event should carry both its analysis/observation timestamp (`observed_at`, based on
+  frame capture/GSI context) and, for events inferred from appearance, an `estimated_event_time`
+  interval (`earliest`–`latest`, bounded by the frame/window where the row/state was absent versus
+  first seen). OCR completion time is diagnostic only.
+- Event taxonomy, lifecycle reset semantics and direct/derived provenance details are expanded in
+  [EXTENSIBLE-009](EXTENSIBLE-009-killfeed-followup-event-lifecycle-economy-and-future-sources.md).
 
 ## Naming
 

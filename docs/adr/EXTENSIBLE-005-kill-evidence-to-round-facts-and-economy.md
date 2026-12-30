@@ -51,7 +51,11 @@ uncertainty rather than raw OCR.
 ### Weapon observations vs possession hypotheses
 
 - `weapon_observed_at_kill` is evidence of **weapon use** at a round/time window, not proof of
-  round-start purchase, exclusive ownership, or continued possession.
+  round-start purchase, exclusive ownership, or continued possession. A weapon seen in the
+  killfeed may be a teammate's drop, a buy-for-teammate transfer or an enemy/our-side looted
+  weapon; do not attribute it to original purchase without evidence. Drops/buy-for-teammate moves
+  affect individual wallets/ownership while team-level totals/equipment counts follow different
+  invariants; estimate team total first, split to players second.
 - Maintain possession hypotheses separately (`last_known_weapon`, confidence, last confirmed
   time), invalidated/decayed by death, new observations, round transitions, or long gaps.
 - Observing a player using a pistol/knife later does not by itself prove their previously observed
@@ -68,6 +72,11 @@ For each match-round and player, the projection can carry:
 
 - `died`/`survived`/`unknown` status and death evidence (source/confidence/time window);
   “not seen dying” defaults to `unknown`, not `survived`;
+- Round-start baseline/reset: at the start of a new live round, active/spawned players are
+  mechanically alive again; reset current-round volatile `alive/died` state and advance the round
+  id, but do not retroactively promote the previous round's `unknown` outcome to `survived` or
+  erase prior-round death/evidence. Carry only probabilistic carry-over claims into the new round.
+  Missing players/disconnects/bots are handled as exceptions to the spawn baseline.
 - observations of weapons at times within the round, with source/confidence;
 - possession hypotheses / last known weapons, with timestamps and decay/conflict flags;
 - possible dropped/recovered weapons and team-level weapon inventory separately from personal
@@ -75,6 +84,12 @@ For each match-round and player, the projection can carry:
 - likely weapon at round end / probable carry-over, with confidence and reason flags;
 - pickup/swap uncertainty and explicit unknown states;
 - side in that round (from player identity map, including half swap).
+
+Round-end reconciliation states should be explicit: `CONFIRMED` only with direct next-round/
+current inventory observation; `SAVED_CANDIDATE` when survived + last-known weapon without direct
+confirmation; `POSSIBLY_DROPPED/RECOVERABLE` when dead + last-known weapon and recovery unknown;
+`UNKNOWN` when prior survival or inventory is missing. Never label `CONFIRMED_SAVED` from
+survival+last-known-weapon inference alone.
 
 Round start resets volatile round state; previous round's projected carry-over/equipment may
 seed next round as a probabilistic prior, not a hard certainty. Recompute deterministically when
@@ -95,6 +110,17 @@ new evidence arrives (late OCR, scoreboard snapshot, manual correction).
 - Do not let a money estimate rewrite an observation: “he couldn't afford an AWP” may mean the
   money estimate is wrong or a teammate dropped it; retain the observed weapon/use and flag the
   discrepancy.
+- Economy rule checkpoints mentioned in planning notes must be verified against the existing
+  deterministic ledger and current CS2 rules/version before being relied on (do not hardcode
+  rough-note claims): GSI team consecutive-round-loss/loss-bonus progression and win step-down;
+  kill reward by weapon class; team elimination bonus per T eliminated (rough notes claim $50
+  per T for CTs); T plant-and-lose bonus (rough notes claim $600); T survivors at time expiry
+  receiving no loss bonus (claim to verify); plant/defuse/round-win/loss rewards; teamkill
+  penalties; buy-for-teammate/drop transfers. See ADR-009.
+- Store current-cash observations and buy-phase cash observations separately when available; cash
+  deltas between snapshots can reflect kills/rewards/spending/plant bonuses, so correlate with
+  events only when timing/evidence supports it and record unexplained deltas as discrepancies
+  rather than silently adjusting balances.
 - Enemy observed killing teammate with AK: record enemy last-seen/had-AK at that time; if enemy
   later dies, their weapon is lost/possibly transferred; if they survive, they are more likely to
   carry AK next round. Avoid converting “had AK at kill time” directly into “enemy has AK at
@@ -171,6 +197,9 @@ new evidence arrives (late OCR, scoreboard snapshot, manual correction).
 
 - How should probable carry-over confidence decay with observation age, round-end chaos, or
   missing evidence near round end?
+- Which of the rough-note economy rules (kill rewards, CT elimination bonus, plant-and-lose bonus,
+  time-expiry/no-loss-bonus) are already represented in the deterministic ledger, and which need
+  explicit versioned tests/corrections?
 - What is the minimal taxonomy of weapon icons/classes required now, and how do unknown/ambiguous
   weapon icons flow? (Preserve raw token; map known classes incrementally.)
 - Should Round Facts expose multiple hypotheses (e.g., “had AK” vs “picked up AK”) or only

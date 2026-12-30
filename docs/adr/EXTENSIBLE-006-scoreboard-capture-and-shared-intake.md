@@ -85,8 +85,10 @@ tuned for snapshot UI.
 - **Retention/crop preservation.** Same as killfeed: do not depend on the 300-frame OBS retention
   manifold after recognition is queued; keep a bounded crop/snapshot reference or process before
   eviction. Raw full scoreboard crops should not be retained indefinitely by default.
-- **Mode gating.** Apply only to competitive/economy-relevant matches; ignore warmup, casual,
-  menus/replays, or modes where scoreboard semantics differ unless explicitly supported.
+- **Mode gating.** Apply only to regular 5v5 competitive/Premier matches (and explicitly
+  supported states); ignore warmup, casual, Wingman, deathmatch/arms race, danger zone,
+  menus/replays, or modes where scoreboard layout/economy semantics differ unless explicitly
+  supported and tested. Record the gate decision with evidence.
 
 ### Capture triggering: no global Tab key hook
 
@@ -107,11 +109,13 @@ capture. Reasons:
 Preferred approach: **passive screen detection**. Keep the normal persisted frame cadence (1 Hz)
 and, if benchmarks show it is cheap, add an in-memory/ROI-only probe at a faster cadence (e.g.
 2–4 Hz while CS2 is foreground and in a live competitive round) using OBS WebSocket
-`GetSourceScreenshot` or equivalent existing capture path. When the scoreboard detector fires,
-request/freeze a full-resolution screenshot or scoreboard ROI immediately with the same causal
-GSI context, emit the scoreboard snapshot evidence, and let the transient probe image be
-reclaimed (persist only for explicit debug mode). If a very short Tab tap still falls between
-probes, accept the miss; scoreboard is opportunistic reinforcement.
+`GetSourceScreenshot` or equivalent existing capture path. Probe/capture only the CS2 game
+viewport, never the desktop/other apps; transient probes stay in memory by default and raw
+scoreboard crops persist only for explicit debug mode with bounded retention. When the
+scoreboard detector fires, request/freeze a full-resolution viewport/scoreboard ROI immediately
+with the same causal GSI context, emit the scoreboard snapshot evidence, and let the transient
+probe image be reclaimed. If a very short Tab tap still falls between probes, accept the miss;
+scoreboard is opportunistic reinforcement.
 
 If a manual fallback is ever added, prefer an explicit opt-in user action (a deliberate non-Tab
 shortcut or UI button using normal app/OS APIs, not a background key logger) and document that it
@@ -141,7 +145,9 @@ Scoreboard parsing must be **layout/tab aware**:
 ### Row identity and names
 
 - Scoreboard row identity is established through the **player name/alias + team/side section**,
-  not row position/order.
+  not row position/order or visual proximity; sort order can change between snapshots, and
+  position/row context may only help track a row across adjacent snapshots when content/time
+  agree, never act as identity by itself.
 - Scoreboard names can be truncated, spacing/punctuation-normalized, colored differently, or
   OCR-misread compared with killfeed names. Use the shared alias resolver and constraints
   (EXTENSIBLE-004); keep unresolved rows/ambiguous matches visible rather than merging by row
@@ -206,8 +212,11 @@ Scoreboard parsing must be **layout/tab aware**:
 - Scoreboard money can corroborate/lint the economy ledger (buy/eco/save checks), e.g. compare
   predicted `C_next = C_current - spending + rewards` against the next observed snapshot, but it
   should not blindly override current live GSI/local-player observations or deterministic economy
-  rules; stale snapshot values and unknown buy-phase timing must be flagged. Record
-  reconciliation discrepancies as first-class evidence instead of silently adjusting balances.
+  rules; stale snapshot values and unknown buy-phase timing must be flagged. Between snapshots,
+  observed cash deltas may reflect kills/rewards/spending/plant bonuses; correlate them with
+  sessions only when event timing/evidence supports it and never assume a delta's cause from
+  amount alone. Record reconciliation discrepancies as first-class evidence instead of silently
+  adjusting balances.
 - Second-tab stats (utility damage, flashes thrown, etc.) are optional/evidence-only fields for
   now; preserve them with clear column identity so they cannot contaminate economic fields.
 

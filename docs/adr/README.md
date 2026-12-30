@@ -13,6 +13,14 @@ reach the economy engine without corrupting the deterministic economy ledger.
   taking shape.
 - They are **not implementation schemas**. Field names, storage tables, wire messages, and exact
   thresholds are intentionally left to implementation/design follow-ups.
+- External Claude/ChatGPT design notes are **directional input for blind spots and edge cases**,
+  not architecture mandates: those assistants do not see the actual pipeline/fixtures/replay
+  setup. Keep their bad/speculative architecture suggestions out of the pre-MVP codebase rather
+  than implementing a big-bang layered system.
+- The project is pre-MVP: build incrementally against the existing saved fixtures, real
+  recordings, demos, parser/replay tooling and agent-driven experiments; hillclimb detection,
+  recognition and economy components in small validated steps rather than one-shot end-to-end
+  rewrites. Keep only the durable invariants until measurements justify more machinery.
 - Decisions below are provisional design commitments that can be revised as we measure OCR
   behaviour, timings, and real match data.
 - A document can later graduate to an Accepted/Locked ADR, but only by an explicit decision; its
@@ -30,6 +38,7 @@ reach the economy engine without corrupting the deterministic economy ledger.
 | [EXTENSIBLE-006](EXTENSIBLE-006-scoreboard-capture-and-shared-intake.md) | Opportunistic scoreboard capture, column/tab/sort-aware parsing, cumulative-stat reinforcement, dimmed-row caveats, and shared intake |
 | [EXTENSIBLE-007](EXTENSIBLE-007-unknowns-cross-checks-and-demo-calibration.md) | Unknown vs survived states, independent counter cross-checks, confidence calibration, and demo ground-truth validation |
 | [EXTENSIBLE-008](EXTENSIBLE-008-ocr-runtime-preprocessing-and-icon-templates.md) | MNN/PP-OCRv6 runtime/model tiers and GPU vs CPU, fixed-layout recognition-only pipeline, viewport/ROI calibration, VPK icon templates, colour/side inference and benchmark plan |
+| [EXTENSIBLE-009](EXTENSIBLE-009-killfeed-followup-event-lifecycle-economy-and-future-sources.md) | Second-pass residuals: event taxonomy/temporal fields, respawn vs prior-round outcome, economy-rule checklist, optional future sources, privacy/mode guardrails and deferred items |
 
 ## Related notes
 

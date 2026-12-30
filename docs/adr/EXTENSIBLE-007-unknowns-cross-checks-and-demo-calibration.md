@@ -65,6 +65,13 @@ be treated as a confirmed weapon-saver/carry-over; economy projections may carry
 explicit assumption, not a hard saved-weapon fact. This is especially important during long GSI
 heartbeat gaps / missed OCR rows.
 
+Round-start reset is separate from prior-round outcome: at the next live round, spawned players
+are mechanically alive again, so reset current-round alive state from the round-start baseline.
+That respawn is **not** evidence that they survived/were safe in the prior round; the prior-round
+state remains `unknown` unless an independent death-count/scoreboard/demo/etc. cross-check
+resolves it. Conversely, do not carry a prior-round `unknown` death into the new round as if the
+player were dead after respawn.
+
 ### 3. Independent cross-checks and discrepancy records
 
 Use multiple sources to catch misses; each has different failure modes:
@@ -75,9 +82,18 @@ Use multiple sources to catch misses; each has different failure modes:
 - **Top-HUD/alive indicators** — optional future visual source for currently alive/dead or team
   counts; useful corroboration but fragile and not required.
 - **GSI** — round/map/phase/scores/local or currently observed player state; not a complete
-  enemy kill/death stream and local/spectated ambiguity must be handled.
+  enemy kill/death stream and local/spectated ambiguity must be handled. `player_state`,
+  `player_weapons` and `player_match_stats` are local/observed-player views; cumulative local K/D
+  counters may offer a weak local cross-check where available, but heartbeat/update lag and the
+  observed/spectated actor switching mean they are not a full-roster death-count source. Only
+  treat `allplayers_*` blocks as all-player when actually in a verified spectator/observer context.
 - **Demo replay** — offline ground truth for calibration/validation only (never live future
   leakage).
+
+Additional optional sources: top-HUD alive/avatar indicators, spectated-teammate GSI `player`
+blocks, and buy-phase teammate/team-loadout displays can provide weak local-team state or
+alive/dead corroboration if verified. They are opportunistic, observed-actor-scoped, and never
+replace independent death-count checks or get treated as complete enemy roster data.
 
 Rules:
 
@@ -99,7 +115,14 @@ Before relying on OCR accuracy, measure the ceiling and each error source with d
 
 - Use the existing parser seam (`src/lib/parserAdapter.js` / demoparser2 and existing demo
   generation scripts) to produce **perfect synthetic killfeed/round/player/economy events** from
-  matching demos.
+  matching demos. Expected ground-truth event inventory includes `player_death`, `player_team`,
+  `player_spawn`, `item_purchase`, `item_pickup`, `item_equip`, `round_start`, `round_end`,
+  `round_freeze_end`, plus per-round balances/equipment; item drop/removal availability can vary
+  across parser/demo versions, so a missing parsed event is a ground-truth gap to verify, not
+  proof the game event never happened. Inspect actual parser capabilities and record gaps.
+- Pair live capture/session archives with the matching demo deliberately (same match, linked local
+  metadata such as a `match-link.json`/session-match id) and verify clock/round alignment before
+  scoring frames+GSI against demo ground truth; keep raw demos/captures local/gitignored.
 - Feed those perfect events through the same kill evidence → round facts → economy estimator path
   and compare against per-player real balances/equipment from the demo. This establishes how
   accurate the model can be with flawless recognition and highlights rule/inference errors before
@@ -152,6 +175,9 @@ and local friend-group use are safer, but do not assume tolerance everywhere.
 
 - What independent source will provide death-count cross-checks when no player presses TAB (top
   HUD avatars/alive counts, GSI local stats, scoreboard on death/spectate, etc.)?
+- What do GSI `player_state`/`player_weapons`/`player_match_stats` expose when spectating a
+  teammate after death, and can buy-phase teammate/team-loadout UI be used as an optional
+  local-team cash/loadout anchor without confusing it with the local-player anchor?
 - How should `survived` be established in live play when scoreboard is never visible: remain
   `unknown` until next-round evidence, or use bounded assumptions? What is the least misleading
   representation for the economy engine?

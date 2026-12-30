@@ -163,7 +163,8 @@ assist/death indicators, etc.) are mixed into rows and can pollute OCR name boxe
 
 - Record per-job preprocessing metadata: source/canonical dimensions, ROI box, scaling transform,
   color space/theme assumptions, template index version, MNN backend/device/model versions,
-  detector/recognizer settings, queue/timing diagnostics.
+  detector/recognizer settings, queue/timing diagnostics, and CS2 game/build/theme/HUD version
+  when available.
 - Keep detection/recognition results separate from normalized match claims (ADR-001); OCR/model
   processing time remains diagnostic only, game time comes from the source frame timestamp +
   frozen GSI context (ADR-002/timing coercion).
@@ -216,25 +217,39 @@ remain provisional.
 - Run **recognition only** on tightly cropped name strips: consistent small padding, resize crop
   to recognizer height (~48 px is a starting point) preserving aspect ratio, pad width; group into
   a few fixed width buckets to avoid GPU backend re-tuning; batch multiple new rows/name strips
-  per request. Do not send the entire killfeed/full frame to OCR.
+  per request. Do not send the entire killfeed/full frame to OCR. The recognizer is independent of
+  box drawing: it consumes one isolated line crop and returns a string/score; a detector is only
+  needed to find boxes when fixed-layout cropping cannot.
+- Keep recognition records and identity resolution separate. A raw recognition record should carry
+  `raw_text`, confidence/top-k guesses, crop bounds, model/tier/backend/version and timestamp;
+  a separate player-resolution record carries `canonical_player_id?`, matched alias, candidate
+  IDs and match confidence, and may stay unresolved. Never silently rewrite raw OCR text during
+  fuzzy/roster matching.
 - Preserve raw OCR text/confidence/crop bounds/model/backend separately from player resolution;
   fuzzy matching/roster constraints never rewrite raw OCR output. Use the known roster/aliases as
   a secondary validation vocabulary, while still allowing unknown names.
-- Cache each known player's rendered name crop/image; once the ten names are known, image
-  matching can replace many OCR calls. Invalidate/segmentation-key cache on theme/HUD/colour/side/
-  resolution/model changes; test whether cached name images generalize across varying row styles.
-- Model tiers: PP-OCRv6 **Small** (roughly 9.6 MB detection + 20.4 MB recognition in published
-  model tables) is the initial recognition choice; **Medium** (roughly 59.4 MB + 73.3 MB) is a
-  candidate second-stage rerun for ambiguous/low-confidence crops or benchmark alternative.
-  Published benchmarks are not CS2 HUD accuracy measurements. Start Small and benchmark; keep
-  Medium optional rather than always loading both. Models are small enough that VRAM capacity is
-  rarely the main constraint — contention/game impact is.
-- Language/name coverage caveat: PP-OCRv6 tier dictionaries/supported languages vary (Latin/
-  Chinese/Japanese etc.; Cyrillic is not reliably covered by the official v6 models noted so far).
-  There are community v6 Cyrillic fine-tunes/ONNX exports that would need conversion to MNN and
-  validation on killfeed crops. Gaming names include clan tags, Unicode, emoji, lookalikes and
-  non-dictionary strings; build a small real-name/non-sensitive dataset and test. If accuracy is
-  poor, fine-tune on synthetic killfeed rows rendered with the game font/icons.
+- Cache each known player's rendered name glyph/shape (e.g. normalized luminance/mask) rather
+  than only color pixels; once the ten names are known, image matching can replace many OCR calls
+  and can be robust to side/half colour changes or highlight styling. Keep per-player colour
+  samples separately for visual identity. Invalidate/segmentation-key cache on font/HUD scale/
+  theme/resolution/model/game-build changes; test whether cached name images generalize across
+  varying row styles.
+- Model tiers: PP-OCRv6 has **Tiny**, **Small** and **Medium** tiers (PPLCNetV4 backbone).
+  Published model tables list Small at roughly 9.6 MB detection + 20.4 MB recognition and Medium
+  at roughly 59.4 MB + 73.3 MB; internal multi-scenario benchmarks quote detection Hmean ~84.1%
+  (Small) / 86.2% (Medium) and recognition accuracy ~81.3% / 83.2%, but these are not CS2 HUD
+  measurements. Start with **Small** recognition (and compare Small for both stages); keep
+  **Medium** as a second-stage rerun for ambiguous/low-confidence crops or benchmark alternative;
+  keep **Tiny** as the lightest comparison/fallback option. Models are small enough that VRAM
+  capacity is rarely the main constraint — contention/game impact is. Optional PP-OCR detection
+  (Tiny/Small/Medium) is for comparison/fallback only, not the default hot path.
+- Language/name coverage caveat: official PP-OCRv6 dictionaries/supported languages vary by tier
+  (Latin/Chinese/Japanese etc.; Tiny is noted as covering many languages but dropping Japanese;
+  official v6 variants do not reliably cover Cyrillic). Community v6 Cyrillic fine-tunes exist as
+  ONNX exports (trained on printed/handwritten text, not game HUD) and would need conversion to MNN
+  and testing on real killfeed crops. Gaming names include clan tags, Unicode, emoji, lookalikes
+  and non-dictionary strings; build a small real-name/non-sensitive dataset early and test. If
+  accuracy is poor, fine-tune on synthetic killfeed rows rendered with the game font/icons.
 - Try CPU first on one low-priority thread as a baseline for short name strips, and compare with
   asynchronous on-demand GPU inference; PP-OCRv6 preprocessing and CTC/dictionary decoding also
   consume CPU even when neural inference is on GPU.
@@ -256,8 +271,9 @@ remain provisional.
   killfeed geometry. Do a small once-per-machine/resolution calibration: detect viewport/aspect,
   search for known icon/template anchors around the expected top-right region at several scales,
   refine ROI boundaries, and save a versioned `CaptureProfile` (resolution, viewport, aspect,
-  killfeed ROI, calibration confidence, HUD-scale assumptions). Invalidate/recapture on
-  resolution/viewport/HUD changes; support multiple profiles (fullscreen/windowed).
+  killfeed ROI, calibration confidence, HUD-scale assumptions, game build/theme/sanitizer
+  settings when known). Invalidate/recapture on resolution/viewport/HUD/game-build changes;
+  support multiple profiles (fullscreen/windowed).
 - Two image paths: **detection path** = ROI → grayscale/aggressive downscale/change stats;
   **recognition path** = original-resolution ROI → row/icon/name crops resized only to model
   input requirements. This preserves small 720p/1440p text detail without making recognition scan
@@ -269,6 +285,10 @@ remain provisional.
   low-end machines and adapt upward on rapid changes. Use frame differencing/changed-pixel ratio,
   row occupancy bands, row-shaped plate/border hints, icon template matches and temporal
   consistency. Lean toward triggering: false alarms are cheap, lost kills are expensive.
+- Keep three explicit performance budgets: frame monitoring = extremely cheap and continuous;
+  row segmentation/template extraction = cheap and only on detected change; OCR recognition =
+  more expensive, event-driven, asynchronous, batched and only required before the next buy-time
+  deadline. Recognition does not need to keep up with FPS; it needs to keep up with new events.
 - Keep a small ring buffer of recent ROI/row snapshots to recover intermediate feed states and
   process delayed/burst recognition; preserve candidate rows/fingerprints and previous observation
   links before emitting normalized kill events.
@@ -296,9 +316,15 @@ remain provisional.
   setup); avoid one generic MNN binary assuming all machines/backends; detect capabilities and
   expose actual active backend/device. Warm up/init models at app start (not mid-match).
 - Because short strips are light, compare CPU (1–2 threads, low priority) vs GPU async; do not let
-  OCR consume all cores or GPU continuously. Measure **game frame times / 1% lows** (e.g.
+  OCR consume all cores or GPU continuously. MNN CPU performance varies with instruction-set
+  support (AVX2 is strongly optimized; SSE4.1 supported) and thread count on older CPUs, so tune
+  thread count (start 1–2) per representative machine. Measure **game frame times / 1% lows** (e.g.
   PresentMon/ETW/other local tooling) alongside OCR P50/P95 latency, warm/init time, CPU/GPU
   utilisation, VRAM/RAM; a fast GPU pass that causes mid-fight stutter is worse than CPU.
+- Startup/shutdown lifecycle: hardware/backend detection → load detector/recognizer (and optional
+  Tiny/Medium models as needed) → create sessions → warm up → ready; release sessions on shutdown.
+  Expose backend/device, model IDs, ready state and fallback reason; no model conversion/loading/
+  compilation or silent CPU fallback hidden during a match.
 - Benchmark matrix: model tier (Small/Medium, optional detector/no detector) × backend
   (CPU/CUDA/Vulkan/OpenCL where available) × representative machines/resolutions 720p–4K,
   HUD scales, capture methods, single/multi/stacked killfeeds, short/long/Unicode names, weapon

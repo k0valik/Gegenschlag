@@ -45,10 +45,27 @@ Normalize every recognized snapshot into row observations, then group them into 
   but store raw/unknown tokens so new icons or UI updates do not require reinterpreting history.
 - Do not require icons/assists to accept a kill: killer+victim is the core claim; icon/flag
   parsing is supplementary and can be partially unknown.
+- Support unusual death categories explicitly: normal enemy kill, teamkill, suicide, environmental/
+  fall death, bomb-related death, and unknown attacker; killer and victim references must be
+  nullable independently. Never invent a killer when only a victim/death is visible.
+- Use the demo `player_death` schema as an extensible target where useful: killer, victim,
+  assister, weapon/item, headshot, penetrated objects/wallbang, through-smoke, no-scope,
+  attacker-blind/flashed, attacker-in-air (plus parser-provided damage/hitgroup/original-owner if
+  available). Killfeed OCR cannot reliably recover damage, hitgroup, original owner or exact
+  penetration counts; record those as unavailable/unknown rather than inferring them.
 
 ### Stacking and cross-frame grouping
 
 - Treat each frame as a **set/list of active rows**, not “one kill per frame”.
+- Candidate dedup signatures should combine available information: round context + resolved
+  killer/victim/assister + weapon/icon fingerprint + special flags + temporal overlap. Never rely
+  solely on exact OCR strings or screen coordinates. When the victim is still unresolved, fall back
+  to normalized text + icon fingerprint + image similarity + a short temporal window; merge
+  partial observations of the same event (e.g. killer/victim known but weapon unknown in one
+  frame, AK in a later frame) into one claim rather than emitting duplicate kills.
+- Keep `observed_at` and the estimated event-time interval separate: the earliest time is bounded
+  by the last frame/window where the row was absent (or prior sample) and the latest by the first
+  frame where it was seen; do not present appearance timing as exact server-tick event time.
 - Track rows across frames using normalized row evidence, player alias resolution, relative
   ordering/position, and temporal overlap. Rows can shift and disappear independently; avoid
   assuming a fixed vertical slot.
@@ -160,6 +177,8 @@ Normalize every recognized snapshot into row observations, then group them into 
   order (alias confidence + position/order + constraints)?
 - How to model teamkill/suicide/world kills in competitive and whether economy projections care
   about them beyond victim death (e.g., money penalties, no killer weapon evidence).
+- Which demo `player_death` fields can ever be recovered visually versus always remaining unknown
+  (damage/hitgroup/original owner/penetration count), and how should unavailable fields be shown?
 - How to reconcile killfeed absence of bomb-explosion deaths with round outcome/scoreboard.
 - What deterministic claim-id scheme/merge order works best once storage format is chosen?
 - Should post-game/warmup kill observations be discarded entirely or kept in diagnostics under a
