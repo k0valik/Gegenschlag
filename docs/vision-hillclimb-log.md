@@ -166,20 +166,166 @@ python3 crates/engine/scripts/vision/ocr_sustained_bench.py \
 - `demos/` — local real demos (21; keep local-only, never commit).
 - `prior-art/` — ignored upstream clones/models (do not commit; quarantine unvetted checkouts).
 
-## Open questions / next steps after Stage 1
+## Open-ended stages (proposed, not locked)
+
+These are directional next-stage notes, not a one-shot implementation spec. Reorder/split/skip
+based on measurements; each stage should expose a CLI/script and a local metrics report before
+anything is wired into the app/runtime.
+
+### Stage 1 — killfeed presence/change detector + row segmentation
+
+After Stage 0 gives us crops and groups, start here even while OCR tuning is still ongoing.
+
+Build a pure/offline stage:
+`ROI image → presence/change score → row candidate bounds → optional text/name crop regions`
+
+Start with:
+- grayscale/downscaled ROI diff
+- changed-pixel ratio
+- horizontal row-band/occupancy detection
+- row-shaped plate/border hints
+- temporal consistency across grouped frames
+
+Important separation:
+- this stage determines **whether and where** killfeed rows exist;
+- it does not do OCR;
+- it should be independently measurable on cached crops and annotated samples.
+
+Metrics to record on chosen corpus samples:
+- number of raw frames skipped / groups collapsed
+- killfeed presence precision/recall (conservative on recall; don't drop real kills)
+- row count/band correctness on segments
+- runtime/memory per batch
+
+This is where we progressively cut 460 frames down to a small set of meaningful ROI/row
+candidates. Future recordings can grow to thousands without changing the pipeline.
+
+Current status: Stage 1A detector/segmenter subagent in progress; Stage 1B sustained OCR
+benchmark done (`80a7625`, see above).
+
+### Stage 2 — recognition-only name OCR + name-image cache
+
+Once Track A and Stage 1 are ready:
+- Crop individual name regions from candidate rows.
+- Run PP-OCRv6 **small** first on name strips/ROIs; keep medium selectable.
+- Preserve raw OCR text/confidence/bbox/model/tier/backend separately from player resolution.
+- Start comparing against demo roster names and existing fixtures; measure CER/exact name accuracy.
+
+Then implement the useful optimization from Claude's note, but carefully:
+- Extract normalized text-pixel/name image from each killfeed name crop.
+- Cluster recurring name appearances within a match using shape/luminance/template similarity,
+  independent of color where possible.
+- Store a cluster representative; run OCR only on a new cluster representative (or on demand for
+  ambiguous/low-quality ones).
+- Keep duplicate/near-identical names ambiguous; use roster/team/side/colour constraints.
+- Build the cache from killfeed crops, not scoreboard crops (different rendering/layout).
+- Do not force a fuzzy match if OCR is nonsense; preserving the little name image for UI display
+  is valid.
+
+This stage gives us the first real OCR accuracy/latency numbers on the actual 720p capture
+frames, and likely makes OCR cost mostly irrelevant.
+
+### Stage 3 — scoreboard scanning (parallel with Stage 2)
+
+Once Stage 0 has scoreboard labels/candidates:
+- Crop scoreboard ROI.
+- Use existing pure scoreboard parser/CLI (`core/vision/scoreboard`) on OCR tokens first; it
+  already handles headers/tabs/rows/sides/cumulative stats reasonably.
+- Measure:
+  - scoreboard presence detection on frames
+  - roster/name extraction when visible
+  - money/K/D/A field accuracy on available scoreboard frames
+- Keep this opportunistic: many sessions/frames will have zero or few scoreboard captures. Do
+  not block killfeed/economy work on it.
+
+### Stage 4 — normalization, identity, dedup, evidence, economy bridge
+
+Use the normalizer/evidence/economy seam already in `core/vision/{killfeed,identity,evidence,provenance}.rs`
+and `vision_runtime/runner.rs` rather than inventing another pipeline.
+
+Validate against demo ground truth:
+- kill detection recall/precision per session/round
+- duplicate event rate
+- killer/victim identity accuracy
+- weapon/icon fields later (VPK icon extraction is a separate, later prerequisite)
+- round association errors around round end/linger
+- unknown vs survived handling
+- bridge into `economy.observe` / existing economy validation harness
+
+Keep experiments cache-driven: store per-stage outputs (ROI crops, detection results, OCR JSON)
+under `eval/vision/` and re-run only downstream stages when tweaking a threshold.
+
+### Subagent batching / constraints
+
+Start/keep parallel subagents where independent:
+
+1. **OCR bootstrap/path repair agent** (Track A) — only `crates/engine/scripts/ocr`/docs/eval
+   OCR paths; no full engine/runtime integration.
+2. **Corpus catalog/crop/tag agent** (Track B) — no OCR/network; process local captures; build
+   index + ROI crops + clusters + contact sheets.
+3. **Demo ground-truth agent** (Track C) — existing parser seam only; write local normalized
+   event datasets.
+
+Then sequentially/parallel:
+- Stage 1 detector agent depends on Track B.
+- Stage 2 OCR/name-cache agent depends on Track A + Stage 1 (and benefits from Track C names).
+- Stage 3 scoreboard agent depends on Track B + Track A (OCR) but can start with existing
+  committed fixtures immediately.
+- Stage 4 validation agent depends on Stages 1–3 and Track C.
+
+Give subagents strict constraints:
+- raw captures/demos/eval outputs stay local/gitignored
+- committed tests/fixtures use synthetic/redacted data
+- each stage must expose a CLI/script and metrics report; no UI integration until validated
+- no full-pipeline reruns for threshold tweaks; reuse cached stage outputs
+- no big-bang integration into Electron/engine runtime yet
+- for pixel/vision stages, render/inspect debug overlays visually as a self-check where useful
+
+### On PP-OCRv6, small vs medium, and Cyrillic
+
+The key correction: **a recognizer's output character list is fixed by its final layer/training.**
+Editing a dictionary file cannot add Cyrillic; at most you can filter/block unwanted output
+characters during decoding. To add Cyrillic you need either:
+- a separate Cyrillic recognizer loaded alongside v6, with its own charset; or
+- a custom trained model with a combined charset.
+
+For our region's names (European, Japanese/Chinese weeb names, Russian/Ukrainian, l33t/ASCII
+drawings/Unicode), the practical plan is:
+
+1. **Start with PP-OCRv6 small**, selectable tier via config/probe; keep medium optional.
+   Validation says small is the sane default and medium is much slower with mixed gains.
+2. **Use name-image clustering as the primary identity mechanism**, so OCR runs mostly once
+   per new visual name rather than every frame.
+3. Build a real name-crop/name-string dataset from linked demo rosters + captured crops:
+   - local-only names from demos, plus synthetic l33t/Unicode/Japanese/Cyrillic rows rendered
+     with the game font/fallback fonts eventually
+   - committed fixtures stay synthetic/redacted.
+4. Once that dataset exists, test whether community Cyrillic model + v6 dual-run is needed.
+   Run both on new cluster representatives only; keep both readings and candidates. Do **not**
+   choose purely by confidence — Latin-lookalike output from v6 can be high-confidence for
+   Cyrillic names. Use script evidence, roster/alias constraints, and unresolved/ambiguous
+   states.
+5. Only if dual-model/name-cache still leaves too many unknown names, then consider training a
+   combined custom recognizer from v6 small + missing Cyrillic/symbols on synthetic killfeed
+   rows and real names, export ONNX→MNN, and compare before/after. Not first.
+
+Also note: existing vetted OCR checkout includes PP-OCRv5 script models (e.g. Cyrillic/Korean)
+as a possible later option, but those need their own pinning/validation and are not part of the
+initial baseline.
+
+### Open questions / follow-ups
 
 - Finish/review Stage 1A: verify visual overlays, presence/row metrics, choose conservative
   trigger policy; keep raw crops for row strips.
-- Stage 2: icon/template + name-strip extraction on candidate rows, recognition-only PP-OCRv6
-  small first (medium/tiny comparison on actual name strips), raw OCR vs player resolution,
-  name-image clustering/cache to reduce OCR calls.
-- Stage 3: scoreboard parsing using seed labels/candidate crops; keep opportunistic.
-- Stage 4: identity/normalization/dedup/evidence/economy bridge against demo ground truth.
 - Security/provenance follow-ups before packaging/distribution (see vetting report): upstream
   source URLs/notices, model conversion policy, MNN prebuilt cache/license files.
 - Revisit stage metrics with more real capture sessions once available; current pixel corpus is
   only 2 sessions/460 frames (one map half + one map segment).
+- Decide when a fourth/next capture session is worth recording for resolution/HUD/name-script
+  coverage; keep demo ground truth linked for validation.
 
 ## Change log for this workbook
 
 - 2026-12-30: created after Stage 0 completion + Stage 1B sustained benchmark; Stage 1A pending.
+- 2026-12-30: appended open-ended Stage 1–4 roadmap, subagent batching constraints and PP-OCRv6 /
+  Cyrillic plan.
