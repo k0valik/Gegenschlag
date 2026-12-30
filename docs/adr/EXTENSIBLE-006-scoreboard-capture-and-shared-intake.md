@@ -88,6 +88,35 @@ tuned for snapshot UI.
 - **Mode gating.** Apply only to competitive/economy-relevant matches; ignore warmup, casual,
   menus/replays, or modes where scoreboard semantics differ unless explicitly supported.
 
+### Capture triggering: no global Tab key hook
+
+Do **not** install a global low-level keyboard hook (Windows `SetWindowsHookEx`/raw input, Linux
+`evdev`/uinput/global key grabbing, etc.) or inject synthetic Tab presses to trigger scoreboard
+capture. Reasons:
+
+- AV/EDR and anti-cheat heuristics reasonably treat global keyboard monitoring as keylogger-like
+  behavior; even a pass-through hook can be suspicious, trigger permission prompts, or be blocked.
+- On Wayland, global key grabbing is restricted/non-portable; evdev access needs elevated
+  privileges and is a poor fit for the app security posture.
+- A hook/grabbing layer risks swallowing or double-toggling Tab in-game, adding input latency, or
+  interfering with the game at exactly the moment the scoreboard opens.
+- No game memory/process access, DLL injection, overlays, config patching, or synthetic input
+  should be introduced for scoreboard detection; OBS screen capture remains the external capture
+  boundary.
+
+Preferred approach: **passive screen detection**. Keep the normal persisted frame cadence (1 Hz)
+and, if benchmarks show it is cheap, add an in-memory/ROI-only probe at a faster cadence (e.g.
+2–4 Hz while CS2 is foreground and in a live competitive round) using OBS WebSocket
+`GetSourceScreenshot` or equivalent existing capture path. When the scoreboard detector fires,
+request/freeze a full-resolution screenshot or scoreboard ROI immediately with the same causal
+GSI context, emit the scoreboard snapshot evidence, and let the transient probe image be
+reclaimed (persist only for explicit debug mode). If a very short Tab tap still falls between
+probes, accept the miss; scoreboard is opportunistic reinforcement.
+
+If a manual fallback is ever added, prefer an explicit opt-in user action (a deliberate non-Tab
+shortcut or UI button using normal app/OS APIs, not a background key logger) and document that it
+is user-triggered. Do not silently register a global Tab shortcut that competes with the game.
+
 ### Tab, header and column detection
 
 Scoreboard parsing must be **layout/tab aware**:
@@ -199,6 +228,9 @@ Scoreboard parsing must be **layout/tab aware**:
   creates merge conflicts with killfeed; reuse shared registry/evidence.
 - **Require scoreboard to seed player maps.** Rejected: killfeed/GSI must bootstrap identity;
   scoreboard confirms/extends opportunistically.
+- **Global Tab key hook / synthetic input to trigger capture.** Rejected: keylogger/AV/anti-cheat
+  optics, Wayland/permission issues, and risk of interfering with game input; use passive screen
+  detection and adaptive probe cadence instead.
 
 ## Open questions
 
@@ -215,6 +247,9 @@ Scoreboard parsing must be **layout/tab aware**:
 - Is dead-player dimming reliable enough to invest in, or should it be permanently optional?
 - How do scoreboard OCR jobs share the MNN queue with killfeed priority without delaying
   killfeed capture/recognition?
+- Is a 2–4 Hz transient scoreboard probe affordable through OBS screenshot requests without
+  stealing frames/time from the game or 1 Hz persisted capture? Should probe cadence adapt by
+  phase (freeze/buy vs live)?
 - Should scoreboard observations be persisted as snapshot evidence locally (bounded), and for
   how long/debug mode?
 
