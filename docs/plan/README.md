@@ -34,6 +34,7 @@ one dependency policy, and one runtime dependency manager:
 | [`13-live-economy-companion.md`](13-live-economy-companion.md) | Live economy companion ADRs: noob-friendly companion UX, collapsed dev tooling, future suggestions/projections |
 | [`14-egress-audit.md`](14-egress-audit.md) | Network egress audit: destinations, triggers, defaults, legacy features, hardening recommendations |
 | [Extensible ADRs](../adr/README.md) | Extensible ADRs for killfeed/scoreboard capture, match evidence, player identity and OCR-to-economy projection |
+| [Vision/OCR hillclimb workbook](../vision-hillclimb-log.md) | Operational log for incremental OCR/vision experiments, measurements, commits and local artifacts |
 
 ## Working rules
 
