@@ -33,6 +33,19 @@ const EconomyLiveSections = (() => {
       if (typeof openDependencies === 'function') return openDependencies(feature);
       return globalThis.DependencyPreflight?.open?.(feature);
     };
+    function panelAttrs(st, key) {
+      return {
+        open: st?.openPanels?.[key] ? true : undefined,
+        ontoggle: event => {
+          const current = store();
+          if (!current.openPanels || typeof current.openPanels !== 'object' || Array.isArray(current.openPanels)) {
+            current.openPanels = {};
+          }
+          const target = event?.currentTarget || event?.target;
+          current.openPanels[key] = !!(target && target.open);
+        }
+      };
+    }
     const CaptureUI = typeof EconomyCapture !== 'undefined' ? EconomyCapture.createUI({ kvRow }) : null;
     const FoundationUI =
       typeof EconomyFoundation !== 'undefined' && foundation ? EconomyFoundation.createUI({ controller: foundation, store, paint }) : null;
@@ -630,7 +643,7 @@ const EconomyLiveSections = (() => {
         { class: 'econ-dev-panels', 'data-econ-dev': 'panels' },
         h(
           'details',
-          { class: 'econ-dev-panel econ-config-panel' },
+          { class: 'econ-dev-panel econ-config-panel', ...panelAttrs(st, 'config') },
           h('summary', {}, 'Config & setup (GSI, OBS capture, manual overrides)'),
           h(
             'div',
@@ -659,15 +672,21 @@ const EconomyLiveSections = (() => {
         ),
         h(
           'details',
-          { class: 'econ-dev-panel econ-developer-panel' },
+          { class: 'econ-dev-panel econ-developer-panel', ...panelAttrs(st, 'developer') },
           h('summary', {}, 'Developer & diagnostics (raw state, planner, ledgers, replay, foundation)'),
           h(
             'div',
             { class: 'econ-dev-body' },
-            h('details', { class: 'econ-dev-subpanel' }, h('summary', {}, 'Raw live state & team details'), localCard(st), teamSection(st)),
             h(
               'details',
-              { class: 'econ-dev-subpanel' },
+              { class: 'econ-dev-subpanel', ...panelAttrs(st, 'raw') },
+              h('summary', {}, 'Raw live state & team details'),
+              localCard(st),
+              teamSection(st)
+            ),
+            h(
+              'details',
+              { class: 'econ-dev-subpanel', ...panelAttrs(st, 'planner') },
               h('summary', {}, 'Buy planner diagnostics & suggestions'),
               planDiagnosticsCard(st),
               Detail.projectionsCard(st),
@@ -677,7 +696,7 @@ const EconomyLiveSections = (() => {
             ),
             h(
               'details',
-              { class: 'econ-dev-subpanel' },
+              { class: 'econ-dev-subpanel', ...panelAttrs(st, 'foundation') },
               h('summary', {}, 'Foundation estimates, forecasts & smoothing tools'),
               FoundationUI ? FoundationUI.foundationCard(st) : null,
               FoundationUI ? FoundationUI.adaptiveCard(st) : null,
@@ -685,7 +704,7 @@ const EconomyLiveSections = (() => {
             ),
             h(
               'details',
-              { class: 'econ-dev-subpanel' },
+              { class: 'econ-dev-subpanel', ...panelAttrs(st, 'replay') },
               h('summary', {}, 'Session replay, sessions & unknowns'),
               Detail.replayCard(st),
               Detail.sessionsCard(st),
@@ -888,6 +907,7 @@ const EconomyLiveSections = (() => {
               max: '65535',
               step: '1',
               value: portValue,
+              'data-econ-focus': 'gsi.port',
               disabled: !!st.busy,
               oninput: event => {
                 const current = store();
@@ -902,6 +922,7 @@ const EconomyLiveSections = (() => {
             h('input', {
               type: 'checkbox',
               checked: !!st.config.observerMode,
+              'data-econ-focus': 'gsi.observerMode',
               disabled: !!st.busy,
               onchange: event => {
                 const current = store();
@@ -1210,6 +1231,7 @@ const EconomyLiveSections = (() => {
       const target = form.target || 'local';
       const input = (field, attrs = {}) =>
         h('input', {
+          'data-econ-focus': `manual.${field}`,
           type: attrs.type || 'text',
           value: form[field] ?? '',
           placeholder: attrs.placeholder || '',
@@ -1224,6 +1246,7 @@ const EconomyLiveSections = (() => {
         h(
           'select',
           {
+            'data-econ-focus': `manual.${field}`,
             disabled: !!st.busy,
             onchange: event => set(field, event.target.value)
           },
@@ -1255,6 +1278,7 @@ const EconomyLiveSections = (() => {
             h(
               'select',
               {
+                'data-econ-focus': 'manual.target',
                 disabled: !!st.busy,
                 onchange: event => {
                   const current = store();

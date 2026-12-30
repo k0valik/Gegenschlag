@@ -2119,6 +2119,64 @@ test('EconomyLive renders OBS capture status, settings, frames and confirmation/
   assert.ok(toasts.some(t => /OBS executable not found/.test(t.message)));
 });
 
+test('EconomyLive preserves open dev panels and capture config edits across live updates', () => {
+  const capture = {
+    ...slice3CaptureStatus,
+    state: 'idle',
+    running: false,
+    connected: false,
+    obsRunning: false,
+    framesCaptured: 0,
+    warnings: []
+  };
+  const status = runningStatus({
+    platform: 'linux',
+    captureSupported: true,
+    capture,
+    captureGuard: { recordingActive: false, cs2Owner: 'idle', startBlocked: false, reasonCode: null, reason: null },
+    hello: {
+      engine: 'gegenschlag-engine',
+      engineVersion: '0.1.0',
+      protocol: 0,
+      rulesetVersion: 'cs2-2025.12',
+      features: ['gsi', 'sessions', 'obs-capture']
+    }
+  });
+  const { live, state } = loadLiveApi();
+  live.handleUpdate({ type: 'snapshot', status, snapshot: sampleSnapshot() });
+  const findDetails = cls => descendants(live.view()).find(node => node.tag === 'details' && String(node.attrs.class || '').includes(cls));
+  const findInput = key => descendants(live.view()).find(node => node.attrs && node.attrs['data-econ-focus'] === key);
+
+  const configPanel = findDetails('econ-config-panel');
+  assert.equal(configPanel.attrs.open, undefined, 'dev panels start collapsed');
+  configPanel.attrs.ontoggle({ currentTarget: { open: true } });
+  assert.equal(state.economyLive.openPanels.config, true);
+
+  const intervalInput = findInput('capture.intervalMs');
+  assert.ok(intervalInput, 'capture interval input is focus-keyed');
+  assert.equal(typeof intervalInput.attrs.oninput, 'function');
+  intervalInput.attrs.oninput({ target: { value: '750' } });
+  assert.equal(state.economyLive.capture.form.intervalMs, '750');
+  assert.equal(state.economyLive.capture.formDirty, true);
+
+  const advanced = findDetails('econ-session-smooth-advanced');
+  assert.ok(advanced, 'session-smooth advanced details are rendered');
+  advanced.attrs.ontoggle({ currentTarget: { open: true } });
+  assert.equal(state.economyLive.sessionSmooth.advancedOpen, true);
+
+  live.handleUpdate({
+    type: 'snapshot',
+    status,
+    snapshot: sampleSnapshot({ seq: 4, gsi: { connected: true, lastPayloadAtMs: NOW - 1000, payloadCount: 13, payloadAgeMs: 1000 } })
+  });
+
+  assert.equal(findDetails('econ-config-panel').attrs.open, true, 'open config panel stays open after live payload');
+  assert.equal(findDetails('econ-developer-panel').attrs.open, undefined, 'other panels stay collapsed');
+  assert.equal(findDetails('econ-session-smooth-advanced').attrs.open, true, 'nested advanced panel stays open');
+  assert.equal(findInput('capture.intervalMs').attrs.value, '750', 'edited capture config value survives the repaint');
+  assert.equal(state.economyLive.capture.formDirty, true, 'capture config draft stays dirty until applied');
+});
+
 test('economy-live compact pop-out shows OBS status pill from capture status without developer capture controls', async () => {
   const captureStatus = { ...slice3CaptureStatus, state: 'running', running: true, connected: true, obsRunning: true };
   const status = {
@@ -3443,6 +3501,64 @@ test('EconomyLive automatically refreshes plan, estimate and forecast from live 
   text = treeText(live.view());
   assert.ok(text.includes('Force buy'), 'fallback suggestion is still surfaced');
   assert.ok(text.includes('Buy planner is unavailable in this sidecar build'));
+});
+
+test('EconomyLive skips auto-refresh without an active round and dedupes repeated warning toasts', async () => {
+  const calls = [];
+  const api = {
+    economyLivePlan: async () => {
+      calls.push('plan');
+      return planTwoDrop;
+    },
+    economyLiveEstimate: async () => {
+      calls.push('estimate');
+      return slice5Estimate;
+    },
+    economyLiveForecast: async () => {
+      calls.push('forecast');
+      return slice5Forecast;
+    }
+  };
+  const status = foundationStatus({
+    hello: {
+      engine: 'gegenschlag-engine',
+      engineVersion: '0.1.0',
+      protocol: 0,
+      rulesetVersion: 'cs2-2025.12',
+      features: ['gsi', 'economy-foundation', 'economy-forecast', 'economy-buy-planner']
+    },
+    economyFeatures: {
+      foundation: true,
+      forecast: true,
+      observations: true,
+      adaptive: true,
+      smooth: true,
+      smoothing: true,
+      planner: true
+    },
+    captureSupported: false
+  });
+  const menuSnapshot = sampleSnapshot({
+    match: { ...sampleSnapshot().match, phase: tv('warmup', 'gsi', 'high'), round: tv(null, 'unknown', 'unknown') }
+  });
+  const { live, toasts } = loadLiveApi({ api });
+  live.handleUpdate({ type: 'snapshot', status, snapshot: menuSnapshot });
+  await new Promise(resolve => setTimeout(resolve, 420));
+  assert.equal(calls.length, 0, 'no plan/estimate/forecast request during warmup/menu without an active round');
+
+  const warning = { code: 'STRATEGY_ERROR', message: 'strategy failed: no active round/tracker state available' };
+  live.handleUpdate({ type: 'warning', status, snapshot: menuSnapshot, warning });
+  live.handleUpdate({ type: 'warning', status, snapshot: menuSnapshot, warning });
+  assert.equal(
+    toasts.filter(item => item.kind === 'error' && item.message === warning.message).length,
+    1,
+    'repeated warning events toast once'
+  );
+
+  // Once a live round exists the same auto-refresh path resumes normally.
+  live.handleUpdate({ type: 'snapshot', status, snapshot: sampleSnapshot({ seq: 4 }) });
+  await new Promise(resolve => setTimeout(resolve, 420));
+  assert.deepEqual(calls.sort(), ['estimate', 'forecast', 'plan']);
 });
 
 test('EconomyPopoutUI automatically refreshes the shared companion and keeps developer controls off-popout', async () => {

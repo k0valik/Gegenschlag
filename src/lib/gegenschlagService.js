@@ -1200,8 +1200,10 @@ class GegenschlagService {
 
   _economyFailure(error, method) {
     const safe = safeEconomyError(error, 'ECONOMY_REQUEST_FAILED');
-    const warning = this._pushWarning({ code: safe.code || null, message: safe.message });
-    this._emitUpdate('warning', warning);
+    // Keep request errors in status/warning history but do not emit a global warning toast:
+    // callers surface expected transient failures (e.g. no active round yet) inline, and
+    // automatic live refresh must not pop repeated red toasts during warmup/menu.
+    this._pushWarning({ code: safe.code || null, message: safe.message });
     const wrapped = new Error(safe.message);
     wrapped.code = safe.code || 'ECONOMY_REQUEST_FAILED';
     wrapped.method = method;

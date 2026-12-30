@@ -789,7 +789,8 @@ const EconomyCapture = (() => {
           step,
           value: form[key] ?? '',
           disabled: configDisabled,
-          onchange: e => updateForm({ [key]: e.target.value })
+          'data-econ-focus': `capture.${key}`,
+          oninput: e => updateForm({ [key]: e.target.value })
         });
       const configNode = h(
         'div',
@@ -807,7 +808,12 @@ const EconomyCapture = (() => {
             'Launch mode',
             h(
               'select',
-              { disabled: configDisabled, 'aria-label': 'Launch mode', onchange: e => updateForm({ launchMode: e.target.value }) },
+              {
+                disabled: configDisabled,
+                'aria-label': 'Launch mode',
+                'data-econ-focus': 'capture.launchMode',
+                onchange: e => updateForm({ launchMode: e.target.value })
+              },
               h('option', { value: 'managed', selected: form.launchMode !== 'existing' }, 'Managed (sidecar launches isolated OBS)'),
               h('option', { value: 'existing', selected: form.launchMode === 'existing' }, 'Existing OBS WebSocket server')
             )
@@ -820,7 +826,8 @@ const EconomyCapture = (() => {
               disabled: configDisabled,
               placeholder: 'Auto-discover (portable obs64.exe on Windows)',
               'aria-label': 'OBS executable path',
-              onchange: e => updateForm({ obsExecutable: e.target.value })
+              'data-econ-focus': 'capture.obsExecutable',
+              oninput: e => updateForm({ obsExecutable: e.target.value })
             }),
             'Empty = auto-discover; managed mode uses isolated portable config on Windows.'
           ),
@@ -835,7 +842,12 @@ const EconomyCapture = (() => {
             'Image format',
             h(
               'select',
-              { disabled: configDisabled, 'aria-label': 'Image format', onchange: e => updateForm({ imageFormat: e.target.value }) },
+              {
+                disabled: configDisabled,
+                'aria-label': 'Image format',
+                'data-econ-focus': 'capture.imageFormat',
+                onchange: e => updateForm({ imageFormat: e.target.value })
+              },
               ...['jpg', 'png', 'jpeg', 'bmp'].map(fmt =>
                 h('option', { value: fmt, selected: (form.imageFormat || 'jpg') === fmt }, fmt.toUpperCase())
               )
@@ -853,7 +865,12 @@ const EconomyCapture = (() => {
             'Source kind (optional)',
             h(
               'select',
-              { disabled: configDisabled, 'aria-label': 'Source kind', onchange: e => updateForm({ sourceKind: e.target.value }) },
+              {
+                disabled: configDisabled,
+                'aria-label': 'Source kind',
+                'data-econ-focus': 'capture.sourceKind',
+                onchange: e => updateForm({ sourceKind: e.target.value })
+              },
               h('option', { value: '', selected: !form.sourceKind }, 'Platform default (display capture only)'),
               ...(Shape?.DISPLAY_CAPTURE_KINDS || []).map(kind => h('option', { value: kind, selected: form.sourceKind === kind }, kind))
             ),
@@ -866,6 +883,7 @@ const EconomyCapture = (() => {
               checked: form.captureOnTransitions !== false,
               disabled: configDisabled,
               'aria-label': 'Capture on transitions',
+              'data-econ-focus': 'capture.captureOnTransitions',
               onchange: e => updateForm({ captureOnTransitions: e.target.checked })
             }),
             'Take an extra frame on GSI round/phase/bomb transitions.'
@@ -877,6 +895,7 @@ const EconomyCapture = (() => {
               checked: form.requireCleanGame !== false,
               disabled: configDisabled,
               'aria-label': 'Require clean game',
+              'data-econ-focus': 'capture.requireCleanGame',
               onchange: e => updateForm({ requireCleanGame: e.target.checked })
             }),
             'Refuse capture start when known HLAE markers are detected. Best-effort heuristic, not an anti-cheat guarantee.'

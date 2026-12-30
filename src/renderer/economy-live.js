@@ -38,9 +38,11 @@ const EconomyLive = (() => {
       sessionsError: '',
       overrides: {},
       form: Shape ? Shape.emptyManualDraft('local') : {},
+      openPanels: {},
       error: '',
       notice: '',
       lastWarning: null,
+      lastWarningToast: null,
       popoutState: null,
       config: { port: '', observerMode: false },
       configTouched: false,
@@ -57,6 +59,7 @@ const EconomyLive = (() => {
     if (!state.economyLive) state.economyLive = defaultState();
     const st = state.economyLive;
     if (!st.form) st.form = Shape ? Shape.emptyManualDraft('local') : {};
+    if (!st.openPanels || typeof st.openPanels !== 'object' || Array.isArray(st.openPanels)) st.openPanels = {};
     if (!st.config) st.config = { port: '', observerMode: false };
     if (!st.planState) st.planState = { loading: false, error: '', featureMissing: false, updatedAt: 0 };
     if (!st.auto) st.auto = { paused: false, planKeyDone: '', foundationKeyDone: '' };
@@ -121,9 +124,63 @@ const EconomyLive = (() => {
     if (typeof toast === 'function') toast(message, kind);
   }
 
+  function warningToastKey(warning) {
+    return `${warning?.code || ''}|${warning?.message || ''}`;
+  }
+
+  function showWarningToast(st, warning) {
+    if (!warning?.message) return;
+    const key = warningToastKey(warning);
+    const now = Date.now();
+    const prev = st.lastWarningToast;
+    if (prev && prev.key === key && now - prev.at < 10000) return;
+    st.lastWarningToast = { key, at: now };
+    showToast(warning.message, 'error');
+  }
+
+  function hasActiveRound(st) {
+    const round = Number(st?.shaped?.match?.round);
+    return Number.isFinite(round) && round >= 1;
+  }
+
   function rerenderIfCurrent() {
     if (typeof state === 'undefined' || state.view !== 'economy') return;
     paint();
+  }
+
+  function captureFocus(el) {
+    if (typeof document === 'undefined' || !el || typeof el.contains !== 'function') return null;
+    const active = document.activeElement;
+    if (!active || !el.contains(active) || typeof active.getAttribute !== 'function') return null;
+    const key = active.getAttribute('data-econ-focus');
+    if (!key) return null;
+    let selection = null;
+    try {
+      if (typeof active.selectionStart === 'number' && typeof active.selectionEnd === 'number') {
+        selection = { start: active.selectionStart, end: active.selectionEnd };
+      }
+    } catch {}
+    return { key, selection };
+  }
+
+  function restoreFocus(el, saved) {
+    if (!saved || !el || typeof el.querySelectorAll !== 'function') return;
+    const target = Array.from(el.querySelectorAll('[data-econ-focus]')).find(node => node.getAttribute('data-econ-focus') === saved.key);
+    if (!target) return;
+    try {
+      target.focus({ preventScroll: true });
+    } catch {}
+    if (saved.selection && typeof target.setSelectionRange === 'function') {
+      try {
+        target.setSelectionRange(saved.selection.start, saved.selection.end);
+      } catch {}
+    }
+  }
+
+  function renderInto(el, node = view()) {
+    const savedFocus = captureFocus(el);
+    renderContent(el, 'economy-live', node);
+    restoreFocus(el, savedFocus);
   }
 
   function paint() {
@@ -131,7 +188,7 @@ const EconomyLive = (() => {
     if (typeof $ !== 'function' || typeof renderContent !== 'function') return;
     const el = $('#view-economy');
     if (!el) return;
-    renderContent(el, 'economy-live', view());
+    renderInto(el);
   }
 
   function shapeInto(st, snapshot) {
@@ -244,7 +301,7 @@ const EconomyLive = (() => {
     if ((payload.type === 'observation' && payload.observation) || payload.observation) {
       if (Foundation) Foundation.applyObservation(st, payload.observation || payload);
     }
-    if (payload.type === 'warning' && payload.warning?.message) showToast(payload.warning.message, 'error');
+    if (payload.type === 'warning' && payload.warning?.message) showWarningToast(st, payload.warning);
     scheduleAutoRefresh();
     rerenderIfCurrent();
   }
@@ -441,7 +498,7 @@ const EconomyLive = (() => {
   function scheduleAutoRefresh() {
     const st = store();
     if (st.auto?.paused) return;
-    if (!st.shaped) return;
+    if (!st.shaped || !hasActiveRound(st)) return;
     const status = st.status || {};
     if (!(status.phase === 'running' || status.running === true)) return;
     const features = foundationFeatures(st);
@@ -476,7 +533,7 @@ const EconomyLive = (() => {
     const status = st.status || {};
     if (st.auto?.paused) return;
     if (!(status.phase === 'running' || status.running === true)) return;
-    if (!st.shaped) return;
+    if (!st.shaped || !hasActiveRound(st)) return;
     const features = foundationFeatures(st);
     const apiObj = captureApi() || {};
     const baseKey = Shape?.liveSignature
@@ -823,7 +880,7 @@ const EconomyLive = (() => {
     const node = view();
     if (typeof $ === 'function' && typeof renderContent === 'function') {
       const el = $('#view-economy');
-      if (el) renderContent(el, 'economy-live', node);
+      if (el) renderInto(el, node);
     }
     return node;
   }

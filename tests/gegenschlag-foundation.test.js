@@ -1054,6 +1054,12 @@ test('service exposes foundation methods, caches observation events, dedupes in-
   );
   assert.equal(JSON.stringify(badSetup.events).includes('leak-secret-123'), false);
   assert.equal(badSetup.logs.join(' ').includes('leak-secret-123'), false);
+  assert.equal(
+    badSetup.events.some(event => event.payload?.type === 'warning'),
+    false,
+    'request failures are returned to the caller without a global warning toast event'
+  );
+  assert.ok(badSetup.svc.getStatus().warnings.some(item => /token=\[redacted\]/.test(item.message)));
   await badSetup.svc.stop();
 
   const badSmoothSetup = setupService({

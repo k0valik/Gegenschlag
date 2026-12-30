@@ -57,6 +57,7 @@ const EconomySessionSmooth = (() => {
       manualObservationSigma: '',
       callerObservationSigma: '',
       customJson: '',
+      advancedOpen: false,
       loading: false,
       error: '',
       notice: '',
@@ -330,6 +331,7 @@ const EconomySessionSmooth = (() => {
           'select',
           {
             'aria-label': keyStr(labelKey),
+            'data-econ-focus': `sessionSmooth.${labelKey}`,
             disabled: disabled ? true : undefined,
             onchange: event => onchange(event.target.value)
           },
@@ -346,6 +348,7 @@ const EconomySessionSmooth = (() => {
         { class: 'econ-field econ-session-smooth-check' },
         el('input', {
           type: 'checkbox',
+          'data-econ-focus': `sessionSmooth.${labelKey}`,
           checked: checked ? true : undefined,
           disabled: disabled ? true : undefined,
           onchange: event => onchange(event.target.checked)
@@ -366,6 +369,7 @@ const EconomySessionSmooth = (() => {
         el('span', {}, L(labelKey)),
         el('input', {
           type,
+          'data-econ-focus': `sessionSmooth.${labelKey}`,
           list: list || undefined,
           min,
           step,
@@ -853,7 +857,16 @@ const EconomySessionSmooth = (() => {
         ),
         el(
           'details',
-          { class: 'econ-session-smooth-advanced' },
+          {
+            class: 'econ-session-smooth-advanced',
+            open: s.advancedOpen ? true : undefined,
+            ontoggle: event => {
+              const current = store();
+              const currentSession = ensure(current);
+              const target = event?.currentTarget || event?.target;
+              currentSession.advancedOpen = !!(target && target.open);
+            }
+          },
           el('summary', {}, L('economySessionSmooth.advanced_title')),
           el(
             'div',
