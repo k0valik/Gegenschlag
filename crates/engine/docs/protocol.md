@@ -1167,7 +1167,8 @@ Result: `CaptureStatus` (`state:"stopped"`). Emits `capture.status`.
 
 Params `{}`. Requires capture running/connected and an active GSI session
 (`NO_ACTIVE_SESSION` otherwise; `CAPTURE_NOT_RUNNING` when stopped). Takes an
-immediate frame, correlates it with the nearest GSI payload sample, persists
+immediate frame, coerces it causally into the GSI state-context timeline
+(latest payload received at or before `capturedAtMs`), persists
 frame+manifest, emits `capture.frame`. Result: `FrameRecord` (same shape as
 manifest entry/event).
 
@@ -1223,21 +1224,66 @@ when `includeImage` is true. Errors: `SESSION_*`, `NO_ACTIVE_SESSION`,
     "roundPhase": "live",
     "map": "de_dust2",
     "mapPhase": "live",
+    "contextId": "ctx-1",
+    "contextStartSeq": 1,
+    "contextStartMs": 1766658100990,
+    "anchorAgeMs": 10,
+    "sinceContextStartMs": 10,
+    "gsiPhase": "live",
+    "bomb": null,
+    "ctScore": 3,
+    "tScore": 1,
+    "confidence": "high|medium|low|none",
+    "flags": ["stale", "boundary_ambiguous", "gameover", "menu", "map_removed"],
+    "boundaryAmbiguous": false,
+    "alternatives": [
+      {
+        "relation": "previous",
+        "contextId": "ctx-8",
+        "contextStartSeq": 8,
+        "contextStartMs": 1766658100500,
+        "transitionDistanceMs": 120,
+        "round": 4,
+        "roundPhase": "over",
+        "mapPhase": "live",
+        "gsiPhase": "over",
+        "bomb": null,
+        "ctScore": 2,
+        "tScore": 1
+      }
+    ],
     "assumptions": ["frame capturedAtMs is the midpoint of the OBS GetSourceScreenshot request/response timestamps", "..."]
   }
 }
 ```
 
+- **Causal mapping:** the anchor is the latest GSI payload with
+  `receivedAtMs <= capturedAtMs` (no future payload leakage; deterministic for
+  later OCR back-mapping). Static deltas are `capturedAtMs - payloadReceivedAtMs`
+  (non-negative age), exposed as `deltaMs` and `anchorAgeMs`;
+  `withinTolerance`/`matchQuality` only describe freshness
+  (`anchorAgeMs <= skewToleranceMs`) and are **not** a context-validity gate.
+- **Context intervals:** payloads with the same normalized signature
+  (`map`, `mapPhase`, effective `round`, `roundPhase`, `bomb`, CT/T score) are
+  collapsed into one interval (`contextId = ctx-<startSeq>`,
+  `contextStartSeq`, `contextStartMs`, `sinceContextStartMs`). The normalized
+  state applies carry-forward and engine-like bomb resets on effective round
+  change and `over -> freezetime/live`; `mapPhase=gameover` yields
+  `gsiPhase=gameover` even when the captured `roundPhase` is `freezetime`.
+- **Confidence/flags/ambiguity:** `flags` preserves `stale` (anchor older than
+  5 s), `boundary_ambiguous` (frame within `skewToleranceMs` of a context
+  transition), `gameover`, `menu` and `map_removed`. When boundary-ambiguous,
+  `alternatives` contains only the **causal previous** context
+  (`transitionDistanceMs` since the transition); no future context is included.
+  `confidence` is `high`/`medium`/`low`/`none` (`low` for gameover, `medium` for
+  boundary/stale, `high` otherwise).
 - `capturedAtMs` = midpoint `(requestedAtMs + responseAtMs) / 2`; true game
   frame lies within the request/response window (`requestLatencyMs` is the
-  uncertainty). `deltaMs = capturedAtMs - payloadReceivedAtMs` signed (positive
-  = frame after payload receipt); `absDeltaMs <= skewToleranceMs` defines
-  `withinTolerance`. Tie-break prefers the payload already received at/before
-  frame time, then lower seq.
-- GSI `payloadReceivedAtMs` is local listener receipt time; CS2 GSI
-  `buffer`/`throttle` may lag game state. Correlation is temporal, never exact
-  game-event equality; consumers must surface delta/tolerance/assumptions and
-  treat `outside_tolerance`/`no_payload` as uncorrelated.
+  uncertainty). GSI `receivedAtMs` is local listener receipt time; CS2 GSI
+  `buffer`/`throttle` may lag game state (for example `round.bomb=planted` by
+  up to ~2.5 s on the nuke fixture). Correlation is temporal, never exact
+  game-event equality; consumers must surface context/flags/assumptions and
+  treat `no_payload` as unmapped.
 - `capture.status`/`engine.status.capture`/`capture.frames` never include the
   WebSocket password or frame bytes; `capture.frame.get` returns bytes only on
   explicit `includeImage: true`.

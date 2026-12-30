@@ -162,7 +162,10 @@ Key findings and sources:
 ```text
 crates/gegenschlag-core/src/capture.rs
   pure types: FrameRecord, FrameManifest, GsiCorrelation, GsiFrameSample,
-              correlate_frame() deterministic nearest/tolerance/tie-break logic
+              correlate_frame() delegation to capture_context
+crates/gegenschlag-core/src/capture_context.rs
+  pure causal GSI context timeline: semantic context interval collapse,
+  carry-forward + engine-like bomb/round normalization, boundary alternatives
 
 crates/gegenschlag-capture/
   config.rs   persisted <dataDir>/capture.json (password redacted in Debug,
@@ -313,24 +316,38 @@ are ever issued.
   `roi` (currently full frame bounds; future cropping can narrow it), `width`,
   `height` (parsed from PNG/JPEG/BMP header of returned bytes), `format`,
   `quality`, `filePath` (relative to session dir), `bytes`, `correlation`.
-- **Timestamp honesty:** `requestedAtMs` is captured before sending
-  `GetSourceScreenshot`, `responseAtMs` after receiving it, and `capturedAtMs`
-  is the **midpoint**. The true game frame lies within that request/response
-  window; `requestLatencyMs` exposes the uncertainty. `deltaMs` is signed
-  `capturedAtMs - payload.receivedAtMs` (positive = frame after payload
-  receipt), `absDeltaMs` is absolute, `withinTolerance` compares
-  `absDeltaMs <= skewToleranceMs`, `matchQuality` is
-  `within_tolerance | outside_tolerance | no_payload`. Tie-break picks the
-  payload already received at/before frame time, then lower seq. Every
-  correlation carries explicit assumptions.
+- **Timestamp honesty / causal coercion:** `requestedAtMs` is captured before
+  sending `GetSourceScreenshot`, `responseAtMs` after receiving it, and
+  `capturedAtMs` is the **midpoint**. The true game frame lies within that
+  request/response window; `requestLatencyMs` exposes the uncertainty. Frame
+  context is strictly causal: anchor = latest payload with
+  `receivedAtMs <= capturedAtMs`. Semantically duplicate payloads collapse into
+  context intervals keyed by map/mapPhase/effective round/roundPhase/bomb/
+  scores; missing fields carry forward, bomb resets on effective round change
+  and `over -> freezetime/live`, and `mapPhase=gameover` is the effective phase
+  even when `roundPhase=freezetime`. `deltaMs`/`anchorAgeMs` are non-negative
+  age `capturedAtMs - payload.receivedAtMs`; `withinTolerance` compares
+  `anchorAgeMs <= skewToleranceMs` as a freshness hint (not a validity gate);
+  `matchQuality` is `within_tolerance | outside_tolerance | no_payload`.
+  `GsiCorrelation` additionally carries `contextId`/`contextStartSeq`/
+  `contextStartMs`, `sinceContextStartMs`, `gsiPhase`, `bomb`, `ctScore`/
+  `tScore`, `confidence` (`high`/`medium`/`low`/`none`), `flags` (`stale`,
+  `boundary_ambiguous`, `gameover`, `menu`, `map_removed`),
+  `boundaryAmbiguous` and causal **previous** `alternatives` (within
+  `skewToleranceMs`; never future payloads). Every correlation carries explicit
+  assumptions.
 - **No false exactness:** `payload.receivedAtMs` is the sidecar HTTP listener
   receipt time; CS2's GSI `buffer`/`throttle` (cfg uses 0.1 s each) can lag game
-  state, so `deltaMs` is a local temporal correlation, not an exact game-event
-  timestamp. Consumers must show the delta/tolerance and treat
-  `outside_tolerance`/`no_payload` as uncorrelated.
+  state (e.g. `round.bomb=planted` lagged 0.2–2.5 s on the nuke fixture), so
+  context mapping is not an exact game-event timestamp. Consumers should use
+  the frozen frame correlation/context for later OCR back-mapping rather than
+  recomputing against future payloads; `stale` (anchor >5 s) means heartbeat-gap
+  staleness, while boundary/stale confidence is explicit.
 - GSI sample window: worker shares an in-memory ring of the last 600 accepted
   payload samples for the active session (cleared on session boundary); each
-  sample stores seq/receivedAtMs/map/round/roundPhase/mapPhase.
+  sample stores seq/receivedAtMs/map/round/roundPhase/mapPhase/bomb/scores/
+  playerActivity/mapRemoved. Mapping is recomputed deterministically from the
+  causal prefix on each capture and frozen in the frame manifest.
 
 ## 6. Clean-game / HLAE guard
 
@@ -388,7 +405,9 @@ are ever issued.
 - `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D
   warnings`, `cargo test --locked`, `cargo build --locked --release` (final
   validation evidence reported in the commit/PR report).
-- Core pure correlation tests (nearest/signed delta/tolerance/tie/no payload,
+- Core pure coercion/correlation tests (causal cutoff/no future leakage,
+  context interval carry-forward/collapse, bomb reset, gameover/menu/map
+  removed, boundary ambiguity/tolerance, heartbeat staleness, determinism,
   serialization).
 - Capture crate unit tests: config defaults/validation/redaction/0600/corrupt
   fallback, Linux+Windows launch plans (`--portable`, XDG_CONFIG_HOME, password

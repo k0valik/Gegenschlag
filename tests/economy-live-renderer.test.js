@@ -1818,6 +1818,55 @@ test('EconomyShape shapes OBS capture status/preflight/frames, config forms and 
   assert.equal(frame.correlation.matchQuality, 'within_tolerance');
   assert.equal(frame.correlation.deltaMs, 10);
   assert.equal(frame.correlation.skewToleranceMs, 250);
+  assert.equal(frame.correlation.contextId, 'ctx-1');
+  assert.equal(frame.correlation.contextStartSeq, 1);
+  assert.equal(frame.correlation.anchorAgeMs, 10);
+  assert.equal(frame.correlation.gsiPhase, 'live');
+  assert.equal(frame.correlation.confidence, 'high');
+  assert.deepEqual(frame.correlation.flags, []);
+  assert.equal(frame.correlation.boundaryAmbiguous, false);
+  assert.deepEqual(frame.correlation.alternatives, []);
+  const shapedCorrelation = EconomyShape.shapeCaptureFrame({
+    ...slice3Frame,
+    correlation: {
+      ...slice3Frame.correlation,
+      contextId: 'ctx-7',
+      contextStartSeq: 7,
+      contextStartMs: 1766658100900,
+      anchorAgeMs: 8800,
+      sinceContextStartMs: 120,
+      gsiPhase: 'freeze_end',
+      bomb: 'planted',
+      ctScore: 9,
+      tScore: 1,
+      confidence: 'medium',
+      flags: ['stale', 'boundary_ambiguous', 'unknown_flag'],
+      boundaryAmbiguous: true,
+      alternatives: [
+        {
+          relation: 'previous',
+          contextId: 'ctx-5',
+          contextStartSeq: 5,
+          contextStartMs: 1766658090000,
+          transitionDistanceMs: 120,
+          round: 11,
+          roundPhase: 'over',
+          mapPhase: 'live',
+          gsiPhase: 'over',
+          bomb: 'planted',
+          ctScore: 9,
+          tScore: 1
+        },
+        { relation: '', contextId: 'bad' }
+      ]
+    }
+  }).correlation;
+  assert.equal(shapedCorrelation.confidence, 'medium');
+  assert.deepEqual(shapedCorrelation.flags, ['stale', 'boundary_ambiguous']);
+  assert.equal(shapedCorrelation.boundaryAmbiguous, true);
+  assert.equal(shapedCorrelation.alternatives.length, 1);
+  assert.equal(shapedCorrelation.alternatives[0].contextId, 'ctx-5');
+  assert.equal(shapedCorrelation.alternatives[0].transitionDistanceMs, 120);
   assert.equal(frame.hasImage, true);
   assert.equal(EconomyShape.isSafeImageDataUri(frame.imageData), true);
   assert.equal(EconomyShape.isSafeImageDataUri('javascript:alert(1)'), false);

@@ -593,6 +593,76 @@ mod tests {
     }
 
     #[test]
+    fn stored_frame_preserves_frozen_causal_context_for_later_ocr_mapping() {
+        use crate::core::capture::{CorrelationConfidence, CorrelationFlag, GsiFrameSample};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let store = CaptureStore::new(tmp.path());
+        let sid = "s-ocr-context";
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(TINY_PNG_B64)
+            .unwrap();
+        let samples = vec![
+            GsiFrameSample {
+                seq: 1,
+                received_at_ms: 1000,
+                map: Some("de_nuke".into()),
+                round: Some(5),
+                round_phase: Some("live".into()),
+                map_phase: Some("live".into()),
+                bomb: None,
+                ct_score: Some(3),
+                t_score: Some(1),
+                player_activity: Some("playing".into()),
+                map_removed: false,
+            },
+            GsiFrameSample {
+                seq: 2,
+                received_at_ms: 1500,
+                map: Some("de_nuke".into()),
+                round: Some(6),
+                round_phase: Some("freezetime".into()),
+                map_phase: Some("live".into()),
+                bomb: None,
+                ct_score: Some(3),
+                t_score: Some(2),
+                player_activity: Some("playing".into()),
+                map_removed: false,
+            },
+        ];
+        let correlation = correlate_frame(sid, 1600, &samples, 250);
+        assert_eq!(correlation.context_id.as_deref(), Some("ctx-2"));
+        assert!(correlation.boundary_ambiguous);
+        assert_eq!(correlation.alternatives.len(), 1);
+
+        let mut frame = pending("png", png);
+        frame.captured_at_ms = 1600;
+        frame.requested_at_ms = 1590;
+        frame.response_at_ms = 1610;
+        frame.correlation = correlation.clone();
+        let stored = store.store_frame(sid, 5, frame).unwrap();
+        assert_eq!(stored.record.correlation, correlation);
+
+        // Manifest reload and candidate conversion preserve the frozen OCR context.
+        let listed = store.list_frames(sid).unwrap();
+        assert_eq!(listed.len(), 1);
+        let corr = &listed[0].correlation;
+        assert_eq!(corr.payload_seq, Some(2));
+        assert_eq!(corr.context_id.as_deref(), Some("ctx-2"));
+        assert_eq!(corr.context_start_seq, Some(2));
+        assert_eq!(corr.context_start_ms, Some(1500));
+        assert_eq!(corr.anchor_age_ms, Some(100));
+        assert_eq!(corr.since_context_start_ms, Some(100));
+        assert_eq!(corr.round, Some(6));
+        assert_eq!(corr.gsi_phase.as_deref(), Some("freezetime"));
+        assert_eq!(corr.t_score, Some(2));
+        assert_eq!(corr.confidence, CorrelationConfidence::Medium);
+        assert!(corr.flags.contains(&CorrelationFlag::BoundaryAmbiguous));
+        assert_eq!(corr.alternatives[0].context_id, "ctx-1");
+        assert_eq!(corr.alternatives[0].round, Some(5));
+    }
+
+    #[test]
     fn mime_and_extension_normalization() {
         assert_eq!(CaptureStore::mime_for_format("jpeg"), "image/jpeg");
         assert_eq!(CaptureStore::mime_for_format("png"), "image/png");

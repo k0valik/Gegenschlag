@@ -988,6 +988,40 @@ impl Engine {
         }
     }
 
+    /// Build the capture-timeline sample from the tracker-normalized state plus
+    /// raw payload flags needed by causal frame context coercion (menu activity,
+    /// map removal after a map was previously observed).
+    fn build_capture_frame_sample(
+        seq: u64,
+        received_at_ms: u64,
+        tracker: &derive::LiveTracker,
+        cleaned_raw: &Value,
+    ) -> GsiFrameSample {
+        let raw_activity = cleaned_raw
+            .get("player")
+            .and_then(|player| player.get("activity"))
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
+        let local_activity = tracker
+            .local_observation
+            .as_ref()
+            .and_then(|obs| obs.activity.clone());
+        let map_removed = cleaned_raw.get("map").is_none() && tracker.saw_map;
+        GsiFrameSample {
+            seq,
+            received_at_ms,
+            map: tracker.map_name.clone(),
+            round: tracker.round_number,
+            round_phase: tracker.round_phase.clone(),
+            map_phase: tracker.map_phase.clone(),
+            bomb: tracker.bomb_state.clone(),
+            ct_score: tracker.score_ct,
+            t_score: tracker.score_t,
+            player_activity: raw_activity.or(local_activity),
+            map_removed,
+        }
+    }
+
     /// Process one accepted raw GSI payload.
     pub fn process_payload(&mut self, payload: RawGsiPayload) {
         self.payload_count = self.payload_count.saturating_add(1);
@@ -1061,14 +1095,12 @@ impl Engine {
             session.meta.rounds_seen = session.tracker.rounds_seen.len() as u32;
             capture_sample = Some((
                 session.meta.session_id.clone(),
-                GsiFrameSample {
+                Self::build_capture_frame_sample(
                     seq,
-                    received_at_ms: payload.received_at_ms,
-                    map: session.tracker.map_name.clone(),
-                    round: session.tracker.round_number,
-                    round_phase: session.tracker.round_phase.clone(),
-                    map_phase: session.tracker.map_phase.clone(),
-                },
+                    payload.received_at_ms,
+                    &session.tracker,
+                    &cleaned_raw,
+                ),
             ));
             let meta_clone = session.meta.clone();
             if let Err(err) = self.store.write_meta(&meta_clone) {
@@ -2436,5 +2468,40 @@ mod tests {
         let hello = Engine::hello_result();
         assert_eq!(hello["engine"], "gegenschlag-engine");
         assert_eq!(hello["protocol"], 0);
+    }
+
+    #[test]
+    fn capture_sample_preserves_normalized_state_and_raw_menu_map_removed_flags() {
+        let mut tracker = derive::LiveTracker::new();
+        tracker.map_name = Some("de_nuke".to_string());
+        tracker.map_phase = Some("gameover".to_string());
+        tracker.round_number = Some(14);
+        tracker.round_phase = Some("freezetime".to_string());
+        tracker.bomb_state = Some("planted".to_string());
+        tracker.score_ct = Some(1);
+        tracker.score_t = Some(13);
+        tracker.saw_map = true;
+        let raw = json!({
+            "player": {"activity": "menu"},
+            "provider": {"steamid": "76561190000000001"}
+        });
+        let sample = Engine::build_capture_frame_sample(77, 1798663446930, &tracker, &raw);
+        assert_eq!(sample.seq, 77);
+        assert_eq!(sample.received_at_ms, 1798663446930);
+        assert_eq!(sample.map.as_deref(), Some("de_nuke"));
+        assert_eq!(sample.round, Some(14));
+        assert_eq!(sample.round_phase.as_deref(), Some("freezetime"));
+        assert_eq!(sample.map_phase.as_deref(), Some("gameover"));
+        assert_eq!(sample.bomb.as_deref(), Some("planted"));
+        assert_eq!(sample.ct_score, Some(1));
+        assert_eq!(sample.t_score, Some(13));
+        assert_eq!(sample.player_activity.as_deref(), Some("menu"));
+        assert!(sample.map_removed);
+
+        // A normal payload carrying a map block is not map-removed.
+        let raw_with_map = json!({"map": {"name": "de_nuke"}, "player": {"activity": "playing"}});
+        let sample = Engine::build_capture_frame_sample(78, 1798663447000, &tracker, &raw_with_map);
+        assert!(!sample.map_removed);
+        assert_eq!(sample.player_activity.as_deref(), Some("playing"));
     }
 }

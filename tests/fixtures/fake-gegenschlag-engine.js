@@ -2702,11 +2702,26 @@ function captureFrameRecord(trigger = 'manual') {
       roundPhase: 'live',
       map: 'de_dust2',
       mapPhase: 'live',
+      contextId: 'ctx-1',
+      contextStartSeq: 1,
+      contextStartMs: capturedAtMs - deltaMs,
+      anchorAgeMs: deltaMs,
+      sinceContextStartMs: deltaMs,
+      gsiPhase: 'live',
+      bomb: null,
+      ctScore: null,
+      tScore: null,
+      confidence: 'high',
+      flags: [],
+      boundaryAmbiguous: false,
+      alternatives: [],
       assumptions: [
         'frame capturedAtMs is the midpoint of the OBS GetSourceScreenshot request/response timestamps',
-        'deltaMs = frame.capturedAtMs - gsi.receivedAtMs (signed; positive means frame after payload receipt)',
-        'GSI receivedAtMs is the sidecar HTTP listener receipt time; CS2 GSI buffer/throttle can lag game state',
-        'nearest GSI payload sample already received when correlation is computed is chosen by absolute timestamp delta; this is a temporal correlation, not frame-exact game state'
+        'frame context uses the latest GSI payload received at or before capturedAtMs (strictly causal; no future payloads)',
+        'deltaMs/anchorAgeMs = frame.capturedAtMs - gsi.receivedAtMs (non-negative age; frame after payload receipt)',
+        'GSI receivedAtMs is the sidecar HTTP listener receipt time; CS2 GSI buffer/throttle can lag game state (for example round.bomb planted)',
+        'semantically duplicate payloads collapse into state-context intervals keyed by map/mapPhase/effective round/roundPhase/bomb/scores; payloadSeq is the causal anchor sample',
+        'boundaryAmbiguous/alternatives include only causal contexts within skewToleranceMs; confidence is a heuristic, not frame-exact game state'
       ]
     }
   };

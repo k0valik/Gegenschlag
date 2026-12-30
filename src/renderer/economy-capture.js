@@ -475,14 +475,16 @@ const EconomyCapture = (() => {
         kvRow(
           'GSI delta',
           corr.deltaMs !== null && corr.deltaMs !== undefined
-            ? `${corr.deltaMs >= 0 ? '+' : ''}${corr.deltaMs} ms (tolerance ${corr.skewToleranceMs ?? '—'} ms)`
+            ? `${corr.deltaMs >= 0 ? '+' : ''}${corr.deltaMs} ms (tolerance ${corr.skewToleranceMs ?? '—'} ms)` +
+                (corr.confidence && corr.confidence !== 'none' ? ` · confidence ${corr.confidence}` : '') +
+                (corr.flags?.length ? ` · ${corr.flags.join(', ')}` : '')
             : '',
           null
         ),
         kvRow(
           'GSI payload',
           corr.payloadSeq !== null && corr.payloadSeq !== undefined
-            ? `#${corr.payloadSeq}${corr.round !== null && corr.round !== undefined ? ` · R${corr.round}` : ''}${corr.roundPhase ? ` ${corr.roundPhase}` : ''}${corr.map ? ` · ${corr.map}` : ''}`
+            ? `#${corr.payloadSeq}${corr.round !== null && corr.round !== undefined ? ` · R${corr.round}` : ''}${corr.gsiPhase || corr.roundPhase ? ` ${corr.gsiPhase || corr.roundPhase}` : ''}${corr.map ? ` · ${corr.map}` : ''}${corr.contextId ? ` · ${corr.contextId}` : ''}${corr.boundaryAmbiguous ? ' · boundary?' : ''}`
             : '',
           null
         ),

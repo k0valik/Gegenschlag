@@ -1138,19 +1138,28 @@ pub fn preflight_result(config: &CaptureConfig, data_dir: &std::path::Path) -> V
 mod tests {
     use super::*;
 
+    fn capture_sample(seq: u64, received_at_ms: u64) -> GsiFrameSample {
+        GsiFrameSample {
+            seq,
+            received_at_ms,
+            map: Some("de_dust2".to_string()),
+            round: Some(5),
+            round_phase: Some("live".to_string()),
+            map_phase: Some("live".to_string()),
+            bomb: None,
+            ct_score: Some(3),
+            t_score: Some(1),
+            player_activity: Some("playing".to_string()),
+            map_removed: false,
+        }
+    }
+
     #[test]
     fn gsi_context_clears_on_session_change_and_bounds() {
         let mut context = CaptureGsiContext::default();
         context.set_session(Some("s1".to_string()));
         for seq in 1..=(MAX_GSI_SAMPLES as u64 + 5) {
-            context.push_sample(GsiFrameSample {
-                seq,
-                received_at_ms: 1000 + seq,
-                map: None,
-                round: None,
-                round_phase: None,
-                map_phase: None,
-            });
+            context.push_sample(capture_sample(seq, 1000 + seq));
         }
         let (session, samples) = context.snapshot();
         assert_eq!(session.as_deref(), Some("s1"));
@@ -1160,5 +1169,39 @@ mod tests {
         let (session, samples) = context.snapshot();
         assert_eq!(session.as_deref(), Some("s2"));
         assert!(samples.is_empty());
+    }
+
+    #[test]
+    fn capture_snapshot_maps_frames_causally_with_context_intervals() {
+        let mut context = CaptureGsiContext::default();
+        context.set_session(Some("s1".to_string()));
+        context.push_sample(capture_sample(1, 1000));
+        context.push_sample(capture_sample(2, 1100));
+        let mut next_round = capture_sample(3, 1600);
+        next_round.round = Some(6);
+        next_round.round_phase = Some("freezetime".to_string());
+        context.push_sample(next_round);
+        let (session, samples) = context.snapshot();
+        let session = session.unwrap();
+        let corr = correlate_frame(&session, 1650, &samples, 250);
+        assert_eq!(corr.payload_seq, Some(3));
+        assert_eq!(corr.round, Some(6));
+        assert_eq!(corr.round_phase.as_deref(), Some("freezetime"));
+        assert_eq!(corr.context_id.as_deref(), Some("ctx-3"));
+        assert_eq!(corr.anchor_age_ms, Some(50));
+        assert!(corr.boundary_ambiguous);
+        assert_eq!(corr.alternatives.len(), 1);
+        assert_eq!(corr.alternatives[0].round, Some(5));
+        assert_eq!(
+            corr.confidence,
+            gegenschlag_engine::core::capture::CorrelationConfidence::Medium
+        );
+
+        // A frame just before the future transition stays on the old context.
+        let corr = correlate_frame(&session, 1599, &samples, 250);
+        assert_eq!(corr.payload_seq, Some(2));
+        assert_eq!(corr.round, Some(5));
+        assert_eq!(corr.context_id.as_deref(), Some("ctx-1"));
+        assert!(!corr.boundary_ambiguous);
     }
 }

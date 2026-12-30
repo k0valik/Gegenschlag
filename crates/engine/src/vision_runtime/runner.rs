@@ -747,7 +747,7 @@ pub fn run_loaded_frames(
                     candidate
                         .correlation
                         .as_ref()
-                        .and_then(|c| c.round_phase.clone())
+                        .and_then(|c| c.gsi_phase.clone().or_else(|| c.round_phase.clone()))
                 })
                 .unwrap_or_else(|| "unknown".to_string());
             let confidence_mean = kept_observations

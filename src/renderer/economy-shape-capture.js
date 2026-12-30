@@ -144,6 +144,34 @@ const EconomyShapeCapture = (() => {
     };
   }
 
+  const CORRELATION_CONFIDENCE = ['none', 'high', 'medium', 'low'];
+  const CORRELATION_FLAGS = ['stale', 'boundary_ambiguous', 'gameover', 'menu', 'map_removed'];
+
+  function normalizeCorrelationFlag(raw) {
+    const flag = clean(raw, 40);
+    return CORRELATION_FLAGS.includes(flag) ? flag : null;
+  }
+
+  function normalizeCorrelationAlternative(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const relation = clean(raw.relation, 20);
+    if (!relation) return null;
+    return {
+      relation,
+      contextId: clean(raw.contextId, 80) || null,
+      contextStartSeq: pickNumber(raw.contextStartSeq),
+      contextStartMs: pickNumber(raw.contextStartMs),
+      transitionDistanceMs: pickNumber(raw.transitionDistanceMs),
+      round: pickNumber(raw.round),
+      roundPhase: clean(raw.roundPhase, 30) || null,
+      mapPhase: clean(raw.mapPhase, 30) || null,
+      gsiPhase: clean(raw.gsiPhase, 30) || null,
+      bomb: clean(raw.bomb, 30) || null,
+      ctScore: pickNumber(raw.ctScore),
+      tScore: pickNumber(raw.tScore)
+    };
+  }
+
   function normalizeCorrelation(raw) {
     const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
     const deltaMs = pickNumber(src.deltaMs);
@@ -151,6 +179,12 @@ const EconomyShapeCapture = (() => {
     const skewToleranceMs = pickNumber(src.skewToleranceMs);
     const matchQualityRaw = clean(src.matchQuality, 40) || 'no_payload';
     const matchQuality = ['within_tolerance', 'outside_tolerance', 'no_payload'].includes(matchQualityRaw) ? matchQualityRaw : 'no_payload';
+    const confidenceRaw = clean(src.confidence, 20) || 'none';
+    const confidence = CORRELATION_CONFIDENCE.includes(confidenceRaw) ? confidenceRaw : 'none';
+    const flags = Array.isArray(src.flags) ? src.flags.slice(0, 8).map(normalizeCorrelationFlag).filter(Boolean) : [];
+    const alternatives = Array.isArray(src.alternatives)
+      ? src.alternatives.slice(0, 4).map(normalizeCorrelationAlternative).filter(Boolean)
+      : [];
     return {
       sessionId: clean(src.sessionId, 128) || null,
       payloadSeq: pickNumber(src.payloadSeq),
@@ -164,6 +198,19 @@ const EconomyShapeCapture = (() => {
       roundPhase: clean(src.roundPhase, 30) || null,
       map: clean(src.map, 60) || null,
       mapPhase: clean(src.mapPhase, 30) || null,
+      contextId: clean(src.contextId, 80) || null,
+      contextStartSeq: pickNumber(src.contextStartSeq),
+      contextStartMs: pickNumber(src.contextStartMs),
+      anchorAgeMs: pickNumber(src.anchorAgeMs, deltaMs),
+      sinceContextStartMs: pickNumber(src.sinceContextStartMs),
+      gsiPhase: clean(src.gsiPhase, 30) || null,
+      bomb: clean(src.bomb, 30) || null,
+      ctScore: pickNumber(src.ctScore),
+      tScore: pickNumber(src.tScore),
+      confidence,
+      flags,
+      boundaryAmbiguous: src.boundaryAmbiguous === true,
+      alternatives,
       assumptions: Array.isArray(src.assumptions)
         ? src.assumptions
             .map(item => clean(item, 300))

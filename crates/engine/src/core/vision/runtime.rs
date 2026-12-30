@@ -760,6 +760,11 @@ mod tests {
                 round: Some(5),
                 round_phase: Some("live".into()),
                 map_phase: Some("live".into()),
+                bomb: None,
+                ct_score: Some(3),
+                t_score: Some(1),
+                player_activity: Some("playing".into()),
+                map_removed: false,
             }],
             250,
         );

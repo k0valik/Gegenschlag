@@ -361,6 +361,17 @@ mod tests {
         assert_eq!(corr.payload_seq, Some(1));
         assert_eq!(corr.payload_received_at_ms, Some(1798220158957));
         assert_eq!(corr.delta_ms, Some(6235));
+        assert_eq!(corr.anchor_age_ms, Some(6235));
+        assert_eq!(corr.context_id.as_deref(), Some("ctx-1"));
+        assert_eq!(corr.context_start_seq, Some(1));
+        assert_eq!(corr.gsi_phase.as_deref(), Some("live"));
+        assert_eq!(
+            corr.confidence,
+            crate::core::capture::CorrelationConfidence::Medium
+        );
+        assert!(corr
+            .flags
+            .contains(&crate::core::capture::CorrelationFlag::Stale));
         assert_eq!(
             corr.match_quality,
             crate::core::capture::CorrelationQuality::OutsideTolerance

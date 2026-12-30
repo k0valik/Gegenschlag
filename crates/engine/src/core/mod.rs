@@ -11,6 +11,7 @@
 pub mod buy_planner;
 pub mod calibration;
 pub mod capture;
+pub mod capture_context;
 pub mod economy;
 pub mod economy_estimation;
 pub mod enemy_economy;
