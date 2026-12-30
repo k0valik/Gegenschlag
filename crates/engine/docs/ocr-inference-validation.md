@@ -8,6 +8,15 @@ fork at exact commit `664a945953e46186b37203fa4902a20d60a32809` plus published
 archive. The old crates.io `ocr-rs =2.4.1`/`bindgen`/unpinned `dev` prebuilt path
 was evaluated and rejected; it is intentionally not part of this runbook.
 
+> **Security gate:** Usage of the OCR stack in this runbook (`ocr-rs` checkout,
+> MNN runtime/prebuilt, downloaded models, probe build and validation scripts) is
+> gated on a separate security vetting pass. Do not run `validate-ocr.sh`,
+> `fetch-hf-models.sh`, `cargo build` for the probe, `ocr-probe`, or the Python
+> validation/tier-comparison scripts until that gate approves the pinned
+> dependencies and artifacts. The local `prior-art/ocr-rs-unvetted/` checkout is
+> quarantined and is never used automatically. After approval, the bootstrap
+> default remains `<repo>/prior-art/ocr-rs` (or an explicit `OCR_RS` path).
+
 ## TL;DR
 
 - **Published `mnn-runtime` prebuilt MNN 3.6.1 is sufficient and good.** No MNN
@@ -15,7 +24,7 @@ was evaluated and rejected; it is intentionally not part of this runbook.
   downloads and SHA-256-verifies the pinned native archive **at build time**,
   statically links `libMNN.a`, and runs **local-only/offline at runtime**.
 - **One-command validation** (works from a fresh Gegenschlag clone):
-  `scripts/ocr/validate-ocr.sh --quick` (or full without `--quick`).
+  `crates/engine/scripts/ocr/validate-ocr.sh --quick` (or full without `--quick`).
   It auto-fetches the pinned sparse `ocr-rs` fork into gitignored
   `prior-art/ocr-rs`, verifies commit/origin/file/model/charset SHA-256s, builds
   the probe with the committed `Cargo.lock`, runs deterministic fixtures, and
@@ -23,7 +32,7 @@ was evaluated and rejected; it is intentionally not part of this runbook.
 - **Two options, one contract:** small is the default (~15.7 MB models); medium
   is optional/accuracy-first (~69.5 MB). Both use the same `OcrEngine` pipeline,
   preprocessing config and byte-identical charset; only weights differ.
-- **Pinned manifest:** `scripts/ocr/MODEL_PINS.json` is the machine-readable
+- **Pinned manifest:** `crates/engine/scripts/ocr/MODEL_PINS.json` is the machine-readable
   source of truth for the fork commit, crate checksums, MNN prebuilt archive,
   model/charset hashes, HF repo revisions/file hashes, licenses, and baseline
   fixtures.
@@ -48,9 +57,9 @@ Optional Python tooling (exact pins committed):
 ```bash
 # Run from the Gegenschlag repo root (paths relative).
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -r scripts/ocr/requirements.lock
+uv pip install --python .venv/bin/python -r crates/engine/scripts/ocr/requirements.lock
 # Direct deps: huggingface_hub==2.8.0 (hf CLI 2.8.0), pillow==12.1.1.
-# Fallback without uv: python3 -m venv .venv && .venv/bin/pip install -r scripts/ocr/requirements.lock
+# Fallback without uv: python3 -m venv .venv && .venv/bin/pip install -r crates/engine/scripts/ocr/requirements.lock
 ```
 
 `validate-ocr.sh` itself needs only Python 3 stdlib, Rust/cargo, git, curl and
@@ -68,17 +77,17 @@ cd Gegenschlag
 # main branch
 
 # 2. Quick validation (auto-clones ocr-rs, builds probe, golden checks; ~1-7 min first build).
-scripts/ocr/validate-ocr.sh --quick
+crates/engine/scripts/ocr/validate-ocr.sh --quick
 
 # 3. Full validation (adds small 720p HUD + medium two-line labels golden cases).
-scripts/ocr/validate-ocr.sh
+crates/engine/scripts/ocr/validate-ocr.sh
 
 # 3b. Optional quick smoke on committed reference CS2 HUD screenshots (small model).
-scripts/ocr/validate-ocr.sh --quick --with-screenshots
+crates/engine/scripts/ocr/validate-ocr.sh --quick --with-screenshots
 
 # Optional: verify downloaded/inspected HF provenance files (needs .venv above).
-scripts/ocr/fetch-hf-models.sh            # downloads pinned HF repos to prior-art/hf-models/
-SKIP_DOWNLOAD=1 scripts/ocr/fetch-hf-models.sh  # offline hash verification of existing files
+crates/engine/scripts/ocr/fetch-hf-models.sh            # downloads pinned HF repos to prior-art/hf-models/
+SKIP_DOWNLOAD=1 crates/engine/scripts/ocr/fetch-hf-models.sh  # offline hash verification of existing files
 ```
 
 Environment overrides (all optional; defaults work from a fresh clone):
@@ -90,8 +99,8 @@ Environment overrides (all optional; defaults work from a fresh clone):
   temp-path overrides work even when `prior-art/ocr-rs` is absent.
 - `MODEL_PINS`, `FIXTURES_DIR`, `GOLDEN_DIR`, `RESULTS_DIR`, `PROBE_DIR`,
   `PROBE_TARGET_DIR`, `MODELS_DIR`, `PYTHON_BIN`, `REGEN_FIXTURES=1`.
-  Defaults: pins under `scripts/ocr/`, fixtures/goldens under
-  `scripts/ocr/baselines/`, probe/raw results under gitignored `eval/ocr/`.
+  Defaults: pins under `crates/engine/scripts/ocr/`, fixtures/goldens under
+  `crates/engine/scripts/ocr/baselines/`, probe/raw results under gitignored `eval/ocr/`.
 
 If the fork directory is missing, the script does a shallow sparse fetch of the
 exact commit into `prior-art/ocr-rs` (gitignored), then verifies origin, HEAD,
@@ -102,7 +111,7 @@ and exits non-zero.
 
 ## What gets created / what is committed
 
-Committed under `scripts/ocr/` (small, reviewable, reproducible baseline):
+Committed under `crates/engine/scripts/ocr/` (small, reviewable, reproducible baseline):
 
 | Path                                                        | Purpose                                                                                                                                                                                                                                                                                                |
 | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -143,7 +152,7 @@ inspection only.
 
 **Fresh-clone verification evidence (2026-12-25):** a clean shallow clone of the
 runbook branch (then in `demo_lab`, commit `aeedfef`; scripts/docs migrated
-unchanged to Gegenschlag) was tested on this machine. `scripts/ocr/validate-ocr.sh --quick` auto-fetched
+unchanged to Gegenschlag) was tested on this machine. `crates/engine/scripts/ocr/validate-ocr.sh --quick` auto-fetched
 the sparse fork (`prior-art/ocr-rs`, 134 MB, pinned commit verified), downloaded
 the verified MNN prebuilt and crates, compiled the probe from scratch in
 ~5m03s, matched golden cases and ended with `validation assertions passed`.
@@ -154,7 +163,7 @@ all four repos; missing prerequisites/HF files produced clear error guidance.
 
 ## Pinned baseline and provenance
 
-Authoritative machine-readable version: `scripts/ocr/MODEL_PINS.json`.
+Authoritative machine-readable version: `crates/engine/scripts/ocr/MODEL_PINS.json`.
 
 | Component         | Pin                                                                                                                                                                                                                                                                                                                            | License                                                            |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------ |
@@ -288,7 +297,7 @@ download).
 ## Reference CS2 HUD screenshots (quick checks)
 
 Three user-provided static CS2 gameplay screenshots (1366×768 RGB JPEGs,
-committed with permission) live in `scripts/ocr/baselines/screenshots/` with
+committed with permission) live in `crates/engine/scripts/ocr/baselines/screenshots/` with
 their own `README.md`, exact hashes and visible-HUD notes:
 
 - `csscreen1.jpg` — Dust II tunnel/stairs HUD: top economy/equipment bar,
@@ -300,7 +309,7 @@ their own `README.md`, exact hashes and visible-HUD notes:
 They give real-looking CS2 HUD text for quick OCR/vision smoke checks and ROI
 framing while Windows/CS2 capture is deferred. They are **not golden accuracy
 assertions** (filenames say `1080p` but frames are 1366×768; no ROI/UI-scale
-calibration yet). Run `scripts/ocr/validate-ocr.sh --quick --with-screenshots`
+calibration yet). Run `crates/engine/scripts/ocr/validate-ocr.sh --quick --with-screenshots`
 to verify hashes and check the small model finds HUD text (>=5 results each;
 sample texts printed; raw JSON under gitignored `eval/ocr/results/`). Hashes are
 recorded in `MODEL_PINS.json` (`reference_screenshots`).
@@ -313,18 +322,18 @@ reference HUD screenshots) using the same probe, preprocessing, charsets and
 extraction pipeline as above. Script:
 
 ```bash
-cargo build --locked --release -p gegenschlag-vision
-python3 scripts/ocr/compare-ocr-tiers.py \
+cargo build --locked --release -p gegenschlag-engine --bin gegenschlag-vision
+python3 crates/engine/scripts/ocr/compare-ocr-tiers.py \
   --probe-bin eval/ocr/probe/target/release/ocr-probe \
   --models-dir prior-art/ocr-rs/models \
   --cli-bin target/release/gegenschlag-vision \
   --out-dir eval/ocr/tier-comparison \
-  --summary-out fixtures/vision/validation/tier-comparison.json
+  --summary-out crates/engine/fixtures/vision/validation/tier-comparison.json
 # add --reuse-ocr to reuse already generated raw probe JSON under eval/
 ```
 
 Raw probe JSON/logs stay gitignored under `eval/`; the committed
-`fixtures/vision/validation/tier-comparison.json` stores compact metrics,
+`crates/engine/fixtures/vision/validation/tier-comparison.json` stores compact metrics,
 failures, text diffs and thread-benchmark results only. Machine: Intel
 i5-3337U (2 physical/4 logical threads, no AVX2), 5.6 GiB RAM, Ubuntu
 glibc 2.43, CPU-only MNN 3.6.1; all timings are **machine-specific and noisy**
@@ -378,7 +387,7 @@ Validation ROI probe costs (`--roi` crop, 2 threads, warmup=0/runs=1, mean
 cold recognize): killfeed small ~1.5–2.4 s vs medium ~8.9–12.4 s (~5–6×);
 scoreboard small ~6.6–8.9 s vs medium ~32.9–69.5 s (~5–8×). Peak RSS:
 small ~158–191 MB vs medium ~437–526 MB. Details per variant/frame are in
-`fixtures/vision/validation/tier-comparison.json` (`ocrPerformance`).
+`crates/engine/fixtures/vision/validation/tier-comparison.json` (`ocrPerformance`).
 
 ### Synthetic fixtures (7 deterministic PNGs)
 
@@ -457,7 +466,7 @@ score on 1080p; its only clear win is one base overlay victim recovery and
 some extra screenshot fragments. Re-evaluate medium only with real 1080p/1440p
 captures or targeted crop/threshold changes. `gegenschlag-vision` extraction
 tier differences are recorded per frame/variant in
-deterministic `fixtures/vision/validation/tier-comparison.json`.
+deterministic `crates/engine/fixtures/vision/validation/tier-comparison.json`.
 
 ## Known limitations / remaining work
 
@@ -474,14 +483,15 @@ deterministic `fixtures/vision/validation/tier-comparison.json`.
 
 ## Canonical home
 
-This is the canonical OCR validation baseline for the Gegenschlag Rust sidecar
-(`k0vaclanker/Gegenschlag`). Everything needed to reproduce it is committed in
-this repository (`docs/ocr-inference-validation.md`, `scripts/ocr/`,
-`scripts/ocr/MODEL_PINS.json`, `scripts/ocr/baselines/`); generated checkouts,
-HF downloads, builds and raw results stay gitignored under `prior-art/ocr-rs/`,
-`prior-art/hf-models/` and `eval/ocr/`. Gegenschlag's `docs/ocr-inference-validation.md`
-is a pointer only. Keep this repository as the single canonical copy of
-`MODEL_PINS.json` and update it on any fork/crate/model bump.
+This is the canonical OCR validation baseline for the Gegenschlag engine
+monorepo. Everything needed to reproduce it is committed under `crates/engine/`
+(`crates/engine/docs/ocr-inference-validation.md`, `crates/engine/scripts/ocr/`,
+`crates/engine/scripts/ocr/MODEL_PINS.json`,
+`crates/engine/scripts/ocr/baselines/`); generated checkouts, HF downloads,
+builds and raw results stay gitignored under repo-root `prior-art/ocr-rs/`,
+`prior-art/hf-models/` and `eval/ocr/`. Keep `crates/engine/scripts/ocr/MODEL_PINS.json`
+as the single canonical pin manifest and update it on any fork/crate/model bump.
+Model-dependent usage remains gated on the security vetting pass noted at the top.
 
 ## Vision extraction pipeline follow-up (local/model-dependent)
 
@@ -492,8 +502,8 @@ bboxes are translated back to full target-frame pixels) and `--resize W,H`
 behavior and golden comparisons are unchanged.
 
 The model-free extraction/segmentation layer is the workspace binary
-`gegenschlag-vision` (`crates/gegenschlag-vision-cli`, pure core, no OCR/image
-deps in default CI) plus `scripts/ocr/vision-validation.py`. Together they run
+`gegenschlag-vision` (`crates/engine/src/bin/gegenschlag-vision.rs` in package `gegenschlag-engine`, pure core, no OCR/image
+deps in default CI) plus `crates/engine/scripts/ocr/vision-validation.py`. Together they run
 PP-OCRv6 small (optionally medium) over the committed killfeed/scoreboard
 fixtures, emit per-frame structured killfeed/scoreboard extraction JSON with
 warnings/identity resolution, compare against human-transcribed expected

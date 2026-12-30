@@ -2,6 +2,14 @@
 
 Status: **optional local runtime seam + model-free CLI/tests implemented; real 1080p/1440p capture calibration, weapon-icon extraction and Windows/CS2 runtime validation remain deferred.**
 
+> **Security gate:** Running the OCR probe/models documented here is gated on a
+> separate security vetting pass. Do not run `validate-ocr.sh`, `cargo build`
+> for the probe, `ocr-probe`, or model-dependent `gegenschlag-vision-runtime`
+> `run`/`check` commands against unvetted checkouts/artifacts. The quarantined
+> `prior-art/ocr-rs-unvetted/` checkout is never used automatically; the
+> post-approval bootstrap default remains `<repo>/prior-art/ocr-rs` (or an
+> explicit `OCR_RS` path).
+
 ## Scope and safety
 
 - Default build/CI remains model-free: no MNN/OCR/image crates are linked into the
@@ -20,10 +28,10 @@ Status: **optional local runtime seam + model-free CLI/tests implemented; real 1
 
 ## Components
 
-- `crates/gegenschlag-core/src/vision/runtime.rs`: pure frame selection/correlation
+- `crates/engine/src/core/vision/runtime.rs`: pure frame selection/correlation
   planning, confidence/dedup filtering, `ObservationBatch`/`economy.observe`
   payload assembly and deterministic tests.
-- `crates/gegenschlag-vision-runtime/`:
+- `crates/engine/src/vision_runtime/` + `crates/engine/src/bin/gegenschlag-vision-runtime.rs`:
   - library: local config (`vision.json`), session/fixture frame manifests,
     conservative roster loading, external OCR-probe + vision-CLI backends,
     pin/status checks and runner orchestration;
@@ -33,16 +41,16 @@ Status: **optional local runtime seam + model-free CLI/tests implemented; real 1
     session frames, optionally emitting `economy.observe` payloads.
 - Engine integration: additive `vision.configure` / `vision.analyze` methods,
   replay/persistence/config warnings, optional ingest through `economy.observe`.
-- Fixtures: `fixtures/vision/runtime/fixture_manifest.json` points at the
+- Fixtures: `crates/engine/fixtures/vision/runtime/fixture_manifest.json` points at the
   committed staged OBS killfeed frames + scoreboard screenshots and capture/GSI
-  samples; `fixtures/protocol/slice7.jsonl` documents the additive protocol.
+  samples; `crates/engine/fixtures/protocol/slice7.jsonl` documents the additive protocol.
 
 ## Commands
 
 ```sh
-cargo run --locked -p gegenschlag-vision-runtime -- plan \
-  --manifest fixtures/vision/runtime/fixture_manifest.json --kind auto
-cargo run --locked -p gegenschlag-vision-runtime -- check \
+cargo run --locked -p gegenschlag-engine --bin gegenschlag-vision-runtime -- plan \
+  --manifest crates/engine/fixtures/vision/runtime/fixture_manifest.json --kind auto
+cargo run --locked -p gegenschlag-engine --bin gegenschlag-vision-runtime -- check \
   --probe-bin eval/ocr/probe/target/release/ocr-probe \
   --vision-cli-bin target/release/gegenschlag-vision \
   --models-dir prior-art/ocr-rs/models
@@ -57,7 +65,7 @@ existing offline pipeline/bridge validation remains in
 ## Validation and blockers
 
 - `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`,
-  `cargo test --locked` and `python3 scripts/check_contracts.py` cover pure/core,
+  `cargo test --locked` and `python3 crates/engine/scripts/check_contracts.py` cover pure/core,
   config, manifest, backend-fake, runner/filter, engine/protocol integration and
   contract checks without model files.
 - Deferred: real model-dependent end-to-end run on staged frames, real 1080p/1440p

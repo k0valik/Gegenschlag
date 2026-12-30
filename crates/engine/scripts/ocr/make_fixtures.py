@@ -3,7 +3,7 @@
 
 Uses Pillow. No real player names/SteamIDs, demos or screenshots are used.
 By default writes the committed baseline fixtures under
-scripts/ocr/baselines/fixtures/; pass --out to write elsewhere.
+crates/engine/scripts/ocr/baselines/fixtures/; pass --out to write elsewhere.
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ except ImportError as exc:  # pragma: no cover - setup guidance
     raise SystemExit(
         "Pillow is required to (re)generate fixtures. Install the pinned tooling: "
         "uv venv --python 3.12 .venv && "
-        "uv pip install --python .venv/bin/python -r scripts/ocr/requirements.lock "
+        "uv pip install --python .venv/bin/python -r crates/engine/scripts/ocr/requirements.lock "
         "then run with PYTHON_BIN=$PWD/.venv/bin/python"
     ) from exc
 

@@ -3,7 +3,7 @@
 # huggingface_hub==2.8.0 (hf CLI 2.8.0), pillow==13.0.0.
 # Install:
 #   uv venv --python 3.12 .venv
-#   uv pip install --python .venv/bin/python -r scripts/ocr/requirements.lock
+#   uv pip install --python .venv/bin/python -r crates/engine/scripts/ocr/requirements.lock
 # (Fallback without uv: python3 -m venv .venv && .venv/bin/pip install -r ...)
 anyio==4.16.0
 click==8.5.1

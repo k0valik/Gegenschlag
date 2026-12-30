@@ -39,7 +39,7 @@ Important caveats:
 - These are kept alongside the OCR baseline reference screenshots; future
   OCR/vision killfeed tests can use the committed frames + ROI coordinates.
 
-Suggested probe command (after `scripts/ocr/validate-ocr.sh --quick` builds it):
+Suggested probe command (after security vetting approval and `crates/engine/scripts/ocr/validate-ocr.sh --quick` builds it):
 
 ```bash
 BIN=eval/ocr/probe/target/release/ocr-probe

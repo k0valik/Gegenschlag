@@ -12,33 +12,40 @@ external/pinned/gitignored as documented in
 [`ocr-inference-validation.md`](ocr-inference-validation.md) (which also
 carries the small-vs-medium comparison).
 
+> **Security gate:** Local OCR/probe/model runs described here are gated on a
+> separate security vetting pass. Do not run `validate-ocr.sh`, `cargo build`
+> for the probe, `ocr-probe`, or model-dependent validation against unvetted
+> artifacts/checkouts. The quarantined `prior-art/ocr-rs-unvetted/` checkout is
+> never used automatically; the post-approval bootstrap default remains
+> `<repo>/prior-art/ocr-rs` (or an explicit `OCR_RS` path).
+
 Related: [`protocol.md`](protocol.md) §8 (reserved `vision.observation` event
-and additive shapes), [`obs-capture.md`](obs-capture.md), `fixtures/vision/`
-and `scripts/ocr/`.
+and additive shapes), [`obs-capture.md`](obs-capture.md),
+`crates/engine/fixtures/vision/` and `crates/engine/scripts/ocr/`.
 
 ## 1. Architecture (pure core + model-free CLI + optional external OCR probe)
 
-| Path                                                    | Purpose                                                                                                                                                                                                                                              |
-| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `crates/gegenschlag-core/src/vision/layout.rs`          | `NormalizedRect`/`PixelRect`, versioned `RoiProfile` (`cs2-16x9-normalized-v1`) in viewport fractions with validation/scale helpers                                                                                                                  |
-| `crates/gegenschlag-core/src/vision/ocr.rs`             | OCR token/bbox geometry, invisible/odd-whitespace normalization, confidence/length filters, resolution-independent row grouping (`group_rows`), gap/bounds helpers                                                                                   |
-| `crates/gegenschlag-core/src/vision/killfeed.rs`        | Killfeed ROI row segmentation + entity recognition (killer/assists/victim colour hints, punctuation-tolerant weapon/marker aliases, confidence gating, roster mention splitting tolerant of attached OCR tag noise, observations conversion)         |
-| `crates/gegenschlag-core/src/vision/scoreboard.rs`      | Scoreboard detection, header/mode/map/timer, team blocks/scores/alive/sides, half-win/round-history parsing, roster rows with money/KDA/HS%/DMG and optional Equip column, OCR numeric normalization/range guards, identity resolution, observations |
-| `crates/gegenschlag-core/src/identity.rs`               | SteamID-first conservative identity resolver (aliases, OCR-confusables, homoglyphs, side gating, review-only fuzzy tier, bounded roster mention scanner `find_mentions`)                                                                             |
-| `crates/gegenschlag-core/src/evidence.rs`               | Pure per-round evidence buffer/auditor: dedup, malformed/low-confidence/dead-killer/ghost/side rejection, GSI local-anchor inviolability, scoreboard death-delta caps, killfeed↔scoreboard cross-validation                                          |
-| `crates/gegenschlag-core/src/vision/timing.rs`          | Pure `TabHoldDetector` debounce/re-arm state machine, bounded `CaptureBurstScheduler`, capped exponential `CaptureBackoff` (no hooks/timers/OS capture)                                                                                              |
-| `crates/gegenschlag-core/src/vision/icon.rs`            | Pure weapon-icon template scorer/seam: grayscale resampling, alpha-masked contrast-normalized ZNCC, scale/aspect search, confidence gates, manifest validation + `IconTemplateProvider`                                                              |
-| `crates/gegenschlag-core/src/provenance.rs`             | Additive vision merge helpers (`merge_with_vision`, `tracked_vision`, `vision_confidence_from_score`): GSI > manual > vision > unknown; vision confidence capped at Medium; conflicts surfaced                                                       |
-| `crates/gegenschlag-vision-cli/` (`gegenschlag-vision`) | Model-free workspace CLI: OCR JSON → structured killfeed/scoreboard/identity/ROI/icon-manifest output plus `bridge` → validated `ObservationBatch` + `economy.observe`-compatible payload (no image/model/network deps)                              |
-| `scripts/ocr/probe/src/main.rs`                         | External pinned OCR probe extended additively with `--roi X,Y,W,H` and `--resize W,H`; default behavior/goldens preserved                                                                                                                            |
-| `scripts/ocr/vision-validation.py`                      | Local orchestrator: probe → CLI → expected comparison → scale variants → per-frame JSON + summary (`--reuse-ocr` skips model reruns when raw probe JSON exists)                                                                                      |
-| `scripts/ocr/compare-ocr-tiers.py`                      | Local small-vs-medium comparison over validation fixtures, synthetic fixtures, reference HUD screenshots and thread/RSS/latency benchmarks → compact `fixtures/vision/validation/tier-comparison.json`                                               |
-| `scripts/vision/probe-weapon-icons.py`                  | Local-only weapon-icon extraction prerequisite probe (never downloads/reads old GGSC assets)                                                                                                                                                         |
+| Path                                                                                             | Purpose                                                                                                                                                                                                                                              |
+| ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `crates/engine/src/core/vision/layout.rs`                                                        | `NormalizedRect`/`PixelRect`, versioned `RoiProfile` (`cs2-16x9-normalized-v1`) in viewport fractions with validation/scale helpers                                                                                                                  |
+| `crates/engine/src/core/vision/ocr.rs`                                                           | OCR token/bbox geometry, invisible/odd-whitespace normalization, confidence/length filters, resolution-independent row grouping (`group_rows`), gap/bounds helpers                                                                                   |
+| `crates/engine/src/core/vision/killfeed.rs`                                                      | Killfeed ROI row segmentation + entity recognition (killer/assists/victim colour hints, punctuation-tolerant weapon/marker aliases, confidence gating, roster mention splitting tolerant of attached OCR tag noise, observations conversion)         |
+| `crates/engine/src/core/vision/scoreboard.rs`                                                    | Scoreboard detection, header/mode/map/timer, team blocks/scores/alive/sides, half-win/round-history parsing, roster rows with money/KDA/HS%/DMG and optional Equip column, OCR numeric normalization/range guards, identity resolution, observations |
+| `crates/engine/src/core/identity.rs`                                                             | SteamID-first conservative identity resolver (aliases, OCR-confusables, homoglyphs, side gating, review-only fuzzy tier, bounded roster mention scanner `find_mentions`)                                                                             |
+| `crates/engine/src/core/evidence.rs`                                                             | Pure per-round evidence buffer/auditor: dedup, malformed/low-confidence/dead-killer/ghost/side rejection, GSI local-anchor inviolability, scoreboard death-delta caps, killfeed↔scoreboard cross-validation                                          |
+| `crates/engine/src/core/vision/timing.rs`                                                        | Pure `TabHoldDetector` debounce/re-arm state machine, bounded `CaptureBurstScheduler`, capped exponential `CaptureBackoff` (no hooks/timers/OS capture)                                                                                              |
+| `crates/engine/src/core/vision/icon.rs`                                                          | Pure weapon-icon template scorer/seam: grayscale resampling, alpha-masked contrast-normalized ZNCC, scale/aspect search, confidence gates, manifest validation + `IconTemplateProvider`                                                              |
+| `crates/engine/src/core/provenance.rs`                                                           | Additive vision merge helpers (`merge_with_vision`, `tracked_vision`, `vision_confidence_from_score`): GSI > manual > vision > unknown; vision confidence capped at Medium; conflicts surfaced                                                       |
+| `crates/engine/src/bin/gegenschlag-vision.rs` (`gegenschlag-vision` bin in `gegenschlag-engine`) | Model-free workspace CLI: OCR JSON → structured killfeed/scoreboard/identity/ROI/icon-manifest output plus `bridge` → validated `ObservationBatch` + `economy.observe`-compatible payload (no image/model/network deps)                              |
+| `crates/engine/scripts/ocr/probe/src/main.rs`                                                    | External pinned OCR probe extended additively with `--roi X,Y,W,H` and `--resize W,H`; default behavior/goldens preserved                                                                                                                            |
+| `crates/engine/scripts/ocr/vision-validation.py`                                                 | Local orchestrator: probe → CLI → expected comparison → scale variants → per-frame JSON + summary (`--reuse-ocr` skips model reruns when raw probe JSON exists)                                                                                      |
+| `crates/engine/scripts/ocr/compare-ocr-tiers.py`                                                 | Local small-vs-medium comparison over validation fixtures, synthetic fixtures, reference HUD screenshots and thread/RSS/latency benchmarks → compact `crates/engine/fixtures/vision/validation/tier-comparison.json`                                 |
+| `crates/engine/scripts/vision/probe-weapon-icons.py`                                             | Local-only weapon-icon extraction prerequisite probe (never downloads/reads old GGSC assets)                                                                                                                                                         |
 
 Default `cargo test --locked`, `cargo clippy --locked --all-targets -- -D
 warnings`, and `cargo fmt --check` run entirely without OCR models or images:
 all parsing/segmentation/identity/evidence/icon tests use pure synthetic
-tokens/patterns/fixtures (`fixtures/vision/`). Model-dependent validation is
+tokens/patterns/fixtures (`crates/engine/fixtures/vision/`). Model-dependent validation is
 explicitly local and gitignored under `eval/vision/`.
 
 ## 2. Resolution-independent geometry and calibration hooks
@@ -90,20 +97,20 @@ Calibration/extension hooks:
 ## 3. Headless OCR / extraction usage (local, model-dependent)
 
 ```bash
-# 1) Pinned OCR probe/models (once; model files stay in prior-art/ocr-rs/models)
-scripts/ocr/validate-ocr.sh --quick --with-screenshots
+# 1) Pinned OCR probe/models (once; after security vetting approval; model files stay in prior-art/ocr-rs/models)
+crates/engine/scripts/ocr/validate-ocr.sh --quick --with-screenshots
 # 2) Model-free workspace CLI
-cargo build --locked --release -p gegenschlag-vision
+cargo build --locked --release -p gegenschlag-engine --bin gegenschlag-vision
 # 3) Full extraction validation (writes raw OCR under eval/vision/ocr,
-#    structural outputs/comparison summary to fixtures/vision/validation/)
-scripts/ocr/vision-validation.py \
+#    structural outputs/comparison summary to crates/engine/fixtures/vision/validation/)
+crates/engine/scripts/ocr/vision-validation.py \
   --probe-bin eval/ocr/probe/target/release/ocr-probe \
   --models-dir prior-art/ocr-rs/models \
   --cli-bin target/release/gegenschlag-vision \
-  --roster fixtures/vision/validation/roster.json \
+  --roster crates/engine/fixtures/vision/validation/roster.json \
   --out-dir eval/vision \
-  --frames-dir fixtures/vision/validation/frames \
-  --summary-out fixtures/vision/validation/summary.json
+  --frames-dir crates/engine/fixtures/vision/validation/frames \
+  --summary-out crates/engine/fixtures/vision/validation/summary.json
 ```
 
 Individual commands:
@@ -114,23 +121,23 @@ eval/ocr/probe/target/release/ocr-probe \
   prior-art/ocr-rs/models/PP-OCRv6_small_det.mnn \
   prior-art/ocr-rs/models/PP-OCRv6_small_rec.mnn \
   prior-art/ocr-rs/models/ppocr_keys_v6_small.txt \
-  scripts/ocr/baselines/screenshots/obs-firefox-cs2/obs_capture_s1_05_death_red_overlay_killfeed4.jpg \
+  crates/engine/scripts/ocr/baselines/screenshots/obs-firefox-cs2/obs_capture_s1_05_death_red_overlay_killfeed4.jpg \
   --threads 2 --min-conf 0.15 --roi 930,40,436,195 \
   --json-out eval/vision/s1_05_ocr.json
 
 target/release/gegenschlag-vision segment --kind killfeed \
   --ocr eval/vision/s1_05_ocr.json --width 1366 --height 768 \
-  --roster fixtures/vision/validation/roster.json
+  --roster crates/engine/fixtures/vision/validation/roster.json
 
 target/release/gegenschlag-vision segment --kind scoreboard \
   --ocr <raw-ocr.json> --width 1366 --height 768 \
-  --roster fixtures/vision/validation/roster.json
+  --roster crates/engine/fixtures/vision/validation/roster.json
 
 target/release/gegenschlag-vision identity \
-  --roster fixtures/vision/tokens/roster.json --text 'a1pha_0ne' --side CT
+  --roster crates/engine/fixtures/vision/tokens/roster.json --text 'a1pha_0ne' --side CT
 target/release/gegenschlag-vision roi --width 1920 --height 1080
 target/release/gegenschlag-vision icon-check \
-  --manifest fixtures/vision/icons/synthetic/manifest.json
+  --manifest crates/engine/fixtures/vision/icons/synthetic/manifest.json
 ```
 
 `segment` accepts probe output (`results:[{text,confidence,bbox:{x,y,w,h}}]`),
@@ -148,8 +155,8 @@ source/seq/timestamp/confidence metadata) and, when `--round` is given, an
 
 ```bash
 target/release/gegenschlag-vision bridge --kind killfeed \
-  --ocr fixtures/vision/tokens/killfeed_tokens.json \
-  --roster fixtures/vision/tokens/roster.json \
+  --ocr crates/engine/fixtures/vision/tokens/killfeed_tokens.json \
+  --roster crates/engine/fixtures/vision/tokens/roster.json \
   --seq 7 --observed-at-ms 1766658000000 --source local-ocr \
   --frame-id 42 --captured-at-ms 1766657999990 \
   --round 5 --moment freeze_end --model-version synthetic-fixture --compact
@@ -163,7 +170,7 @@ batch/adaptation summary, optional modelVersion}, economyObserve?:{visionBatches
 `ObservationBatch::validate` and adapts it through
 `economy_estimation::adapt_vision_batch`; no engine, image, model or network
 call is made. Committed deterministic payloads live under
-`fixtures/vision/bridge/` and are covered by CLI/core tests plus an engine
+`crates/engine/fixtures/vision/bridge/` and are covered by CLI/core tests plus an engine
 integration test that sends them through `economy.observe` (accepted killfeed
 kills/scoreboard rows). This is an offline headless handoff path only — the
 engine's `vision.status` remains the disabled stub and no runtime UI ingestion
@@ -243,7 +250,7 @@ is claimed.
 
 ## 6. Weapon killfeed icon prep (blocked extraction; pure seam ready)
 
-Local investigation (2026-12-25/26, `scripts/vision/probe-weapon-icons.py`):
+Local investigation (2026-12-25/26, `crates/engine/scripts/vision/probe-weapon-icons.py`):
 
 - Local partial Steam download
   `/home/k0valik/.steam/debian-installation/steamapps/downloading/730/game/`
@@ -259,7 +266,7 @@ Local investigation (2026-12-25/26, `scripts/vision/probe-weapon-icons.py`):
   normalized masked ZNCC, multi-scale/aspect search, flat-patch rejection,
   confidence/margin gates, manifest validation + `IconTemplateProvider`),
   synthetic tests, and placeholder manifest validation
-  (`fixtures/vision/icons/synthetic/`, clearly marked non-Valve).
+  (`crates/engine/fixtures/vision/icons/synthetic/`, clearly marked non-Valve).
 - When a complete install/VRF CLI exists: extract from local VPK to pinned
   gitignored `eval/vision/icons/`, generate a manifest with SHA-256/weapon
   names, run `gegenschlag-vision icon-check`, then calibrate thresholds on
@@ -269,7 +276,7 @@ Local investigation (2026-12-25/26, `scripts/vision/probe-weapon-icons.py`):
 ## 7. Validation results
 
 Method: PP-OCRv6 **small** (`PP-OCRv6_small_det/rec.mnn`, pinned fork +
-MNN 3.6.1 prebuilt via `scripts/ocr/validate-ocr.sh`), 2 threads, probe
+MNN 3.6.1 prebuilt via `crates/engine/scripts/ocr/validate-ocr.sh`), 2 threads, probe
 `--min-conf 0.15`, ROI from the default profile; `gegenschlag-vision` with the
 synthetic-ID validation roster. Ground truth is human-transcribed visible
 content from the committed fixtures (`expected_killfeed.json`,
@@ -341,9 +348,9 @@ failure in every variant is the `s1_19` faded/occluded row whose killer
 are OCR content errors (merged/stylized half-win digit `7B`, misread
 `563→568`, dropped HS% cell), not ROI/scale breakage; the scoreboard parser
 keeps missing values explicit `null` with warnings. Full per-frame/per-variant
-details are in `fixtures/vision/validation/summary.json`; base per-frame
+details are in `crates/engine/fixtures/vision/validation/summary.json`; base per-frame
 extraction+comparison JSON is in
-`fixtures/vision/validation/frames/base_1366x768/`.
+`crates/engine/fixtures/vision/validation/frames/base_1366x768/`.
 
 ### 7.3 Fixture robustness additions (pure-core + CLI tests, no OCR models)
 
@@ -370,9 +377,9 @@ extraction+comparison JSON is in
 
 ### 7.4 PP-OCRv6 small vs medium (committed fixtures, local machine-specific)
 
-Reproduce with `scripts/ocr/compare-ocr-tiers.py` (raw probe outputs stay in
+Reproduce with `crates/engine/scripts/ocr/compare-ocr-tiers.py` (raw probe outputs stay in
 gitignored `eval/`; compact metrics are committed in
-`fixtures/vision/validation/tier-comparison.json`). The comparison covers the
+`crates/engine/fixtures/vision/validation/tier-comparison.json`). The comparison covers the
 extraction validation variants above, the 7 synthetic fixtures (golden/text
 diffs), the 3 reference HUD screenshots (non-golden anchors), and threads
 1/2/4 warm/cold latency/RSS/CPU benchmarks. Headline result: **medium costs
@@ -380,7 +387,7 @@ about 4.5× disk and ~4× RSS/latency on this old CPU without fixing the known
 failures (`HS% 70→78/76`, faded `s1_19`, missing scoreboard cells); small
 remains the default.** Full tables and per-case diffs are in
 [`ocr-inference-validation.md`](ocr-inference-validation.md#pp-ocrv6-small-vs-medium-comparison-2026-12-26)
-and `fixtures/vision/validation/tier-comparison.json`.
+and `crates/engine/fixtures/vision/validation/tier-comparison.json`.
 
 ## 8. Failure modes and guardrails
 

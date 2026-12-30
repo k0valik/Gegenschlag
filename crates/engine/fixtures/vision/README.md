@@ -1,7 +1,7 @@
 # Vision/OCR extraction fixtures
 
 Pure-core and headless-CLI fixtures used by default workspace tests and the
-local OCR validation pipeline (`scripts/ocr/vision-validation.py`). No real
+local OCR validation pipeline (`crates/engine/scripts/ocr/vision-validation.py`). No real
 SteamIDs/credentials/secrets are present.
 
 - `observation_batches.jsonl` — synthetic `ObservationBatch` JSONL covering
@@ -20,7 +20,7 @@ SteamIDs/credentials/secrets are present.
   exercise round-history half-win recovery.
 - `tokens/killfeed_1080p_tokens.json` — scaled 1920×1080 equivalent of the
   base killfeed tokens (resolution-independent segmentation/identity exercise).
-- `tokens/killfeed_4x3_ui_tokens.json` + `layout_1024x768_4x3.json` (fixtures/vision/) — synthetic
+- `tokens/killfeed_4x3_ui_tokens.json` + `layout_1024x768_4x3.json` (`crates/engine/fixtures/vision/`) — synthetic
   4:3 / 75% UI-scale layout where the default 16:9 profile misses left tokens;
   exercises `--layout` custom calibration (not a real captured profile).
 - `tokens/killfeed_markers_weapons_tokens.json` — punctuation-tolerant marker
@@ -45,9 +45,9 @@ SteamIDs/credentials/secrets are present.
   `tier-comparison.json` records the reproducible PP-OCRv6 small vs medium
   accuracy/field/latency/RSS/thread comparison on these fixtures, synthetic
   fixtures, the 3 reference HUD screenshots and thread benchmarks
-  (`scripts/ocr/compare-ocr-tiers.py`); compact metrics only, raw OCR stays
+  (`crates/engine/scripts/ocr/compare-ocr-tiers.py`); compact metrics only, raw OCR stays
   under gitignored `eval/`.
-  These derive from the committed `scripts/ocr/baselines/screenshots/`
+  These derive from the committed `crates/engine/scripts/ocr/baselines/screenshots/`
   fixtures (third-party video captured with permission; local test data only,
   not ground-truth player/live game data or VAC/Windows validation). Raw OCR
   probe JSON stays gitignored under `eval/vision/`.

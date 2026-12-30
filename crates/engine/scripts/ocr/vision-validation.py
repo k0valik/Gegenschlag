@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Local OCR -> pure segmentation/extraction validation pipeline.
 
+SECURITY GATE: the OCR stack (ocr-rs checkout, MNN runtime/prebuilt, models) is
+not vetted yet. Do not run this script, cargo build, or ocr-probe until the
+separate security vetting track approves the pinned dependencies/artifacts.
+
 This script drives the external pinned OCR probe (PP-OCRv6 MNN models) over
 the committed CS2 vision fixtures, runs the model-free `gegenschlag-vision`
 CLI on the raw OCR JSON, compares the structured output against the committed
@@ -12,14 +16,14 @@ raw probe binaries stay gitignored/local. Default workspace CI only tests the
 pure core/CLI separately.
 
 Usage (from repo root after building the probe and CLI):
-  cargo build --locked --release -p gegenschlag-vision
-  scripts/ocr/vision-validation.py \
+  cargo build --locked --release -p gegenschlag-engine --bin gegenschlag-vision
+  python3 crates/engine/scripts/ocr/vision-validation.py \
       --probe-bin eval/ocr/probe/target/release/ocr-probe \
       --models-dir prior-art/ocr-rs/models \
       --cli-bin target/release/gegenschlag-vision \
       --out-dir eval/vision \
-      --frames-dir fixtures/vision/validation/frames \
-      --summary-out fixtures/vision/validation/summary.json
+      --frames-dir crates/engine/fixtures/vision/validation/frames \
+      --summary-out crates/engine/fixtures/vision/validation/summary.json
 
 Options:
   --tier small|medium       model tier (default small; medium optional)
@@ -42,12 +46,13 @@ import sys
 import tempfile
 from typing import Any
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
-SCREENSHOTS = ROOT / "scripts/ocr/baselines/screenshots"
+ENGINE_ROOT = pathlib.Path(__file__).resolve().parents[2]
+REPO_ROOT = ENGINE_ROOT.parents[1]
+SCREENSHOTS = ENGINE_ROOT / "scripts/ocr/baselines/screenshots"
 KILLFEED_DIR = SCREENSHOTS / "obs-firefox-cs2"
 SCOREBOARD_DIR = SCREENSHOTS / "cs2-video-scoreboards"
-VALIDATION_DIR = ROOT / "fixtures/vision/validation"
-DEFAULT_MODELS = ROOT / "prior-art/ocr-rs/models"
+VALIDATION_DIR = ENGINE_ROOT / "fixtures/vision/validation"
+DEFAULT_MODELS = REPO_ROOT / "prior-art/ocr-rs/models"
 
 
 def run(cmd: list[str], *, capture: bool = False) -> subprocess.CompletedProcess[str]:
@@ -644,16 +649,16 @@ def compare_scoreboard(
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--probe-bin", default=str(ROOT / "eval/ocr/probe/target/release/ocr-probe"))
+    ap.add_argument("--probe-bin", default=str(REPO_ROOT / "eval/ocr/probe/target/release/ocr-probe"))
     ap.add_argument("--models-dir", default=str(DEFAULT_MODELS))
     ap.add_argument("--tier", default="small", choices=["small", "medium"])
     ap.add_argument("--threads", type=int, default=2)
     ap.add_argument("--min-conf", type=float, default=0.15)
-    ap.add_argument("--cli-bin", default=str(ROOT / "target/release/gegenschlag-vision"))
+    ap.add_argument("--cli-bin", default=str(REPO_ROOT / "target/release/gegenschlag-vision"))
     ap.add_argument("--roster", default=str(VALIDATION_DIR / "roster.json"))
     ap.add_argument("--expected-killfeed", default=str(VALIDATION_DIR / "expected_killfeed.json"))
     ap.add_argument("--expected-scoreboard", default=str(VALIDATION_DIR / "expected_scoreboard.json"))
-    ap.add_argument("--out-dir", default=str(ROOT / "eval/vision"))
+    ap.add_argument("--out-dir", default=str(REPO_ROOT / "eval/vision"))
     ap.add_argument("--frames-dir", default=None, help="optional dir to copy per-frame extraction+comparison JSON (base variant by default)")
     ap.add_argument("--frames-all-variants", action="store_true", help="also publish per-frame JSON for upscaled variants")
     ap.add_argument("--summary-out", default=None, help="optional path for the validation summary JSON")
@@ -765,7 +770,7 @@ def main() -> None:
                         "kind": "killfeed",
                         "variant": name,
                         "fixture": val["image"],
-                        "mirrorOf": "scripts/ocr/baselines/screenshots/obs-firefox-cs2/" + val["image"],
+                        "mirrorOf": "crates/engine/scripts/ocr/baselines/screenshots/obs-firefox-cs2/" + val["image"],
                         "extraction": val["extraction"],
                         "comparison": entry,
                     }
@@ -778,7 +783,7 @@ def main() -> None:
                         "kind": "scoreboard",
                         "variant": name,
                         "fixture": val["image"],
-                        "mirrorOf": "scripts/ocr/baselines/screenshots/cs2-video-scoreboards/" + val["image"],
+                        "mirrorOf": "crates/engine/scripts/ocr/baselines/screenshots/cs2-video-scoreboards/" + val["image"],
                         "extraction": val["extraction"],
                         "comparison": entry,
                     }

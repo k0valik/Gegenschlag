@@ -1,26 +1,31 @@
 #!/usr/bin/env python3
 """Compare pinned PP-OCRv6 small vs medium on the committed OCR/vision fixtures.
 
-Runs (all locally, model files stay gitignored under prior-art/):
-  1. extraction validation (scripts/ocr/vision-validation.py) for each tier
-     on the 8 captured killfeed frames + 2 scoreboard PNGs at 1366x768 and
-     upscaled 1920x1080/2560x1440 geometry variants;
-  2. the 7 deterministic synthetic OCR fixtures in scripts/ocr/baselines/fixtures
-     (text/golden diffs, latency, RSS, CPU);
+SECURITY GATE: the OCR stack (ocr-rs checkout, MNN runtime/prebuilt, models) is
+not vetted yet. Do not run this script, cargo build, or ocr-probe until the
+separate security vetting track approves the pinned dependencies/artifacts.
+
+Runs (all locally, model files stay gitignored under repo-root prior-art/):
+  1. extraction validation (crates/engine/scripts/ocr/vision-validation.py) for
+     each tier on the 8 captured killfeed frames + 2 scoreboard PNGs at 1366x768
+     and upscaled 1920x1080/2560x1440 geometry variants;
+  2. the 7 deterministic synthetic OCR fixtures in
+     crates/engine/scripts/ocr/baselines/fixtures (text/golden diffs, latency,
+     RSS, CPU);
   3. the 3 committed reference CS2 HUD screenshots (quick non-golden anchors);
   4. thread/timing/VmHWM benchmark (threads 1/2/4 on labels/rgba/720p HUD).
 
-Raw probe JSON stays under gitignored eval/; the emitted summary JSON contains
-compact metrics/text diffs/tables suitable for docs and review.
+Raw probe JSON stays under repo-root gitignored eval/; the emitted summary JSON
+contains compact metrics/text diffs/tables suitable for docs and review.
 
-Example:
-  cargo build --locked --release -p gegenschlag-vision
-  python3 scripts/ocr/compare-ocr-tiers.py \
+Example (from repo root):
+  cargo build --locked --release -p gegenschlag-engine --bin gegenschlag-vision
+  python3 crates/engine/scripts/ocr/compare-ocr-tiers.py \
     --probe-bin eval/ocr/probe/target/release/ocr-probe \
     --models-dir prior-art/ocr-rs/models \
     --cli-bin target/release/gegenschlag-vision \
     --out-dir eval/ocr/tier-comparison \
-    --summary-out fixtures/vision/validation/tier-comparison.json
+    --summary-out crates/engine/fixtures/vision/validation/tier-comparison.json
 """
 
 from __future__ import annotations
@@ -33,12 +38,13 @@ import subprocess
 import sys
 from typing import Any
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
-PINS = ROOT / "scripts/ocr/MODEL_PINS.json"
-FIXTURES_DIR = ROOT / "scripts/ocr/baselines/fixtures"
-GOLDEN_DIR = ROOT / "scripts/ocr/baselines/golden"
-SCREENSHOTS = ROOT / "scripts/ocr/baselines/screenshots"
-VALIDATION_DIR = ROOT / "fixtures/vision/validation"
+ENGINE_ROOT = pathlib.Path(__file__).resolve().parents[2]
+REPO_ROOT = ENGINE_ROOT.parents[1]
+PINS = ENGINE_ROOT / "scripts/ocr/MODEL_PINS.json"
+FIXTURES_DIR = ENGINE_ROOT / "scripts/ocr/baselines/fixtures"
+GOLDEN_DIR = ENGINE_ROOT / "scripts/ocr/baselines/golden"
+SCREENSHOTS = ENGINE_ROOT / "scripts/ocr/baselines/screenshots"
+VALIDATION_DIR = ENGINE_ROOT / "fixtures/vision/validation"
 
 SCREENSHOT_ANCHORS = {
     "csscreen1.jpg": ["$2150", "AK-47", "1:27", "Tunnel Stairs"],
@@ -54,7 +60,7 @@ THREAD_BENCH = {
 
 
 def run(cmd: list[str], *, capture: bool = True) -> subprocess.CompletedProcess[str]:
-    proc = subprocess.run(cmd, cwd=ROOT, text=True, capture_output=capture)
+    proc = subprocess.run(cmd, cwd=REPO_ROOT, text=True, capture_output=capture)
     if proc.returncode != 0:
         sys.stderr.write(f"command failed ({proc.returncode}): {' '.join(cmd)}\n")
         if capture:
@@ -192,7 +198,7 @@ def run_validation_tier(
 ) -> dict[str, Any]:
     cmd = [
         sys.executable,
-        str(ROOT / "scripts/ocr/vision-validation.py"),
+        str(ENGINE_ROOT / "scripts/ocr/vision-validation.py"),
         "--probe-bin",
         str(pathlib.Path(args.probe_bin).resolve()),
         "--models-dir",
@@ -578,10 +584,10 @@ def build_tradeoff(
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--probe-bin", default=str(ROOT / "eval/ocr/probe/target/release/ocr-probe"))
-    ap.add_argument("--models-dir", default=str(ROOT / "prior-art/ocr-rs/models"))
-    ap.add_argument("--cli-bin", default=str(ROOT / "target/release/gegenschlag-vision"))
-    ap.add_argument("--out-dir", default=str(ROOT / "eval/ocr/tier-comparison"))
+    ap.add_argument("--probe-bin", default=str(REPO_ROOT / "eval/ocr/probe/target/release/ocr-probe"))
+    ap.add_argument("--models-dir", default=str(REPO_ROOT / "prior-art/ocr-rs/models"))
+    ap.add_argument("--cli-bin", default=str(REPO_ROOT / "target/release/gegenschlag-vision"))
+    ap.add_argument("--out-dir", default=str(REPO_ROOT / "eval/ocr/tier-comparison"))
     ap.add_argument("--summary-out", default=str(VALIDATION_DIR / "tier-comparison.json"))
     ap.add_argument("--tiers", default="small,medium")
     ap.add_argument("--threads", type=int, default=2)

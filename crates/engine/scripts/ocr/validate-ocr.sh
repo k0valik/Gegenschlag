@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
 # Manual Linux/Ubuntu OCR validation for PP-OCRv6 small + medium (CPU, MNN).
+# SECURITY GATE: the OCR stack (ocr-rs fork, MNN prebuilt/runtime, models) is not
+# vetted yet. Do not run this script, cargo build, or ocr-probe until the separate
+# security vetting track approves the pinned dependencies/artifacts. The quarantined
+# prior-art/ocr-rs-unvetted checkout is never used automatically.
 # Not wired into the engine/CI build. First run needs build-time network for crates and
 # the pinned mnn-runtime prebuilt MNN 3.6.1 archive; runtime is local/offline.
 #
 # Prerequisites: Ubuntu 24.04+ (glibc >= 2.39), git, curl, python3, Rust/cargo
-# (validated 1.100.1). Optional: uv/.venv with scripts/ocr/requirements.lock
-# for HF CLI inspection and fixture regeneration (committed fixtures/goldens
-# work without Python packages).
+# (validated 1.100.1). Optional: uv/.venv with
+# crates/engine/scripts/ocr/requirements.lock for HF CLI inspection and fixture
+# regeneration (committed fixtures/goldens work without Python packages).
 #
-# Usage: scripts/ocr/validate-ocr.sh [--quick] [--with-screenshots]
+# Usage (from any cwd inside the repo):
+#   crates/engine/scripts/ocr/validate-ocr.sh [--quick] [--with-screenshots]
 set -euo pipefail
 
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
@@ -24,7 +29,7 @@ for arg in "$@"; do
     --quick) QUICK=1 ;;
     --with-screenshots) WITH_SCREENSHOTS=1 ;;
     -h|--help)
-      sed -n '2,18p' "$0"
+      sed -n '2,16p' "$0"
       exit 0
       ;;
     *) echo "error: unknown argument: $arg (use --quick / --with-screenshots)" >&2; exit 2 ;;
@@ -57,12 +62,16 @@ if [ "$RUSTC_VERSION" != "1.100.1" ]; then
   echo "warning: rustc $RUSTC_VERSION differs from validated Rust 1.100.1" >&2
 fi
 
-PINS="${MODEL_PINS:-$ROOT/scripts/ocr/MODEL_PINS.json}"
-FIXTURES_DIR="${FIXTURES_DIR:-$ROOT/scripts/ocr/baselines/fixtures}"
-GOLDEN_DIR="${GOLDEN_DIR:-$ROOT/scripts/ocr/baselines/golden}"
+ENGINE_ROOT="$ROOT/crates/engine"
+OCR_DIR="$ENGINE_ROOT/scripts/ocr"
+PINS="${MODEL_PINS:-$OCR_DIR/MODEL_PINS.json}"
+FIXTURES_DIR="${FIXTURES_DIR:-$OCR_DIR/baselines/fixtures}"
+GOLDEN_DIR="${GOLDEN_DIR:-$OCR_DIR/baselines/golden}"
 RESULTS_DIR="${RESULTS_DIR:-$ROOT/eval/ocr/results}"
 PROBE_DIR="${PROBE_DIR:-$ROOT/eval/ocr/probe}"
 PROBE_TARGET_DIR="${PROBE_TARGET_DIR:-$PROBE_DIR/target}"
+# Bootstrap/checkout path default for after the security gate approves the stack.
+# Override with OCR_RS=/path/to/vetted/ocr-rs; never use prior-art/ocr-rs-unvetted.
 OCR_RS="${OCR_RS:-$ROOT/prior-art/ocr-rs}"
 MODELS_DIR="${MODELS_DIR:-$OCR_RS/models}"
 [ -f "$PINS" ] || die "missing pin manifest: $PINS"
@@ -168,14 +177,14 @@ if errors:
 print(f"pins verified: {len(pins['ocr_rs']['source_files_sha256'])} source files, 4 models, 2 charsets")
 PY
 
-# 3. Fixtures: committed deterministic PNGs under scripts/ocr/baselines/fixtures.
+# 3. Fixtures: committed deterministic PNGs under crates/engine/scripts/ocr/baselines/fixtures.
 if [ "${REGEN_FIXTURES:-0}" = "1" ] || [ ! -f "$FIXTURES_DIR/cs2_labels_crop.png" ]; then
   if ! "$PYTHON_BIN" -c 'import PIL' >/dev/null 2>&1; then
     die "Pillow is required to regenerate fixtures, but is missing in $PYTHON_BIN.
-  Setup: uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r scripts/ocr/requirements.lock
-  Then: PYTHON_BIN=\$PWD/.venv/bin/python scripts/ocr/validate-ocr.sh"
+  Setup: uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r crates/engine/scripts/ocr/requirements.lock
+  Then: PYTHON_BIN=\$PWD/.venv/bin/python crates/engine/scripts/ocr/validate-ocr.sh"
   fi
-  "$PYTHON_BIN" "$ROOT/scripts/ocr/make_fixtures.py" --out "$FIXTURES_DIR" >/dev/null
+  "$PYTHON_BIN" "$OCR_DIR/make_fixtures.py" --out "$FIXTURES_DIR" >/dev/null
 fi
 "$PYTHON_BIN" - "$PINS" "$FIXTURES_DIR" <<'PY' || exit 1
 import hashlib, json, pathlib, sys
@@ -192,7 +201,8 @@ for name, meta in pins['baselines']['fixtures'].items():
 PY
 
 # 3b. Verify committed reference screenshots (quick static HUD checks).
-"$PYTHON_BIN" - "$PINS" "$ROOT" <<'PY' || exit 1
+# MODEL_PINS paths such as scripts/ocr/baselines/... are relative to crates/engine.
+"$PYTHON_BIN" - "$PINS" "$ENGINE_ROOT" <<'PY' || exit 1
 import hashlib, json, pathlib, sys
 pins = json.load(open(sys.argv[1]))
 root = pathlib.Path(sys.argv[2])
@@ -234,9 +244,9 @@ sync_file() {
     cp "$src" "$dst"
   fi
 }
-sync_file "$ROOT/scripts/ocr/probe/Cargo.toml" "$PROBE_DIR/Cargo.toml"
-sync_file "$ROOT/scripts/ocr/probe/Cargo.lock" "$PROBE_DIR/Cargo.lock"
-sync_file "$ROOT/scripts/ocr/probe/src/main.rs" "$PROBE_DIR/src/main.rs"
+sync_file "$OCR_DIR/probe/Cargo.toml" "$PROBE_DIR/Cargo.toml"
+sync_file "$OCR_DIR/probe/Cargo.lock" "$PROBE_DIR/Cargo.lock"
+sync_file "$OCR_DIR/probe/src/main.rs" "$PROBE_DIR/src/main.rs"
 # Rewrite the generated probe manifest to the selected OCR_RS checkout so
 # OCR_RS=/tmp/... works even when prior-art/ocr-rs is absent. Only touch the
 # file when content changes so repeated validation runs do not trigger rebuilds.
@@ -327,7 +337,7 @@ print('validation assertions passed')
 PY
 # 6. Optional quick checks on committed reference CS2 HUD screenshots.
 if [ "$WITH_SCREENSHOTS" = "1" ]; then
-  SCREENSHOT_DIR="$ROOT/scripts/ocr/baselines/screenshots"
+  SCREENSHOT_DIR="$OCR_DIR/baselines/screenshots"
   for name in csscreen1.jpg 1080p-2kills-cs2-screen.jpg 3kills-1080p-screen.jpg; do
     out="$RESULTS_DIR/screenshot_${name%.jpg}.json"
     run_case "screenshot_${name%.jpg}" small "$SCREENSHOT_DIR/$name" --threads 2 --min-conf 0.5 --warmup 0 --runs 1

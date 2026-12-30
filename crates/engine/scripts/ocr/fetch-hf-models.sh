@@ -2,19 +2,22 @@
 # Manual-only: download/verify the pinned PaddlePaddle PP-OCRv6 model repos used
 # for provenance inspection into gitignored prior-art/hf-models/. Never run in
 # CI and never download models at application runtime.
+# SECURITY GATE: OCR stack/model usage is gated on separate security vetting;
+# do not run until the pinned downloads/tooling are approved.
 #
-# Optional setup for the Hugging Face CLI:
+# Optional setup for the Hugging Face CLI (from the repo root):
 #   uv venv --python 3.12 .venv
-#   uv pip install --python .venv/bin/python -r scripts/ocr/requirements.lock
+#   uv pip install --python .venv/bin/python -r crates/engine/scripts/ocr/requirements.lock
 #
 # Set SKIP_DOWNLOAD=1 to verify already-downloaded local files offline.
 set -euo pipefail
 
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 [ -n "$ROOT" ] || { echo "error: run from inside a clone of the Gegenschlag repository" >&2; exit 1; }
+OCR_DIR="$ROOT/crates/engine/scripts/ocr"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 command -v "$PYTHON_BIN" >/dev/null 2>&1 || { echo "error: python3 is required (sudo apt-get install -y python3)" >&2; exit 1; }
-PINS="${MODEL_PINS:-$ROOT/scripts/ocr/MODEL_PINS.json}"
+PINS="${MODEL_PINS:-$OCR_DIR/MODEL_PINS.json}"
 OUT_DIR="${HF_MODELS_DIR:-$ROOT/prior-art/hf-models}"
 [ -f "$PINS" ] || { echo "error: missing pin manifest: $PINS" >&2; exit 1; }
 
@@ -27,14 +30,14 @@ if [ "${SKIP_DOWNLOAD:-0}" != "1" ]; then
       HF_BIN="$(command -v hf)"
     else
       echo "error: Hugging Face CLI not found (no .venv/bin/hf and no 'hf' on PATH)." >&2
-      echo "Setup: uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r scripts/ocr/requirements.lock" >&2
+      echo "Setup: uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r crates/engine/scripts/ocr/requirements.lock" >&2
       echo "Or set HF_BIN=/path/to/hf. To verify already-downloaded files offline run with SKIP_DOWNLOAD=1." >&2
       exit 1
     fi
   fi
   if [ ! -x "$HF_BIN" ]; then
     echo "error: HF_BIN is not executable: $HF_BIN" >&2
-    echo "Setup: uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r scripts/ocr/requirements.lock" >&2
+    echo "Setup: uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r crates/engine/scripts/ocr/requirements.lock" >&2
     exit 1
   fi
 fi

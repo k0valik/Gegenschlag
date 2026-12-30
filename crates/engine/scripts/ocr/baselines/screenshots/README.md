@@ -22,15 +22,15 @@ beyond these reference images.
 
 ## Using them
 
-After building the probe with `scripts/ocr/validate-ocr.sh --quick`, run the
-small model against one screenshot (raw JSON goes to gitignored `eval/ocr/results/`):
+After security vetting approval and building the probe with
+`crates/engine/scripts/ocr/validate-ocr.sh --quick`, run the small model against one screenshot (raw JSON goes to gitignored `eval/ocr/results/`):
 
 ```bash
 BIN=eval/ocr/probe/target/release/ocr-probe
 M=prior-art/ocr-rs/models
 $BIN "$M/PP-OCRv6_small_det.mnn" "$M/PP-OCRv6_small_rec.mnn" \
      "$M/ppocr_keys_v6_small.txt" \
-     scripts/ocr/baselines/screenshots/csscreen1.jpg \
+     crates/engine/scripts/ocr/baselines/screenshots/csscreen1.jpg \
      --threads 2 --min-conf 0.5 --warmup 0 --runs 1 \
      --json-out eval/ocr/results/screenshot_csscreen1.json
 ```
@@ -38,10 +38,10 @@ $BIN "$M/PP-OCRv6_small_det.mnn" "$M/PP-OCRv6_small_rec.mnn" \
 Or run all three via the validation script's optional flag:
 
 ```bash
-scripts/ocr/validate-ocr.sh --quick --with-screenshots
+crates/engine/scripts/ocr/validate-ocr.sh --quick --with-screenshots
 ```
 
-Hashes/dimensions are also recorded in `scripts/ocr/MODEL_PINS.json`
+Hashes/dimensions are also recorded in `crates/engine/scripts/ocr/MODEL_PINS.json`
 (`reference_screenshots`) and verified by the validation script.
 
 ## Captured gameplay killfeed fixtures
