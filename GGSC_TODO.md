@@ -112,6 +112,13 @@ are consolidated here so the current backlog lives in one place.
       capture CS2 exit behavior with the app/listener running vs stopped, inspect GSI listener
       connection handling/timeouts/shutdown responses and Steam/CS2 logs, and document whether this
       is reproducible or a CS2/Steam-side fluke before changing listener behavior.
+- [ ] Detect match/game start from GSI and optionally auto-start OBS capture: use GSI
+      session/map/round phase transitions (e.g. warmup/menu -> live match/freezetime, new session)
+      to trigger managed OBS display capture when enabled by the user, and consider matching
+      auto-stop on gameover/menu exit. Keep it explicitly opt-in/configurable for friend installs,
+      respect recording/CS2-ownership conflicts, debounce/avoid duplicate starts across GSI
+      reconnects or session splits, surface clear status/errors, and combine with the in-memory
+      frame/OCR path so unattended capture does not grow disk usage.
 
 ## Synthetic GSI corpus from demos + economy validation (planned agent pass)
 
