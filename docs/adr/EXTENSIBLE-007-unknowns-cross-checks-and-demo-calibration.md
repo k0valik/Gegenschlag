@@ -1,0 +1,176 @@
+# EXTENSIBLE ADR-007: Unknowns, independent cross-checks and demo calibration
+
+Status: **Extensible** — working design, not locked
+Date: 2026-12-30
+Related: [EXTENSIBLE-001](EXTENSIBLE-001-evidence-store-and-projection-boundary.md),
+[EXTENSIBLE-003](EXTENSIBLE-003-killfeed-normalization-dedup-round-association.md),
+[EXTENSIBLE-005](EXTENSIBLE-005-kill-evidence-to-round-facts-and-economy.md),
+[EXTENSIBLE-006](EXTENSIBLE-006-scoreboard-capture-and-shared-intake.md)
+
+## Context
+
+The most dangerous failure mode in visual evidence is not a visibly wrong read — it is a
+**missed observation that looks like a normal game state**. If killfeed OCR misses a death, a
+naive projection turns “not seen dying” into “survived and saved their weapon”. That silently
+feeds a false survivor/inventory into economy forecasts.
+
+Additional complications from the killfeed/scoreboard/GSI discussions:
+
+- OCR/model confidence (`0.95`) is not automatically a calibrated 95% probability.
+- Multiple frames/readings of the same killfeed row are **correlated observations**, not
+  independent votes; they repeat the same model mistakes.
+- Short scoreboard visibility means independent K/D/A death-count checks may be missing for long
+  stretches or the entire match.
+- The local GSI `player` block may reflect the spectated player after death/spectating rather
+  than always the local player; all-player GSI blocks are observer/spectator-oriented.
+- Demo files provide authoritative ground truth (kills, deaths, weapons, purchases/pickups,
+  team changes, round events, balances/equipment) and should be used to calibrate and validate
+  both the visual pipeline and economy reconstruction.
+- Several state dimensions are independent: **alive/dead**, **weapon existence**, **weapon
+  ownership**, **team economy**, and **observed vs inferred vs unknown**. Collapsing them loses
+  important error information.
+
+## Decision (provisional)
+
+### 1. Facts, estimates and unknown are first-class
+
+Every relevant property in projections should carry an epistemic state and source confidence, not
+just a value:
+
+- **Observed** — directly read/detected (with provenance, frame time, model version, confidence).
+- **Derived** — logically entailed from observed facts + deterministic rules (e.g. victim died
+  → cannot personally save).
+- **Inferred** — probabilistic hypothesis (e.g. survivor probably carried AK into next round).
+- **Unknown / ambiguous** — missing evidence or conflicting evidence; must never be silently
+  replaced with a confident value.
+
+Prefer per-property confidence/status (alive, cash, primary weapon, side, team) instead of a
+single whole-player confidence. A model's raw score is an input to calibration, not a truth
+probability. Store top-k/model-reading candidates where useful so unresolved identity/field
+ambiguity remains visible.
+
+### 2. Player round lifecycle: dead / survived / unknown
+
+For each player in each round, use three states rather than alive/dead binary:
+
+- **died** — supported by death/kill evidence (killfeed, scoreboard death delta, GSI/demo, etc.);
+- **survived** — survived evidence is established (e.g. independently confirmed death count/round
+  total agrees and player did not die, direct next-round inventory/state observation, demo in
+  offline validation);
+- **unknown** — no death was observed, but independent death counts are missing/ambiguous. This
+  is the default when a death could have been missed.
+
+Invariant: **“not seen dying” is not enough to become `survived`.** An `unknown` player must not
+be treated as a confirmed weapon-saver/carry-over; economy projections may carry a range or
+explicit assumption, not a hard saved-weapon fact. This is especially important during long GSI
+heartbeat gaps / missed OCR rows.
+
+### 3. Independent cross-checks and discrepancy records
+
+Use multiple sources to catch misses; each has different failure modes:
+
+- **Killfeed OCR** — killer/victim/weapon/timing events, but may miss rows during gaps/occlusion.
+- **Scoreboard OCR** — full roster/names, cumulative K/D/A, optional money/equipment/dimmed rows;
+  intermittent and cumulative (EXTENSIBLE-006).
+- **Top-HUD/alive indicators** — optional future visual source for currently alive/dead or team
+  counts; useful corroboration but fragile and not required.
+- **GSI** — round/map/phase/scores/local or currently observed player state; not a complete
+  enemy kill/death stream and local/spectated ambiguity must be handled.
+- **Demo replay** — offline ground truth for calibration/validation only (never live future
+  leakage).
+
+Rules:
+
+- A scoreboard cumulative death-count delta can expose a missed killfeed death (or a duplicate),
+  but it cannot tell killer↔victim pairing or weapon. Do not pair kill and death increments
+  arbitrarily during simultaneous trades/multi-kills; treat them as aggregate constraints.
+- Use scoreboard K/D/A delta to promote a player's round state from `unknown` to `survived` only
+  when timing, bracket/round context and death counts agree; otherwise retain `unknown`.
+- When sources disagree (missed kill, extra death, scoreboard/GSI mismatch, impossible counts like
+  6 deaths on one side), record a **discrepancy/conflict** in the evidence store with both
+  origins. Never silently adjust balances/events or delete the conflicting evidence.
+- Use game-rule impossibility checks as flags/guards (max 5 players/team, one death/victim per
+  competitive round, valid phase/round context). Do not let an estimate rewrite an observation:
+  “couldn't afford an AWP” may mean the money estimate is wrong or a teammate dropped it.
+
+### 4. Demo ground-truth calibration before/alongside OCR
+
+Before relying on OCR accuracy, measure the ceiling and each error source with demos:
+
+- Use the existing parser seam (`src/lib/parserAdapter.js` / demoparser2 and existing demo
+  generation scripts) to produce **perfect synthetic killfeed/round/player/economy events** from
+  matching demos.
+- Feed those perfect events through the same kill evidence → round facts → economy estimator path
+  and compare against per-player real balances/equipment from the demo. This establishes how
+  accurate the model can be with flawless recognition and highlights rule/inference errors before
+  blaming OCR.
+- Build paired datasets (live capture/OCR vs matching demo ground truth) to score components
+  **separately**:
+  - killfeed/detection recall & precision, duplicate rate;
+  - killer/victim/assister/weapon/icon field accuracy;
+  - player identity resolution & alias accuracy;
+  - round association and late/post-round-kill attribution;
+  - alive/dead/unknown classification calibration;
+  - inventory/pickup/drop/save reconstruction accuracy;
+  - cash/money/equipment prediction error.
+- If demos are deleted after parsing, persist the needed per-round balances/equipment and
+  normalized ground-truth events locally first (raw demos/captures remain local/gitignored, never
+  committed).
+- Inject deliberate errors (drop/corrupt a subset of reads/deaths/identities) and measure whether
+  the error fades after a round or poisons the rest of the half. This tests dependency on
+  cross-checks and unknown-state handling, not just clean-path accuracy.
+
+### 5. Calibration and correlated readings
+
+- Repeated OCR/detector readings of the same screens/frames are correlated; three agreeing reads
+  of one unchanged crop are weaker than three independent observations. Do not treat repeated
+  reads as independent votes without accounting for shared pixels/model.
+- Calibrate model/icon/identity confidence against labelled crops/ground truth; keep model
+  versions in evidence so version upgrades can be compared/replayed.
+- Prefer preserving top-k candidates/unresolved observations over forced low-margin assignments;
+  one wrong identity merge corrupts two players and potentially wallets/inventory.
+
+### 6. Implementation priorities (provisional order)
+
+1. Match state: match/round/phase/score and stable Team A/B ↔ side mapping.
+2. Match-scoped player registry with stable IDs, team membership, aliases and unresolved states.
+3. Killfeed detection/recognition/dedup normalized events with temporal windows.
+4. Player lifecycle dead/survived/unknown and explicit saved/recovered/unknown inventory states.
+5. Cash/equipment observations and scoreboard cross-check/discrepancy records.
+6. Weapon observations vs possession hypotheses, team inventory, drops/recoveries.
+7. Round reconciliation and economy projections once the above evidence is trustworthy.
+8. Demo-calibrated evaluation harness with error injection/corrupted-event runs.
+
+### 7. Rules/fairness note
+
+Third-party live enemy-money/equipment readouts may be restricted by some competitive/league
+rules (e.g. FACEIT/third-party software fairness policies) even if technically possible; verify
+before exposing live enemy-economy estimates in online competitive contexts. Post-match analysis
+and local friend-group use are safer, but do not assume tolerance everywhere.
+
+## Open questions
+
+- What independent source will provide death-count cross-checks when no player presses TAB (top
+  HUD avatars/alive counts, GSI local stats, scoreboard on death/spectate, etc.)?
+- How should `survived` be established in live play when scoreboard is never visible: remain
+  `unknown` until next-round evidence, or use bounded assumptions? What is the least misleading
+  representation for the economy engine?
+- How large a labelled OCR/crop dataset is needed to calibrate confidence, and how should
+  calibration be versioned per model/icon classifier?
+- Can we reconstruct team weapon totals/inventory without unique weapon asset IDs, and what
+  evidence is enough to mark a drop as recovered?
+- How do disconnect/bot/reconnect/abandon money and equipment rules interact with the 5v5
+  assumption, and which cases need explicit game-rule handling?
+- What error-propagation thresholds should trigger a lower-confidence/unknown flag instead of a
+  forecast number?
+- Which live competitive environments/rules/leagues restrict live enemy-economy overlays?
+- How do we retain enough calibration data without unbounded full-frame storage or leaking raw
+  player identifiers into committed fixtures?
+
+## Extensible markers
+
+The exact per-property confidence representation, cross-check thresholds, calibration dataset
+format, evaluation tooling, and live-vs-offline restrictions are open. The durable invariants:
+missing evidence must stay `unknown` (not implicitly survived), facts/derived/inferred/unknown
+remain distinguishable, discrepancies are recorded rather than hidden, and demos calibrate every
+pipeline component separately before OCR errors are blamed on the economy model.

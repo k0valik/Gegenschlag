@@ -21,13 +21,23 @@ their killfeed name color/side changes).
 
 ## Decision (provisional)
 
-Maintain a **match-scoped player registry** that maps internal stable player references to aliases
-and per-round side, with a separate optional cross-match alias dictionary deferred for later.
+Maintain a **match-scoped player registry** that maps internal stable player references to aliases,
+a stable match **team identity** (`Team A`/`Team B`), and a temporal per-round **side** (`CT`/`T`),
+with a separate optional cross-match alias dictionary deferred for later. Keep `team_id` and
+`side` distinct throughout the app: teams are fixed for the match, while sides swap at
+halftime/OT.
 
 ### Identity creation and anchoring
 
 - The local player is anchored by GSI identity (SteamID/side/name) when available.
+- Verify GSI `player`-block semantics after death/spectating: it may follow the currently
+  spectated player rather than always the local player, and `allplayers_*` blocks are
+  spectator/observer-oriented. Track the currently observed/spectated actor separately and never
+  overwrite the local-player anchor just because the observed actor changes.
 - Known roster/scoreboard observations can seed or confirm player entries (scoreboard OCR later).
+  One complete scoreboard snapshot can show all ten names and seed the roster; once seeded,
+  killfeed reads become constrained classification ("which of these five?") rather than
+  open-ended fuzzy merging. Still support incremental bootstrap when no scoreboard is ever seen.
 - Killfeed names create provisional player entries when no existing match fits; repeated
   sightings and compatible context reinforce them.
 - Unresolved/ambiguous OCR names remain candidate aliases/candidates instead of being forced into
@@ -39,8 +49,9 @@ and per-round side, with a separate optional cross-match alias dictionary deferr
 - Killfeed name colors provide side evidence, but do not hardcode raw RGB values. Calibrate color
   classes relative to the current frame/UI context; use the local player/known roster/side as an
   anchor when available.
-- Side is **per-round/per-time**, not a permanent field of a player identity. Track side
-  transitions (especially half swap and OT) and re-evaluate color evidence after the swap.
+- Side is **per-round/per-time**, not a permanent field of a player identity. Teams are stable
+  (`Team A`/`Team B`); side is the team's current `CT`/`T` assignment. Track side transitions
+  (especially half swap and OT) and re-evaluate color evidence after the swap.
 - If color→side cannot be calibrated confidently, preserve the color observation and mark side
   uncertain; do not guess side solely from name color palette assumptions forever.
 - Color/name rendering may be affected by HUD/colorblind settings, theme changes, or overlays;
@@ -51,7 +62,12 @@ and per-round side, with a separate optional cross-match alias dictionary deferr
 - Normalize OCR names before comparison: trimming, whitespace, case folding, Unicode/full-width
   and common OCR confusables (`0/O`, `1/l/I`, etc.), punctuation/diacritics where sensible;
   preserve the raw text for audit.
-- Use fuzzy similarity (e.g., Levenshtein/Jaro-Winkler or similar) as a signal, not the only
+- Expect duplicate or copied names, clipped long names, emoji/non-Latin scripts, full-width and
+  lookalike characters (`l`/`I`/`1`, `0`/`O`); a name string is evidence, never a key.
+- When multiple names/rows appear in one frame (killfeed/scoreboard), resolve them jointly with
+  roster constraints (e.g. each roster slot/team used at most once where appropriate), rather
+  than independent greedy per-name merges; allow unresolved rows.
+- Use fuzzy similarity (e.g. Levenshtein/Jaro-Winkler or similar) as a signal, not the only
   criterion. Constraints:
   - same or compatible current side/team when color/side is known;
   - cannot merge two players who are simultaneously present on the same side if that would make
@@ -74,8 +90,10 @@ and per-round side, with a separate optional cross-match alias dictionary deferr
 - Handle halftime/OT side swap explicitly: identities persist, sides change; do not create new
   players merely because color/team changed.
 - Handle disconnects/reconnects/bots/substitutions/abandoned matches pragmatically: extra/missing
-  players are flagged, not forced into impossible counts. Non-competitive/warmup modes are ignored
-  for economy evidence.
+  players are flagged, not forced into impossible counts, and the "ten fixed players" assumption
+  must not be baked into identity. Verify how each case moves money/equipment (bow-out, bot
+  takeover, reconnect) before relying on economy projections for those rounds. Non-competitive/
+  warmup modes are ignored for economy evidence.
 - Alias growth per player should be bounded and attributable: each alias carries observation
   evidence/source confidence; a player's display name can be chosen deterministically (e.g.,
   highest-confidence/most frequent) without erasing other aliases.

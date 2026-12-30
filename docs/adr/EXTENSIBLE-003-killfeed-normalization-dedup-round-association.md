@@ -76,6 +76,10 @@ Normalize every recognized snapshot into row observations, then group them into 
   candidate association for claims that were already visible at/near the prior round end.
   Do not create a death for the new round merely because the row remains on screen during
   freezetime. Keep candidate round association and confidence explicit.
+- **New rows during `over`/early `freezetime` are not automatically linger.** A row first seen
+  after the round transition may be a late/post-round-decision kill (kills after the round is
+  decided can still pay rewards and destroy/drop equipment). Keep it as a previous-round
+  candidate, not silently discarded as linger and not assigned to the next round.
 - Gameover/menu/post-game: killfeed rows visible after gameover or during menu/map removal are
   post-game context; do not feed them into the active economy round. Exclude known post-match
   world/self kills if identifiable; still preserve them as diagnostics if useful.
@@ -87,9 +91,17 @@ Normalize every recognized snapshot into row observations, then group them into 
 - Assists are separate from killer/victim. Keep assister evidence if recognized (for future
   features/validation), but do not require it for kill propagation and do not turn assists into
   extra kills.
-- Teamkill/suicide/world/fall/bomb death cases need explicit handling: killer/victim may be same
-  or absent; bomb-explosion deaths may not appear as ordinary killfeed rows; do not invent a
-  killer where OCR shows none.
+- Teamkill/suicide/world/fall/environment/bomb death cases need explicit handling: killer/victim
+  may be same or absent; bomb-explosion deaths may not appear as ordinary killfeed rows; do not
+  invent a killer where OCR shows none. Teamkills can have money penalties; environment/suicide
+  deaths still remove the victim from the round.
+- **Dead players can still author kills.** A grenade/molotov thrown before death can kill later;
+  a killer's current alive status being false must not invalidate a valid posthumous kill or
+  kill-award evidence. The killer's weapon observation relates to when the utility was used, not
+  necessarily the kill timestamp.
+- **Missing killfeed row is not proof of survival.** Absence of a death claim leaves the player's
+  round state `unknown` until another source/count corroborates survival; see
+  [EXTENSIBLE-007](EXTENSIBLE-007-unknowns-cross-checks-and-demo-calibration.md).
 
 ### Conflicts, confidence and reconciliation
 
@@ -119,6 +131,13 @@ Normalize every recognized snapshot into row observations, then group them into 
   evidence according to confidence/reconciliation instead of blindly creating two deaths.
 - **Post-game world kill:** visible after gameover/menu; exclude from economy round facts and mark
   post-game.
+- **Post-round-decision kill:** a new row appears around/after round end; keep as previous-round
+  candidate and apply post-round-decision payout/drop semantics rather than dropping it or
+  booking it into the next round.
+- **Posthumous grenade kill:** killer died before the grenade detonated; still a valid kill for
+  the round, with the killer's death and weapon-use observation both retained.
+- **Missing death OCR:** no row read for a victim; do not assume they survived/saved unless a
+  death-count/scoreboard/HUD cross-check rules out a missed death (EXTENSIBLE-007).
 
 ## Alternatives considered
 

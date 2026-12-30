@@ -57,15 +57,21 @@ Considerations:
 
 - **OBS cadence is ~1 Hz** for normal timed frames; transition-triggered frames can be closer
   (observed min gap ~179 ms, p50 ~1000 ms, max ~1005 ms on the nuke capture).
-- **Killfeed lifecycle is ~6 s.** Sampling at 3 s gives at least one observation per line in the
-  idealised case, but only 1–2 samples, so first-seen timing has up to ~3 s uncertainty and stacked
-  lines are easier to miss/merge; 1–2 s gives better `firstSeen` bounds and corroboration.
+- **Killfeed lifecycle is ~6 s by default**, but it is a game setting (`hud_deathnotice_time`
+  or similar) and may vary; do not assume a universal fixed lifespan. Sampling at 3 s gives at
+  least one observation per line in the idealised case, but only 1–2 samples, so first-seen timing
+  has up to ~3 s uncertainty and stacked lines are easier to miss/merge. A cheap detector around
+  **500–1000 ms** (or on every available frame) is preferable when affordable; 2–3 s is a
+  fallback, not the target.
 - **Cheap detector vs expensive recognizer:** the detector can plausibly run on every captured
-  frame (1 Hz) or every 2 s; recognition should trigger on ROI change/new rows and/or periodically
+  frame (1 Hz) or faster; recognition should trigger on ROI change/new rows and/or periodically
   while killfeed is visible so stacked rows are captured and OCR can be corroborated.
 - **Avoid OCR churn:** if the ROI is unchanged and rows are already recognized, do not re-run full
   OCR every frame; use a cached snapshot. Trigger when pixels/row layout change, when a new row
   appears, and on a modest refresh cadence while the feed is visible.
+- **Game-state gating:** do not feed warmup, menus, alt-tab/loading screens, demo playback or
+  spectator/observer contexts into the economy evidence unless explicitly supported; gate capture
+  on game state/mode and record the gate decision.
 - **Deterministic scheduling:** define sampling relative to captured `frameId`/timestamps (e.g.,
   every Nth retained frame) rather than wall-clock jitter; detector run on a frame may be skipped
   for performance only if the policy is explicit and recorded.
@@ -87,7 +93,10 @@ real capture; the architecture must allow tuning without changing the evidence m
 - Keep the un-cropped source coordinates/ROI metadata with the capture so a re-run with a new ROI
   or model can be debugged.
 - Account for game HUD scale/settings changes between sessions; a config change should be able to
-  update ROI parameters without rewriting evidence.
+  update ROI parameters without rewriting evidence. Calibrate for resolution, stretched aspect
+  ratio, HUD scale and safe zone.
+- Name/display settings may sanitize, truncate or hide parts of names; document assumptions and do
+  not assume full names are always rendered.
 - Killfeed can show several rows vertically; the crop must include the full stack area (not just
   the single top/bottom line), and row ordering/position must not be assumed fixed across frames
   without validation.
@@ -98,6 +107,11 @@ real capture; the architecture must allow tuning without changing the evidence m
   confidence, detector version.
 - Recognizer: per row raw text fields (killer/victim/assister names as read), raw icon/flag
   tokens, color samples/classes, bounding boxes, per-field confidence, model/version.
+- **Do not ask one OCR model to interpret the whole killfeed line as one string.** Names are OCR;
+  weapons and decorative metadata (headshot, wallbang, through smoke, flashed, no-scope, airborne,
+  etc.) are visual symbols better handled by icon classification/template matching or dedicated
+  small models, with independent per-field confidence. Icons may be partially unknown without
+  invalidating killer/victim core evidence.
 - Normalizer owns semantic interpretation (icons → weapon/flags, colors → side via player map);
   detector/recognizer should not silently discard unknown icons/flags — preserve raw tokens for
   later taxonomy expansion.

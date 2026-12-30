@@ -28,6 +28,7 @@ reach the economy engine without corrupting the deterministic economy ledger.
 | [EXTENSIBLE-004](EXTENSIBLE-004-match-player-identity-and-aliases.md) | Match-scoped player map, name colors and sides, OCR aliases, half swap and fuzzy matching |
 | [EXTENSIBLE-005](EXTENSIBLE-005-kill-evidence-to-round-facts-and-economy.md) | What kill evidence proves about weapons, deaths, saves and carry-over for economy projections |
 | [EXTENSIBLE-006](EXTENSIBLE-006-scoreboard-capture-and-shared-intake.md) | Opportunistic scoreboard capture, column/tab/sort-aware parsing, cumulative-stat reinforcement, dimmed-row caveats, and shared intake |
+| [EXTENSIBLE-007](EXTENSIBLE-007-unknowns-cross-checks-and-demo-calibration.md) | Unknown vs survived states, independent counter cross-checks, confidence calibration, and demo ground-truth validation |
 
 ## Related notes
 

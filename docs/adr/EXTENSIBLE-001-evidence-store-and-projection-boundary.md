@@ -64,12 +64,31 @@ The Match Evidence Store must:
 Round Facts are projections, not another source of truth. Recomputing them from the same stored
 evidence and same versions must produce the same result.
 
+### Rebuildable layers and revisions
+
+Keep the layers explicitly rebuildable and versioned:
+
+1. **Raw evidence** — frame/ROI, timestamp, GSI context, model inputs; immutable.
+2. **Reading** — what one detector/recognizer model version saw, including top-k guesses, raw
+   strings/icons, bounding boxes and per-field scores. A model score is not yet a calibrated
+   probability.
+3. **Normalized event / claim** — one or several readings merged into a semantic claim (e.g. a
+   kill, a name observation, a cash snapshot), with provenance and confidence.
+4. **State projection** — alive/dead/unknown, inventory/weapon hypotheses, team economy, round
+   facts; derived deterministically from normalized events + GSI facts.
+
+Manual fixes and model upgrades must be new records/links/revisions, never destructive
+overwrites of prior evidence. Economy rules/prices/versioning must also be identified so a
+projection or replay can explain which rule version produced a result.
+
 ## Naming
 
 “Ledger” is already taken by deterministic economy accounting. Candidate names for this layer:
 
 - **Match Evidence Store** (`evidence`) — preferred because it is neutral about certainty and
   covers killfeed, scoreboard, and future visual sources.
+- Match/Round Event Journal — also reasonable if the normalized-event layer is emphasized; it
+  fits the append-only reading→event→state flow.
 - Observation Journal / Intel Log / Combat Log — possible alternatives, but “combat log” sounds
   more authoritative than OCR evidence actually is, and “intel” is vague.
 - Do not call raw OCR output “facts”; reserve “facts” for verified/reconciled projections.
@@ -121,6 +140,11 @@ evidence and same versions must produce the same result.
   to metadata/facts, make raw-frame retention explicit/debug-only and bounded.
 - **Crash/restart:** decide whether evidence is checkpointed/persisted per session or rebuilt from
   saved frames; projections must be reproducible either way.
+- **Uncalibrated confidence / correlated reads:** model confidence is not automatically a calibrated
+  probability, and repeated readings of the same pixels can repeat the same mistake; see
+  [EXTENSIBLE-007](EXTENSIBLE-007-unknowns-cross-checks-and-demo-calibration.md).
+- **Unknown vs surviving:** absence of a death observation is not evidence of survival; projections
+  need explicit unknown states and independent counter cross-checks (EXTENSIBLE-007).
 
 ## Open questions
 

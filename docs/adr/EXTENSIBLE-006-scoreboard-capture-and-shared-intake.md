@@ -120,6 +120,10 @@ Scoreboard parsing must be **layout/tab aware**:
 - Scoreboard can reveal players who never appeared in killfeed (especially low-action/never
   killed players). Let them create provisional match roster entries; later killfeed/scoreboard
   sightings reinforce/cross-link them.
+- When a scoreboard shows the full roster, use it to **seed** Team A/B rosters; then killfeed
+  reads become constrained classification among the known players rather than open-ended fuzzy
+  merging. Resolve all names in a frame jointly with one-use roster-slot constraints where
+  appropriate; do not independently greedy-match each row.
 - Team/side section and row grouping provide side evidence; handle visual team ordering and
   halftime/OT swaps as temporal side state, not identity.
 - If row grouping/team sections are ambiguous (e.g., collapsed teams/spectator view), leave
@@ -139,6 +143,10 @@ Scoreboard parsing must be **layout/tab aware**:
 - If a snapshot pair clearly brackets a single round (or a bounded interval with known context),
   aggregate deltas can raise confidence / suggest missing events; attribution to a specific
   round still requires timing/round context and should stay confidence-scoped.
+- **Simultaneous trades/multi-kills:** several kills can occur between scoreboard samples, so do
+  not arbitrarily pair independent killer-kill increments and victim-death increments into
+  killer→victim events. Use scoreboard deltas as aggregate constraints, and only pair with
+  killfeed/timing/other evidence.
 - Hash/cross-check with GSI local stats/scoreboard displays where available; conflict evidence
   is preserved, never silently overwritten.
 - Do not infer individual killer→victim associations, weapon evidence, or exact death timestamps
@@ -163,9 +171,14 @@ Scoreboard parsing must be **layout/tab aware**:
 
 - If the scoreboard displays money/loss bonus/equipment/team scores, capture them as timestamped
   snapshot observations with confidence and context, but determine their update semantics first.
-- Scoreboard money can corroborate/lint the economy ledger (buy/eco/save checks), but should not
-  blindly override current live GSI/local-player observations or deterministic economy rules;
-  stale snapshot values and unknown buy-phase timing must be flagged.
+- Distinguish generic current-cash observations from **buy-phase cash** snapshots (needed for
+  next-buy recommendations); a cash value captured mid-round may differ from buy-phase cash due
+  to rewards/spending.
+- Scoreboard money can corroborate/lint the economy ledger (buy/eco/save checks), e.g. compare
+  predicted `C_next = C_current - spending + rewards` against the next observed snapshot, but it
+  should not blindly override current live GSI/local-player observations or deterministic economy
+  rules; stale snapshot values and unknown buy-phase timing must be flagged. Record
+  reconciliation discrepancies as first-class evidence instead of silently adjusting balances.
 - Second-tab stats (utility damage, flashes thrown, etc.) are optional/evidence-only fields for
   now; preserve them with clear column identity so they cannot contaminate economic fields.
 

@@ -32,24 +32,46 @@ uncertainty rather than raw OCR.
   confidence). It does **not** by itself prove P bought W at round start, still has it after the
   round, or that W maps exactly to a purchase price if picked up/swapped.
 - **Death observed:** “player V died in round R (time window T)” with confidence. In competitive
-  play a dead player cannot carry/save their weapon to the next round. Multiple evidence sources
+  play a dead player cannot **personally** carry/save their weapon to the next round. Death drops
+  carried weapons, and another player may pick one up and save it for the team; therefore a death
+  must not automatically decrement the team's known weapon inventory. Multiple evidence sources
   should collapse to one death claim, not multiple loss events.
-- **Survivor / carry-over inference:** a player not known dead whose last observed weapon is W
-  may carry W into the next round. This is probabilistic/inferential: pickups, drops, swaps,
-  deaths, and unobserved changes can break it. Do not present it as confirmed next-round
-  inventory without next-round GSI/scoreboard/visual confirmation.
+- **Survivor / carry-over inference:** only a player whose round state is established as survived
+  (not merely “not seen dying”; absence of a death observation is `unknown`, see
+  [EXTENSIBLE-007](EXTENSIBLE-007-unknowns-cross-checks-and-demo-calibration.md)) with last
+  observed weapon W may carry W into the next round. This is probabilistic/inferential: pickups,
+  drops, swaps, deaths, and unobserved changes can break it. Do not present it as confirmed
+  next-round inventory without next-round GSI/scoreboard/visual confirmation.
 - **Save / preserve:** a surviving player retaining their last known weapon is the “saved weapon”
-  case; death removes the weapon from their next-round economy. There is no separate reliable
-  “save” UI event in killfeed, so model survivor+last-weapon as an inference with confidence,
-  not as an explicit event.
+  case. A dead player cannot personally save, but a teammate can recover their dropped weapon and
+  the team may still retain it. There is no separate reliable “save” UI event in killfeed, so model
+  survivor+last-weapon as an inference with confidence, and model dropped/recovered weapons as
+  team-level possibility until observed.
+
+### Weapon observations vs possession hypotheses
+
+- `weapon_observed_at_kill` is evidence of **weapon use** at a round/time window, not proof of
+  round-start purchase, exclusive ownership, or continued possession.
+- Maintain possession hypotheses separately (`last_known_weapon`, confidence, last confirmed
+  time), invalidated/decayed by death, new observations, round transitions, or long gaps.
+- Observing a player using a pistol/knife later does not by itself prove their previously observed
+  rifle was dropped — they can still carry it as a secondary/primary slot. Only evidence of a
+  drop/pickup/exchange or round transition changes possession more strongly.
+- Live killfeed OCR generally cannot identify a unique physical weapon instance (two players may
+  have AKs). Start with weapon quantities/likely holders rather than pretending to track unique
+  asset IDs; a future `WeaponAsset` model (`CARRIED`/`DROPPED`/`PICKED_UP`/`LOST`) is optional
+  after the basics are reliable.
 
 ### Per-round player state (conceptual)
 
 For each match-round and player, the projection can carry:
 
-- alive/dead/unknown status and death evidence (source/confidence/time window);
+- `died`/`survived`/`unknown` status and death evidence (source/confidence/time window);
+  “not seen dying” defaults to `unknown`, not `survived`;
 - observations of weapons at times within the round, with source/confidence;
-- last known weapon and timestamp/context;
+- possession hypotheses / last known weapons, with timestamps and decay/conflict flags;
+- possible dropped/recovered weapons and team-level weapon inventory separately from personal
+  ownership;
 - likely weapon at round end / probable carry-over, with confidence and reason flags;
 - pickup/swap uncertainty and explicit unknown states;
 - side in that round (from player identity map, including half swap).
@@ -60,11 +82,19 @@ new evidence arrives (late OCR, scoreboard snapshot, manual correction).
 
 ### Economy-visible consequences
 
-- Teammate death: teammate cannot save their weapon; their next-round economy should not assume
-  carried weapon from the dead player; death evidence should be strong when corroborated.
-- Enemy death: enemy lost their carried weapon (subject to their last-known weapon and any
-  pre-death drop/pickup uncertainty); can update enemy equipment/loadout expectations with
-  confidence rather than exact facts.
+- Teammate death: teammate cannot personally save; their weapon is dropped and may be recovered
+  by a teammate. Do not assume the team lost the weapon or that the dead player carries it next
+  round; track personal loss vs team recovery separately. Death evidence should be strong when
+  corroborated.
+- Enemy death: the enemy player's possession ends and their carried weapon is dropped/recoverable
+  by others; do not assume the enemy team's total inventory lost it without later evidence.
+  Update enemy loadout expectations with confidence/ranges rather than exact facts.
+- Prefer estimating **team total economy/equipment first and splitting to players second**: drops
+  and buy-for-teammate transfers make individual ownership uncertain. Keep per-player ranges or
+  hypotheses rather than a single authoritative number.
+- Do not let a money estimate rewrite an observation: “he couldn't afford an AWP” may mean the
+  money estimate is wrong or a teammate dropped it; retain the observed weapon/use and flag the
+  discrepancy.
 - Enemy observed killing teammate with AK: record enemy last-seen/had-AK at that time; if enemy
   later dies, their weapon is lost/possibly transferred; if they survive, they are more likely to
   carry AK next round. Avoid converting “had AK at kill time” directly into “enemy has AK at
@@ -80,7 +110,12 @@ new evidence arrives (late OCR, scoreboard snapshot, manual correction).
   rather than silently mapping to a value.
 - Kills by bomb/world/suicide/teamkill may have no normal weapon-owner economy implication; treat
   victim death separately from weapon evidence and handle teamkill penalties only if rules/evidence
-  support it.
+  support it. Suicides/falls/environment/bomb deaths still count as victim deaths with no rewarded
+  killer.
+- Dead players can still author kills with thrown grenades/molotovs; posthumous kills still pay
+  and destroy/drop equipment where rules apply. Kills after the round is decided can also still
+  pay/destroy equipment; assign them to the prior round with explicit timing/round-boundary
+  context rather than dropping them.
 
 ### Interaction with deterministic ledger/forecast
 
@@ -93,8 +128,10 @@ new evidence arrives (late OCR, scoreboard snapshot, manual correction).
   should prefer the most direct/current evidence for each field and retain conflicts.
 - Do not double count kills/deaths across overlapping sources (killfeed repeated frames, scoreboard
   cumulative K/D, GSI player death events); projections should be idempotent and deduplicated.
-- Manual/offline replay/calibration can compare projected facts to demo ground truth; live
-  economy should only consume causally available facts/evidence, not demo future outcomes.
+- Manual/offline replay/calibration can compare projected facts to demo ground truth (item
+  purchase/pickup/death, per-round balances/equipment); live economy should only consume causally
+  available facts/evidence, not demo future outcomes. See EXTENSIBLE-007 for the demo-calibrated
+  evaluation plan and unknown-state cross-checks.
 
 ## Worked examples
 
@@ -107,6 +144,11 @@ new evidence arrives (late OCR, scoreboard snapshot, manual correction).
   (weapon lost or potentially picked up by someone else if observed later).
 - **Teammate kills enemy with M4, survives:** enemy dead; teammate last-known M4 survives; teammate
   next round probable saved M4. If M4 icon OCR low confidence, keep lower confidence/unknown.
+- **Teammate dies, another recovers weapon:** dead teammate cannot personally save, but if a
+  teammate is observed with/recovers the dropped weapon and survives, the team may retain it;
+  track the recovery/team inventory rather than marking the weapon team-lost.
+- **Posthumous/molotov kill:** killer dies, grenade/molotov kills later; valid kill and equipment
+  consequence for the round, even though killer is dead at the kill moment.
 - **Killfeed missing due OCR miss:** no death claim invented; GSI/scoreboard/next-round facts may
   still reveal the death; conflict/uncertainty remains explicit.
 - **Bomb explosion kills:** killfeed may show nothing; round outcome/bomb/GSI facts still mark
