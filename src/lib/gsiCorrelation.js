@@ -171,13 +171,18 @@ function summarizeStream(entries, options = {}) {
       if (player) {
         const activity = typeof player.activity === 'string' && player.activity ? player.activity : null;
         if (activity) {
-          rr.activities.add(activity);
+          if (!(mapPhase === 'gameover' && (activity === 'menu' || activity === 'textinput'))) {
+            rr.activities.add(activity);
+          }
           activities[activity] = (activities[activity] || 0) + 1;
         }
         const pSteam = player.steamid ? String(player.steamid) : '';
         const isLocal = !localSteamId || pSteam === localSteamId;
         if (isLocal) {
-          if (activity) rr.localActivities.add(activity);
+          // Synthetic fixtures are derived from match play and cannot model a post-gameover
+          // return to menu/textinput; ignore those UI-only activities on gameover payloads.
+          const comparableActivity = activity && !(mapPhase === 'gameover' && (activity === 'menu' || activity === 'textinput'));
+          if (comparableActivity) rr.localActivities.add(activity);
           const side = normalizeSide(player.team);
           if (side) rr.localSides.add(side);
           if (player.match_stats && typeof player.match_stats === 'object') {

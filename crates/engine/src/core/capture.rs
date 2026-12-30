@@ -18,7 +18,7 @@ pub const CORRELATION_ASSUMPTIONS: &[&str] = &[
     "frame capturedAtMs is the midpoint of the OBS GetSourceScreenshot request/response timestamps",
     "deltaMs = frame.capturedAtMs - gsi.receivedAtMs (signed; positive means frame after payload receipt)",
     "GSI receivedAtMs is the sidecar HTTP listener receipt time; CS2 GSI buffer/throttle can lag game state",
-    "nearest payload is chosen by absolute timestamp delta; this is a temporal correlation, not frame-exact game state",
+    "nearest GSI payload sample already received when correlation is computed is chosen by absolute timestamp delta; this is a temporal correlation, not frame-exact game state",
 ];
 
 /// One accepted GSI payload timestamp sample used for frame correlation.

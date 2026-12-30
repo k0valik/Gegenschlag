@@ -29,7 +29,7 @@ use super::subjects::{
 use crate::core::enemy_economy::behavior::{round_bucket, EnemyBehaviorCalibration};
 use crate::core::loadout::BuyTag;
 use crate::core::provenance::{Confidence, Source};
-use crate::core::rules::{LossBonusTracker, RuleTable, Side};
+use crate::core::rules::{reason_label_is_timeout, LossBonusTracker, RuleTable, Side};
 use crate::core::vision::BombEventKind;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1717,8 +1717,17 @@ impl RuleScenarioForecaster {
         } else {
             None
         };
-        let timeout_zero =
-            !target_won && target_side == Side::T && !planted && winner == Side::CT && !objective;
+        let timeout_zero = !target_won
+            && target_side == Side::T
+            && !planted
+            && winner == Side::CT
+            && !objective
+            && reason_label_is_timeout(
+                current
+                    .outcome
+                    .as_ref()
+                    .and_then(|outcome| outcome.reason.as_deref()),
+            );
         if timeout_zero {
             assumptions.push(
                 "T loses without plant on CT win: alive T modeled with timeout-zero round-end income; dead T keep loss bonus"
@@ -2667,6 +2676,19 @@ impl RuleScenarioForecaster {
                 facts.awards_team_point += award;
             }
             facts.target_death_keys = target_deaths.clone();
+            // Target deaths whose key does not match a known slot key must be distributed across
+            // anonymous slots instead of leaving every anonymous slot assumed alive.
+            let keyed_unmatched = target_deaths
+                .iter()
+                .filter(|key| {
+                    !slots.iter().any(|slot| {
+                        normalize_identity_key(slot.key.as_deref().or(slot.name.as_deref()))
+                            .as_deref()
+                            == Some(key.as_str())
+                    })
+                })
+                .count() as f64;
+            facts.target_deaths_unmatched += keyed_unmatched;
             facts.target_deaths_point = target_deaths.len() as f64;
             facts.target_deaths_low = facts.target_deaths_point;
             facts.target_deaths_high = facts.target_deaths_point;
@@ -4018,6 +4040,105 @@ mod tests {
             .unwrap();
         assert_eq!(ot_pre.point, Some(62_500.0));
         assert_eq!(ot_pre.basis, EstimateBasis::DeterministicRules);
+    }
+
+    #[test]
+    fn observed_t_elimination_with_anonymous_slots_keeps_loss_bonus_and_timeout_requires_time_reason() {
+        let behavior = EnemyBehaviorCalibration::builtin();
+        let forecaster =
+            RuleScenarioForecaster::new(RuleTable::default(), behavior, versions(), None);
+        let history: Vec<RoundObservationSnapshot> = (1..=3)
+            .map(|round| RoundObservationSnapshot {
+                round,
+                outcome: Some(RoundOutcomeObservation {
+                    winner: Some(Side::CT),
+                    reason: Some("elimination".into()),
+                    planted: Some(false),
+                    defused: Some(false),
+                    exploded: Some(false),
+                    source: Source::Gsi,
+                    confidence: 1.0,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .collect();
+        let kills: Vec<KillObservation> = (0..5)
+            .map(|idx| KillObservation {
+                attacker_id: Some("ct-1".into()),
+                attacker_side: Some(Side::CT),
+                victim_id: Some(format!("t-{idx}")),
+                victim_side: Some(Side::T),
+                weapon: Some("m4a1_silencer".into()),
+                source: Source::Vision,
+                confidence: 0.95,
+                ..Default::default()
+            })
+            .collect();
+        let mut estimate = team_estimate(4, Side::T, 3000.0, 20650.0, 22350.0);
+        estimate.players.clear();
+        let request_for = |reason: &str| ForecastRequest {
+            from_round: 4,
+            perspective: EconomyPerspective::with_local_side(Side::CT),
+            subjects: vec![EconomySubject::team(Side::T)],
+            history: history.clone(),
+            current_observations: RoundObservationSnapshot {
+                round: 4,
+                outcome: Some(RoundOutcomeObservation {
+                    winner: Some(Side::CT),
+                    reason: Some(reason.into()),
+                    planted: Some(false),
+                    defused: Some(false),
+                    exploded: Some(false),
+                    source: Source::Gsi,
+                    confidence: 1.0,
+                    ..Default::default()
+                }),
+                kills: kills.clone(),
+                ..Default::default()
+            },
+            estimates: vec![estimate.clone()],
+            options: ForecastOptions::default(),
+            evidence: EvidenceSummary::default(),
+        };
+
+        let elimination = forecaster
+            .forecast(&request_for("elimination"))
+            .unwrap()
+            .forecasts
+            .remove(0);
+        let elim_branch = &elimination.branches[0];
+        let elim_pre = elim_branch
+            .metrics
+            .get(METRIC_NEXT_ROUND_PRE_BUY_MONEY)
+            .unwrap();
+        assert!(
+            elim_pre.point.unwrap() > 12_000.0,
+            "T elimination must keep loss bonus for all 5 dead T slots, got {:?}",
+            elim_pre.point
+        );
+        assert!(!elim_branch
+            .assumptions
+            .iter()
+            .any(|a| a.starts_with("T loses without plant")));
+
+        let timed_out = forecaster
+            .forecast(&request_for("time_ran_out"))
+            .unwrap()
+            .forecasts
+            .remove(0);
+        let timeout_branch = &timed_out.branches[0];
+        assert!(timeout_branch
+            .assumptions
+            .iter()
+            .any(|a| a.starts_with("T loses without plant")));
+        // All 5 killfeed deaths match anonymous slots -> dead_probability 1, so even the
+        // timeout-zero branch keeps the loss bonus for dead T players here.
+        let timeout_pre = timeout_branch
+            .metrics
+            .get(METRIC_NEXT_ROUND_PRE_BUY_MONEY)
+            .unwrap();
+        assert!((timeout_pre.point.unwrap() - elim_pre.point.unwrap()).abs() < 1e-6);
     }
 
     #[test]

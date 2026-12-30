@@ -2119,6 +2119,54 @@ test('EconomyLive renders OBS capture status, settings, frames and confirmation/
   assert.ok(toasts.some(t => /OBS executable not found/.test(t.message)));
 });
 
+test('EconomyLive enforces capture frame retention on live frame events and drops evicted selections', () => {
+  const runningCapture = {
+    ...slice3CaptureStatus,
+    state: 'running',
+    running: true,
+    connected: true,
+    obsRunning: true,
+    maxFrames: 2,
+    framesCaptured: 2,
+    warnings: []
+  };
+  const liveStatus = capture => ({
+    ...runningStatus({
+      platform: 'linux',
+      captureSupported: true,
+      capture,
+      captureGuard: { recordingActive: false, cs2Owner: 'idle', startBlocked: false, reasonCode: null, reason: null },
+      hello: {
+        engine: 'gegenschlag-engine',
+        engineVersion: '0.1.0',
+        protocol: 0,
+        rulesetVersion: 'cs2-2025.12',
+        features: ['gsi', 'sessions', 'obs-capture']
+      }
+    })
+  });
+  const { live, state } = loadLiveApi();
+  live.handleUpdate({ type: 'snapshot', status: liveStatus(runningCapture), snapshot: sampleSnapshot({ sessionId: 'sess-1' }) });
+  for (const frameId of [1, 2]) {
+    live.handleUpdate({
+      type: 'capture.frame',
+      frame: { ...slice3Frame, frameId, sessionId: 'sess-1', capturedAtMs: NOW - 1000 + frameId * 100 }
+    });
+  }
+  assert.equal(state.economyLive.capture.frames.map(frame => frame.frameId).join(','), '1,2');
+  live.captureSelectFrame(1);
+  assert.equal(state.economyLive.capture.selectedFrameId, 1);
+
+  // Frame 3 exceeds maxFrames=2, evicting frame 1 like the sidecar manifest retention.
+  live.handleUpdate({
+    type: 'capture.frame',
+    frame: { ...slice3Frame, frameId: 3, sessionId: 'sess-1', capturedAtMs: NOW + 500 }
+  });
+  assert.equal(state.economyLive.capture.frames.map(frame => frame.frameId).join(','), '2,3');
+  assert.equal(state.economyLive.capture.selectedFrameId, 3, 'selection moves off the evicted frame');
+  assert.equal(state.economyLive.capture.selectedImage, null);
+});
+
 test('EconomyLive preserves open dev panels and capture config edits across live updates', () => {
   const capture = {
     ...slice3CaptureStatus,

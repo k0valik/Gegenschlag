@@ -32,7 +32,7 @@ use crate::core::overrides::{
     EnemyTeamOverride, ManualOverrides, PlayerOverride, TeamAggregateOverride,
 };
 use crate::core::provenance::{Confidence, Source};
-use crate::core::rules::{LossBonusTracker, RuleTable, Side};
+use crate::core::rules::{reason_label_is_timeout, LossBonusTracker, RuleTable, Side};
 use crate::core::vision::BombEventKind;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -1071,8 +1071,12 @@ impl RuleBaselineEstimator {
         };
         let late_max = late_q.iter().copied().fold(0.0_f64, f64::max);
         let slot_count = sim.slots.len().max(1);
-        let timeout_zero =
-            !target_won && sim.side == Side::T && !planted && winner == Side::CT && !objective;
+        let timeout_zero = !target_won
+            && sim.side == Side::T
+            && !planted
+            && winner == Side::CT
+            && !objective
+            && reason_label_is_timeout(outcome.reason.as_deref());
         let planter_key = normalize_identity_key(
             outcome
                 .planter_id

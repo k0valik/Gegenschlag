@@ -80,19 +80,35 @@ const EconomyCapture = (() => {
     if (frame.imageData && Shape?.isSafeImageDataUri && Shape.isSafeImageDataUri(frame.imageData)) {
       cap.thumbs[frameKey(frame.sessionId, frame.frameId)] = frame.imageData;
     }
-    const frames = Array.isArray(cap.frames) ? cap.frames : [];
+    let frames = Array.isArray(cap.frames) ? cap.frames : [];
     const index = frames.findIndex(item => item.frameId === frame.frameId && item.sessionId === frame.sessionId);
     const previousLatest = frames.length ? frames[frames.length - 1].frameId : null;
     const merged = { ...(index >= 0 ? frames[index] : {}), ...frame };
     if (index >= 0) frames[index] = merged;
     else frames.push(merged);
     frames.sort((a, b) => (a.frameId ?? 0) - (b.frameId ?? 0));
+    const maxFrames = Number(cap.status?.maxFrames);
+    if (Number.isFinite(maxFrames) && maxFrames > 0 && frames.length > maxFrames) {
+      // Mirror sidecar retention: oldest frames are evicted from the manifest and files.
+      frames = frames.slice(-maxFrames);
+    }
     cap.frames = frames;
     cap.lastEventAt = Date.now();
-    if (cap.selectedFrameId === null || cap.selectedFrameId === undefined || cap.selectedFrameId === previousLatest) {
-      cap.selectedFrameId = frame.frameId;
-      cap.selectedSessionId = frame.sessionId || '';
-      if (frame.imageData) cap.selectedImage = frame.imageData;
+    const selectedStillRetained = frames.some(
+      item => item.frameId === cap.selectedFrameId && (!cap.selectedSessionId || item.sessionId === cap.selectedSessionId)
+    );
+    if (
+      cap.selectedFrameId === null ||
+      cap.selectedFrameId === undefined ||
+      cap.selectedFrameId === previousLatest ||
+      !selectedStillRetained
+    ) {
+      const latest = frames[frames.length - 1];
+      if (latest) {
+        cap.selectedFrameId = latest.frameId;
+        cap.selectedSessionId = latest.sessionId || '';
+        cap.selectedImage = cap.thumbs[frameKey(latest.sessionId, latest.frameId)] || null;
+      }
     }
     if (cap.selectedFrameId === frame.frameId && cap.selectedSessionId === (frame.sessionId || '') && !frame.imageData && ctx) {
       loadFrameImage(st, ctx, frame.frameId, false, frame.sessionId);

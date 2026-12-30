@@ -120,6 +120,20 @@ impl RoundEndReason {
     }
 }
 
+/// Whether a persisted/observed round-end reason label indicates the round ended by time expiry.
+/// Used for the T timeout-zero rule so elimination losses are not mistaken for timeouts.
+pub fn reason_label_is_timeout(reason: Option<&str>) -> bool {
+    let Some(text) = reason else {
+        return false;
+    };
+    let norm = text.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+    matches!(
+        norm.as_str(),
+        "time_ran_out" | "timeout" | "round_time" | "time_limit" | "time_ran_out_no_plant"
+    ) || norm.contains("time_ran")
+        || norm.contains("timeout")
+}
+
 /// Regulation halves start at rounds 1 and 13; overtime starts at 25 and
 /// repeats every 3 rounds (25, 28, 31, ...).
 pub fn is_half_start(round: u32) -> bool {

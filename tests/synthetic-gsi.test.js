@@ -387,6 +387,19 @@ test('correlation matches a stream against itself and reports mutations accurate
   assert.match(summaryText, /MISMATCH bomb_planted/);
 });
 
+test('correlation ignores post-gameover menu activity that synthetic fixtures cannot model', () => {
+  const parser = fakeDemoParser();
+  const baseline = generateSyntheticGsiFromDemo('fake-demo.dem', { parser, sampleSeconds: 0.5 }).payloads;
+  const withGameoverMenu = JSON.parse(JSON.stringify(baseline));
+  const last = withGameoverMenu[withGameoverMenu.length - 1];
+  last.raw.map.phase = 'gameover';
+  last.raw.round.phase = 'freezetime';
+  last.raw.round.win_team = 'T';
+  last.raw.player.activity = 'menu';
+  const report = correlateGsiStreams(baseline, withGameoverMenu, { localSteamId: '76561198000000001' });
+  assert.equal(report.summary.checks.player_activity_by_round.mismatched, 0);
+});
+
 test('corpus generator writes index and deduplicates identical demo basename+size inputs', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gg-syn-corpus-'));
   try {

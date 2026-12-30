@@ -20,7 +20,7 @@ use super::types::{
 };
 use crate::core::loadout::BuyTag;
 use crate::core::provenance::{Confidence, Source};
-use crate::core::rules::{LossBonusTracker, RuleTable, Side};
+use crate::core::rules::{reason_label_is_timeout, LossBonusTracker, RuleTable, Side};
 use std::collections::BTreeSet;
 
 const MAX_TEAM_CASH: f64 = 80_000.0;
@@ -640,7 +640,11 @@ impl RuleIntervalEstimator {
             income_lo += total;
             income_hi += total;
             income_pt += total;
-        } else if enemy_side == Side::T && !planted && winner == Side::CT {
+        } else if enemy_side == Side::T
+            && !planted
+            && winner == Side::CT
+            && reason_label_is_timeout(outcome.reason.as_deref())
+        {
             // Timeout-zero for alive T; dead T receive normal loss bonus.
             income_lo += min_enemy_deaths * loss_paid;
             income_hi += max_enemy_deaths * loss_paid;

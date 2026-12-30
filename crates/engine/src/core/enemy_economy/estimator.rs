@@ -24,7 +24,7 @@ use crate::core::economy_estimation::interval_calibration::{
 use crate::core::loadout::{weapon_class, BuyTag, WeaponClass};
 use crate::core::overrides::{EnemyTeamOverride, PlayerOverride};
 use crate::core::provenance::{Confidence, Source};
-use crate::core::rules::{kill_award, LossBonusTracker, RuleTable, Side};
+use crate::core::rules::{kill_award, reason_label_is_timeout, LossBonusTracker, RuleTable, Side};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -2577,7 +2577,12 @@ fn commit_particles(
                 if enemy_side == Side::CT && defuser_bonus_slot == Some(idx) {
                     // Defuser bonus is handled below as its own line.
                 }
-            } else if enemy_side == Side::T && !planted && alive_at_end && winner == Side::CT {
+            } else if enemy_side == Side::T
+                && !planted
+                && alive_at_end
+                && winner == Side::CT
+                && reason_label_is_timeout(outcome.reason.as_deref())
+            {
                 // Alive T timeout with no plant: $0 round-end income.
             } else {
                 round_end_income += enemy_loss_paid as f64;

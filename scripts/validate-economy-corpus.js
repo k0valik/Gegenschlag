@@ -425,6 +425,11 @@ function extractDemoGroundTruth(demoPath, options = {}) {
     const tDeaths = new Set();
     for (const k of killsRound) if (k.victimTeam === 'T') tDeaths.add(k.victim);
     const tDeathsCount = tDeaths.size;
+    if (r.halfStart && r.number > 1) {
+      // CS2 GSI team_ct/team_t scores are attached to the current sides; at half/OT start
+      // the teams swap sides, so the side-attached scores swap too.
+      score = { CT: score.T, T: score.CT };
+    }
     const scoreBefore = { ...score };
     const lossUpdate = recordLossRound(tracker, r.number, r.winner);
     if (r.winner === 'CT') score.CT += 1;

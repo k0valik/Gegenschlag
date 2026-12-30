@@ -16,6 +16,7 @@ use gegenschlag_engine::core::enemy_economy::{
     PublicRoundContext, RosterEntry, RoundOutcomeObservation,
 };
 use gegenschlag_engine::core::overrides::ManualOverrides;
+use gegenschlag_engine::core::ledger::reason_label;
 use gegenschlag_engine::core::provenance::Source;
 use gegenschlag_engine::core::rules::{RoundEndReason, Side};
 use std::fmt::Write as _;
@@ -64,6 +65,7 @@ fn outcome_for_round(tracker: &LiveTracker, round: u32) -> Option<RoundOutcomeOb
         .map(|winner| RoundOutcomeObservation {
             round,
             winner: Some(*winner),
+            reason: None,
             planted: None,
             defused: None,
             exploded: None,
@@ -85,6 +87,7 @@ fn recorded_round_to_outcome(rec: &RecordedRound) -> RoundOutcomeObservation {
     RoundOutcomeObservation {
         round: rec.round,
         winner: Some(rec.winner),
+        reason: rec.reason.map(|reason| reason_label(reason).to_string()),
         planted,
         defused: Some(defused),
         exploded: Some(exploded),
@@ -107,6 +110,7 @@ fn current_outcome(tracker: &LiveTracker, round: u32) -> Option<RoundOutcomeObse
     Some(RoundOutcomeObservation {
         round,
         winner: Some(winner),
+        reason: None,
         planted,
         defused: Some(defused),
         exploded: Some(exploded),

@@ -911,6 +911,7 @@ impl RoundObservationSnapshot {
             winner: outcome
                 .winner
                 .or_else(|| self.public.as_ref().and_then(|public| public.round_winner)),
+            reason: outcome.reason.clone(),
             planted,
             defused,
             exploded,
@@ -3543,6 +3544,7 @@ mod tests {
         snapshot.merge_legacy_outcome(&LegacyRoundOutcome {
             round: 7,
             winner: Some(Side::CT),
+            reason: Some("bomb_defused".into()),
             planted: Some(true),
             defused: Some(true),
             exploded: Some(false),

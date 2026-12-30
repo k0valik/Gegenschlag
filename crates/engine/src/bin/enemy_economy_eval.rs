@@ -132,6 +132,8 @@ struct KillRow {
 #[serde(rename_all = "camelCase")]
 struct OutcomeRow {
     winner: Option<Side>,
+    #[serde(default)]
+    reason: Option<String>,
     planted: Option<bool>,
     defused: Option<bool>,
     exploded: Option<bool>,
@@ -1036,6 +1038,7 @@ fn main() {
                         let outcome = RoundOutcomeObservation {
                             round: record.round,
                             winner: record.round_events.outcome.winner,
+                            reason: record.round_events.outcome.reason.clone(),
                             planted: record.round_events.outcome.planted,
                             defused: record.round_events.outcome.defused,
                             exploded: record.round_events.outcome.exploded,
@@ -1053,6 +1056,7 @@ fn main() {
                         let outcome = RoundOutcomeObservation {
                             round: record.round,
                             winner: record.round_events.outcome.winner,
+                            reason: record.round_events.outcome.reason.clone(),
                             planted: record.round_events.outcome.planted,
                             defused: record.round_events.outcome.defused,
                             exploded: record.round_events.outcome.exploded,

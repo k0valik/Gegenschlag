@@ -170,3 +170,34 @@ test('extractDemoGroundTruth separates late post-round bomb events from round ob
     'late event retained for diagnostics'
   );
 });
+
+test('extractDemoGroundTruth swaps side-attached scores at half start', () => {
+  const events = [{ event_name: 'begin_new_match', tick: 1, is_warmup_period: false }];
+  for (let round = 1; round <= 14; round++) {
+    const base = round * 100;
+    const winner = round <= 12 ? 'CT' : 'T';
+    events.push(
+      { event_name: 'round_start', tick: base, is_warmup_period: false },
+      { event_name: 'round_freeze_end', tick: base + 10, is_warmup_period: false },
+      {
+        event_name: 'round_end',
+        tick: base + 50,
+        winner,
+        reason: round <= 12 ? 't_killed' : 'ct_killed',
+        is_warmup_period: false
+      }
+    );
+  }
+  const parser = {
+    parseHeader: () => ({ map: 'de_test' }),
+    parsePlayerInfo: () => [],
+    parseEvents: () => events,
+    parseTicks: () => []
+  };
+  const gt = extractDemoGroundTruth('fake.dem', { parser });
+  assert.equal(gt.rounds.length, 14);
+  assert.deepEqual(gt.rounds[11].scoreAfter, { CT: 12, T: 0 });
+  assert.deepEqual(gt.rounds[12].scoreBefore, { CT: 0, T: 12 });
+  assert.deepEqual(gt.rounds[12].scoreAfter, { CT: 0, T: 13 });
+  assert.deepEqual(gt.rounds[13].scoreAfter, { CT: 0, T: 14 });
+});

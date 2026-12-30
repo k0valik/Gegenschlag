@@ -215,6 +215,9 @@ pub struct RoundOutcomeObservation {
     pub round: u32,
     /// Observed winner.
     pub winner: Option<Side>,
+    /// Observed/inferred round-end reason label (e.g. `time_ran_out`, `elimination`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     /// Bomb planted flag (public `round.bomb` / outcome).
     pub planted: Option<bool>,
     /// Bomb defused flag.
