@@ -107,11 +107,19 @@ are consolidated here so the current backlog lives in one place.
       chosen). Revisit timed/transition capture frequency so OCR/live validation gets enough samples
       without excessive CPU churn or disk writes, keep bounded retention for debug-mode frames, and
       verify both in-memory and persisted paths with focused tests/smoke coverage.
-- [ ] Investigate a one-off report that CS2 would not exit/close while the Gegenschlag app/GSI
-      listener was running on Linux (2026-12-29). Do not assume the listener is innocent or guilty:
-      capture CS2 exit behavior with the app/listener running vs stopped, inspect GSI listener
-      connection handling/timeouts/shutdown responses and Steam/CS2 logs, and document whether this
-      is reproducible or a CS2/Steam-side fluke before changing listener behavior.
+- [x] Investigate CS2 Linux Quit freezes reported while the Gegenschlag app/GSI listener was
+      running (observed 2026-12-29 and 2026-12-30). Read-only `/proc`/`eu-stack`/`gdb` diagnostics on
+      the second frozen process showed CS2's main thread blocked in `pthread_join` waiting for its
+      own `SDLAudioC42` thread, which was stuck in PulseAudio `pa_threaded_mainloop_wait`; there was
+      no connection to GSI port `3791`, and killing Electron/sidecar did not unstick CS2. WirePlumber
+      logged Bluetooth transport failures (`bluez5.native connect(): Connection refused`,
+      `bluez_input_internal` errors) during both sessions while CS2 had a capture stream on a
+      Bluetooth headset; the host also uses a known-flaky CSR/Barrot-clone dongle. The sidecar has
+      no audio/Bluetooth integration and managed OBS capture only opens a PipeWire screen-capture
+      stream (no audio sources). No GSI listener/config change is indicated; treat this as a
+      CS2/SDL3/PulseAudio Bluetooth device/profile shutdown deadlock. Optional future A/B: run one
+      session with the app fully closed, or avoid Bluetooth profile changes during play / use
+      non-BT audio for CS2 if it recurs.
 - [ ] Detect match/game start from GSI and optionally auto-start OBS capture: use GSI
       session/map/round phase transitions (e.g. warmup/menu -> live match/freezetime, new session)
       to trigger managed OBS display capture when enabled by the user, and consider matching
