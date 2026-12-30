@@ -157,12 +157,19 @@ then use the resulting corpus to check economy estimation logic and drive the co
       in places); decide whether smoothing should use a transparent expected-income prior;
       support short-handed rosters (<5) and add optional kill timing to normalized observations for
       timeout-zero/post-end kill edge cases.
-- [ ] Agent 3: economy companion UI/UX usability pass using real/synthetic scenarios. Keep the
-      existing developer tooling available but move/collapse it below the primary experience; make
-      live mode automatic (e.g. forecast/estimate updates without pressing a “Forecast now” button),
-      surface plain-language actionable state/confidence/context for friends, and preserve the
-      engine/debug surfaces underneath. Validate against the corpus rather than synthetic-only happy
-      paths.
+- [ ] Agent 3 / visual enhancer: economy companion UI/UX usability pass using real/synthetic
+      scenarios and the new `economy.plan` backend. Keep developer tooling available but move/collapse
+      it below the primary experience; make live mode automatic (estimate/forecast/plan updates on
+      live state changes without requiring “Forecast now”/“Estimate now” in live mode; manual
+      actions only in dev/offline/explicit-refresh paths), surface plain-language actionable
+      state/confidence/context for friends, and preserve the engine/debug surfaces underneath.
+      Compact popout must become a small always-on-top info-giver: tiny icon pills at top for GSI
+      listener/capture status, live tracking/popout connection; primary at-a-glance decisions
+      (enemy potential full-buy/anti-eco posture, own full/force/eco/hero decision, drop/recipient
+      suggestions and live projections/estimates); shared product view model/concepts with main
+      Economy page; visual checks/screenshots stored in repo docs/screenshots (not /tmp), no real
+      user data, no hidden network; validate against corpus/fixtures rather than synthetic-only
+      happy paths.
 
 ## Economy companion UI/UX rework (planned; ADR-E)
 
@@ -181,9 +188,15 @@ needs a product hierarchy rather than accumulating debug panels.
       weapon to whom, future projections/scenario outlooks; partially automated with explainable
       context and preserved manual correction.
 - [ ] Review visual polish and shared concepts across the main Economy page and compact popout;
-      keep localization/Hunglish labels concise without repetitive annotation spam.
+      keep localization/Hunglish labels concise without repetitive annotation spam. Popout product
+      priorities: tiny top status pills with icons (GSI/OBS/live sidecar), then immediate decisions
+      at a glance — enemy potential buy/full-buy vs anti-eco, own buy/force/eco/hero choice and
+      drop-to-whom guidance, plus concise live estimates/projections; everything else secondary.
 - [ ] Keep engine protocol/debug surfaces intact; build product-facing view models on top rather
-      than removing debug capability.
+      than removing debug capability. Wire the additive `economy.plan` method (`economy-buy-planner`
+      feature) into the companion view model/service/IPC where available, with partial-coverage,
+      confidence, unknown-data caveats and a clean fallback when the feature/session data is
+      unavailable.
 
 Track implementation as a follow-up to live-engine data/protocol stabilization; raw GSI/session
 debug capture remains separate and opt-in.
