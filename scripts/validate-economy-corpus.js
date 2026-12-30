@@ -412,9 +412,13 @@ function extractDemoGroundTruth(demoPath, options = {}) {
       if (!k.assisterTeam && k.assister) k.assisterTeam = roster[k.assister]?.side || null;
     }
     const bombRound = bombEvents.filter(b => b.round === r.number);
-    const plantedEv = bombRound.find(b => b.type === 'planted') || null;
-    const defusedEv = bombRound.find(b => b.type === 'defused') || null;
-    const explodedEv = bombRound.find(b => b.type === 'exploded') || null;
+    // Round-outcome bomb flags only include events at or before round_end. A planted bomb can
+    // still detonate after the last CT dies (after round_end); that late post-round event is kept
+    // in bombEvents for diagnostics but is not the round-ending objective.
+    const byEnd = ev => ev && ev.tick != null && ev.tick <= r.endTick;
+    const plantedEv = bombRound.find(b => b.type === 'planted' && byEnd(b)) || null;
+    const defusedEv = bombRound.find(b => b.type === 'defused' && byEnd(b)) || null;
+    const explodedEv = bombRound.find(b => b.type === 'exploded' && byEnd(b)) || null;
     for (const b of bombRound) {
       if (!b.team && b.player) b.team = roster[b.player]?.side || null;
     }

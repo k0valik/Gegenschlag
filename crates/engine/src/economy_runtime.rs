@@ -678,20 +678,34 @@ pub fn forecast_subjects(
     let overlay = overlay_from_frames(&frames);
     let strategy_context = strategy_context_for(model, overlay);
     let registry = StrategyRegistry::builtin();
+    let resolved_subjects: Vec<EconomySubject> = subjects
+        .into_iter()
+        .filter(|subject| subject.resolve(&frames.perspective).is_some())
+        .collect();
+    let forecaster = registry.create_forecaster(Some("scenario-rules"), &strategy_context)?;
+    if resolved_subjects.is_empty() {
+        // Unresolved perspective (e.g. a resumed session that starts while the local
+        // player is dead/spectating another player and local side is not known yet) is a
+        // normal transient state: return no forecasts plus the estimate assumptions
+        // instead of failing the request with an empty-subjects validation error.
+        return Ok(ForecastResponse {
+            forecasts: Vec::new(),
+            evidence,
+            assumptions: estimate_response.assumptions,
+            unknowns: estimate_response.unknowns,
+            versions: forecaster.descriptor().versions,
+        });
+    }
     let request = ForecastRequest {
         from_round: frames.current.round,
         perspective: frames.perspective.clone(),
-        subjects: subjects
-            .into_iter()
-            .filter(|subject| subject.resolve(&frames.perspective).is_some())
-            .collect(),
+        subjects: resolved_subjects,
         history: frames.history.clone(),
         current_observations: frames.current.clone(),
         estimates: estimate_response.estimates,
         options: forecast_options,
         evidence,
     };
-    let forecaster = registry.create_forecaster(Some("scenario-rules"), &strategy_context)?;
     forecaster.forecast(&request)
 }
 
@@ -1439,6 +1453,34 @@ mod tests {
             .expect("overlay active from pre/spend observations");
         assert!(overlay.observations >= 2);
         assert!(overlay.buckets.contains_key("*"));
+    }
+
+    #[test]
+    fn forecast_subjects_omits_unresolved_subjects_without_error() {
+        let tracker = fixture_tracker("spectating_teammate");
+        assert_eq!(tracker.local_side(), None);
+        let model = EconomyModel::builtin();
+        let overrides = parse_overrides(&serde_json::json!({})).unwrap();
+        let ledger = ObservationLedger::new();
+        let policy = resolved_adaptive_policy(&model);
+        let forecast = forecast_subjects(
+            &tracker,
+            &model,
+            &overrides,
+            &ledger,
+            &policy,
+            vec![EconomySubject::OwnTeam, EconomySubject::EnemyTeam],
+            Some("generic-rules"),
+            EstimateOptions::default(),
+            ForecastOptions::default(),
+        )
+        .unwrap();
+        assert!(forecast.forecasts.is_empty());
+        assert!(forecast
+            .assumptions
+            .iter()
+            .any(|assumption| assumption.contains("could not resolve")));
+        assert_eq!(forecast.versions.strategy_id, "scenario-rules");
     }
 
     #[test]

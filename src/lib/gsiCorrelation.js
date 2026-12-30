@@ -394,7 +394,7 @@ function correlateStreamSummaries(syn, real, options = {}) {
     'Synthetic streams always emit the selected local player block and full snapshots with a synthesized previously/added diff; live captured streams can switch to spectated teammates, use sparse delta payloads, and include menu/chat/UI activity.',
     'Fields unavailable from demos (menu/textinput activity, exact flashed/smoked/burning, ammo counts, skins/paintkit, positions/forward, live spectating target, chat) are absent or placeholder-defaulted in synthetic output.',
     'The captured real session includes pre-match menu and warmup payloads and post-gameover menu payloads; synthetic fixtures cover match play from round 1 through the gameover payload.',
-    'The final round mirrors the captured CS2 gameover quirk (map.phase=gameover with round.phase=freezetime and win_team set, instead of a normal round.phase=over payload); CS2 also showed a final-round consecutive_round_losses counter one lower than the regular-round formula.'
+    'The final round mirrors the captured CS2 gameover quirk (map.phase=gameover with round.phase=freezetime and win_team set, instead of a normal round.phase=over payload).'
   ];
 
   return {

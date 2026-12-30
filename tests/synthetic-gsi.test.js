@@ -191,6 +191,55 @@ test('loss-streak counter formula reproduces the observed captured dust2 sequenc
   assert.deepEqual(loss(22), { CT: 1, T: 3 });
 });
 
+test('half-time score swap and loss-streak transitions match the real inferno capture', () => {
+  const winners = ['CT', 'CT', 'T', 'T', 'T', 'T', 'CT', 'CT', 'T', 'T', 'T', 'CT', 'T', 'T', 'CT', 'CT', 'CT', 'CT', 'CT', 'T', 'CT'];
+  const rounds = winners.map((winner, i) => ({
+    number: i + 1,
+    winner,
+    reason: winner === 'CT' ? 't_killed' : 'ct_killed',
+    roundWin: winner === 'CT' ? 'ct_win_elimination' : 't_win_elimination'
+  }));
+  const history = buildRoundHistory(rounds);
+  assert.deepEqual(history[11].postScores, { CT: 5, T: 7 });
+  assert.deepEqual(history[12].preScores, { CT: 7, T: 5 }, 'half-time payload swaps side-attached scores');
+  assert.deepEqual(history[12].postScores, { CT: 7, T: 6 });
+  assert.deepEqual(history[20].postScores, { CT: 13, T: 8 });
+  assert.deepEqual(history[12].preLoss, { CT: 1, T: 1 });
+  assert.deepEqual(history[2].postLoss, { CT: 1, T: 1 });
+  assert.deepEqual(history[6].postLoss, { CT: 2, T: 1 });
+  assert.deepEqual(history[7].postLoss, { CT: 1, T: 2 });
+  assert.deepEqual(history[8].postLoss, { CT: 2, T: 0 });
+  assert.deepEqual(history[14].postLoss, { CT: 1, T: 1 });
+  assert.deepEqual(history[19].postLoss, { CT: 1, T: 3 });
+  assert.deepEqual(history[20].postLoss, { CT: 0, T: 4 });
+});
+
+test('late post-round bomb explosion is not reported as the round-end bomb state', () => {
+  const base = fakeDemoParser();
+  const parser = {
+    ...base,
+    parseEvents: () => [
+      ...base.parseEvents(),
+      { event_name: 'bomb_planted', tick: 80, user_steamid: '76561198000000002', is_warmup_period: false },
+      { event_name: 'bomb_exploded', tick: 120, user_steamid: '76561198000000002', is_warmup_period: false }
+    ]
+  };
+  const result = generateSyntheticGsiFromDemo('fake-demo.dem', { parser, sampleSeconds: 0.5 });
+  const r1Over = result.payloads.find(p => p.raw.map.round === 1 && p.raw.round.phase === 'over').raw;
+  assert.equal(r1Over.round.bomb, 'planted');
+});
+
+test('player match_stats.score uses the demo tick score when available', () => {
+  const base = fakeDemoParser();
+  const parser = {
+    ...base,
+    parseTicks: (...args) => base.parseTicks(...args).map(row => ({ ...row, score: 42 }))
+  };
+  const result = generateSyntheticGsiFromDemo('fake-demo.dem', { parser, sampleSeconds: 0.5 });
+  const r1Over = result.payloads.find(p => p.raw.map.round === 1 && p.raw.round.phase === 'over').raw;
+  assert.equal(r1Over.player.match_stats.score, 42);
+});
+
 test('generator reconstructs phases, rounds, bombs, scores, player state and provenance from a demo', () => {
   const parser = fakeDemoParser();
   const result = generateSyntheticGsiFromDemo('fake-demo.dem', {

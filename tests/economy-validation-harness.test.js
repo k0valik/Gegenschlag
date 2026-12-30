@@ -1,6 +1,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { effectiveRoundNumberForPayload, observationBatchesForRound, selectLivePayloads } = require('../scripts/validate-economy-corpus');
+const {
+  extractDemoGroundTruth,
+  effectiveRoundNumberForPayload,
+  observationBatchesForRound,
+  selectLivePayloads
+} = require('../scripts/validate-economy-corpus');
 
 test('effectiveRoundNumberForPayload follows real CS2 map.round completed-round semantics', () => {
   // Round 1 freezetime/live: map.round=0.
@@ -94,5 +99,74 @@ test('selectLivePayloads keeps live, bomb transition and over/gameover moments p
       [2, 'live', 5],
       [3, 'over', 6]
     ]
+  );
+});
+
+test('extractDemoGroundTruth separates late post-round bomb events from round objective flags', () => {
+  const ct = '76561198000000001';
+  const t = '76561198000000002';
+  const events = [
+    { event_name: 'begin_new_match', tick: 1, is_warmup_period: false },
+    { event_name: 'round_start', tick: 10, is_warmup_period: false },
+    { event_name: 'round_freeze_end', tick: 20, is_warmup_period: false },
+    { event_name: 'bomb_planted', tick: 80, user_steamid: t, user_team_num: 2, is_warmup_period: false },
+    { event_name: 'round_end', tick: 110, winner: 'T', reason: 'ct_killed', is_warmup_period: false },
+    { event_name: 'bomb_exploded', tick: 120, user_steamid: t, user_team_num: 2, is_warmup_period: false },
+    { event_name: 'round_start', tick: 200, is_warmup_period: false },
+    { event_name: 'round_freeze_end', tick: 210, is_warmup_period: false },
+    { event_name: 'round_end', tick: 250, winner: 'CT', reason: 't_killed', is_warmup_period: false }
+  ];
+  const parser = {
+    parseHeader: () => ({ map: 'de_test' }),
+    parsePlayerInfo: () => [
+      { steamid: ct, name: 'ct' },
+      { steamid: t, name: 't' }
+    ],
+    parseEvents: () => events,
+    parseTicks: (_file, _fields, ticks) =>
+      ticks.flatMap(tick => [
+        {
+          tick,
+          steamid: ct,
+          name: 'ct',
+          team_num: 3,
+          balance: 800,
+          cash_spent_this_round: 0,
+          current_equip_value: 0,
+          armor_value: 0,
+          has_helmet: false,
+          has_defuser: false,
+          inventory: [],
+          is_alive: true,
+          health: 100,
+          user_id: 0
+        },
+        {
+          tick,
+          steamid: t,
+          name: 't',
+          team_num: 2,
+          balance: 800,
+          cash_spent_this_round: 0,
+          current_equip_value: 0,
+          armor_value: 0,
+          has_helmet: false,
+          has_defuser: false,
+          inventory: [],
+          is_alive: true,
+          health: 100,
+          user_id: 1
+        }
+      ])
+  };
+  const gt = extractDemoGroundTruth('fake.dem', { parser });
+  const round = gt.rounds[0];
+  assert.equal(round.reason, 'ct_killed');
+  assert.equal(round.planted, true);
+  assert.equal(round.exploded, false, 'detonation after round_end is not the round ending');
+  assert.equal(
+    round.bombEvents.some(b => b.type === 'exploded'),
+    true,
+    'late event retained for diagnostics'
   );
 });

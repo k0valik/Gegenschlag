@@ -55,7 +55,8 @@ const TICK_PROPS = [
   'inventory',
   'active_weapon_name',
   'user_id',
-  'mvps'
+  'mvps',
+  'score'
 ];
 
 const WEAPON_DISPLAY = {
@@ -224,29 +225,34 @@ function pickLocalPlayer(playerInfo, preferredSteamId) {
 function buildRoundHistory(rounds) {
   let scores = { CT: 0, T: 0 };
   let loss = { CT: 1, T: 1 };
+  let previousWinner = null;
   const winsBefore = {};
   const winsThrough = {};
   let winsAccum = {};
   const history = [];
   for (const round of rounds) {
     if (isHalfStartRound(round.number)) {
+      // Teams swap sides at half/OT boundaries: CS2 GSI team_ct/team_t scores follow the current
+      // side, so the side-attached scores swap with the sides; loss counters reset to 1/1.
+      if (round.number > 1) scores = { CT: scores.T, T: scores.CT };
       loss = { CT: 1, T: 1 };
+      previousWinner = null;
     }
     const preScores = { ...scores };
     const preLoss = { ...loss };
     const before = { ...winsAccum };
     winsBefore[round.number] = before;
     const winner = normalizeSide(round.winner);
-    if (winner === 'CT') {
-      scores.CT += 1;
-      // Empirically observed CS2 GSI `consecutive_round_losses` behaviour on the captured
-      // dust2 stream: losing side increments; winning side decreases by one capped at 3.
-      loss.CT = Math.min(3, Math.max(0, loss.CT - 1));
-      loss.T += 1;
-    } else if (winner === 'T') {
-      scores.T += 1;
-      loss.T = Math.min(3, Math.max(0, loss.T - 1));
-      loss.CT += 1;
+    if (winner === 'CT' || winner === 'T') {
+      const loser = winner === 'CT' ? 'T' : 'CT';
+      scores[winner] += 1;
+      // Empirically observed CS2 GSI `consecutive_round_losses` transitions on both archived real
+      // streams: the losing side increments without a cap; the winning side drops by 2 (clamped to
+      // 0..3) on the first win after a loss, and by 1 per additional consecutive win.
+      const decrement = previousWinner === winner ? 1 : 2;
+      loss[winner] = previousWinner === winner ? Math.max(0, loss[winner] - decrement) : Math.min(3, Math.max(0, loss[winner] - decrement));
+      loss[loser] += 1;
+      previousWinner = winner;
     }
     const postScores = { ...scores };
     const postLoss = { ...loss };
@@ -376,9 +382,15 @@ function bombStateAt(tick, round) {
 }
 
 function overBombState(round) {
+  // The round-end/gameover payload describes the moment at round_end, so late bomb events after
+  // endTick (e.g. a post-elimination detonation) must not be reported as the round-end bomb state.
+  if (round.endTick !== null && round.endTick !== undefined) {
+    const state = bombStateAt(round.endTick, round);
+    if (state) return state;
+  }
   const reason = normalizeName(round.reason);
-  if (round.explodedTick !== null || reason.includes('explode') || reason.includes('bomb_exploded')) return 'exploded';
-  if (round.defusedTick !== null || reason.includes('defuse')) return 'defused';
+  if (reason.includes('explode') || reason.includes('bomb_exploded')) return 'exploded';
+  if (reason.includes('defuse')) return 'defused';
   return null;
 }
 
@@ -615,6 +627,8 @@ function buildSyntheticPayloads(facts, tickRows, payloadOptions = {}) {
     const roundKills = roundKillsAt(facts.localEvents, moment.round, moment.tick);
     const mvps = Number.isFinite(Number(row.mvps)) ? Number(row.mvps) : lastMvps;
     lastMvps = mvps;
+    const tickScore = numOrNull(row.score);
+    const matchScore = tickScore !== null ? tickScore : roundStats.score;
     const userId = numOrNull(row.user_id);
     const observerSlot = userId === null ? null : Math.round(userId) + (side === 'T' ? 5 : 0);
     const alive = row.is_alive === false ? false : true;
@@ -677,7 +691,7 @@ function buildSyntheticPayloads(facts, tickRows, payloadOptions = {}) {
         assists: roundStats.assists,
         deaths: roundStats.deaths,
         mvps,
-        score: roundStats.score
+        score: matchScore
       },
       weapons
     };
@@ -776,7 +790,8 @@ function buildSyntheticInfo(facts, built, options = {}) {
         'player.observer_slot': 'derived from parseTicks().user_id and side (team offset 0 CT / +5 T)',
         'player.state.*': 'parseTicks() health/armor_value/has_helmet/has_defuser/balance/current_equip_value',
         'player.state.round_kills/round_killhs': 'derived from player_death events in the current round',
-        'player.match_stats.kills/deaths/assists/score': 'derived from player_death attacker/assister/victim; score = 2*kills+assists',
+        'player.match_stats.kills/deaths/assists': 'derived from player_death attacker/assister/victim',
+        'player.match_stats.score': 'parseTicks().score when available; fallback 2*kills+assists',
         'player.match_stats.mvps': 'parseTicks().mvps',
         'player.weapons': 'parseTicks().inventory + active_weapon_name mapped to weapon_* names/types',
         'previously/added': 'synthesized recursive diff of consecutive full synthetic snapshots (not CS2 sparse delta emission)'
