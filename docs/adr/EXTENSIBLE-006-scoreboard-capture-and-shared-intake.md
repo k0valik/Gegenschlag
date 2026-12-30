@@ -9,31 +9,47 @@ Related: [EXTENSIBLE-001](EXTENSIBLE-001-evidence-store-and-projection-boundary.
 
 ## Context
 
-The scoreboard is a second visual evidence source alongside the killfeed. It can potentially give:
+The scoreboard is a second visual evidence source alongside the killfeed. Players see it only
+while holding `TAB` (or opening the scoreboard overlay); some players press it intermittently and
+some never press it at all. Short taps may fall entirely between 1 Hz OBS screenshots, so
+scoreboard availability is inherently opportunistic, not guaranteed.
 
-- roster/player names and team/side membership (important for seeding/confirming the match player
-  map);
-- kills/deaths/assists (cumulative per match or round-ish snapshots — need delta/timing care);
-- money/cash per player if visible in the relevant UI/scoreboard mode;
-- equipment/weapon/armor/defuse/highlight info depending on scoreboard mode and game state;
-- loss bonus/round/team score context if displayed.
+It contains information that is hard to obtain elsewhere:
 
-Unlike the killfeed, the scoreboard is not always visible: it may appear only while a key/overlay
-is held/toggled, its layout differs between screens/resolutions/modes, and some fields may not be
-available or may only apply to certain rows/teams. It also changes outside kill events (buy phase,
-end of round, equipment changes), so its capture cadence and dedup logic cannot simply mirror the
-killfeed's event-driven trigger.
+- player names/team sections (useful for seeding/confirming the match player map and aliases);
+- cumulative kills/deaths/assists per player;
+- possibly money/loss bonus/equipment and other stats depending on scoreboard tab/mode;
+- a second scoreboard tab/menu with extra stats such as utility damage, flashes thrown, etc.;
+- during a live round, currently dead players may be shown dimmed/greyed out.
 
-However, scoreboard capture should share the same foundations as killfeed capture: frame timing
-and frozen GSI context, Match Evidence Store, player identity/alias map, OCR model management, and
-deterministic evidence/projection boundaries. Building a separate parallel identity system would
-split aliases and create conflicts.
+But it is also much harder to parse reliably than the killfeed:
+
+- **Rows move.** Players are sorted according to whichever column the active player selected
+  (kills, money, etc.). Row position/index is not player identity and can change between
+  snapshots; two snapshots may have completely different ordering.
+- **Columns/types change.** The scoreboard has multiple tabs/pages and possibly configurable or
+  varying columns. Kill/death/assist values must never be conflated with utility damage, flashes
+  thrown, money, ping, or another statistic.
+- **Names may differ.** Scoreboard names can be truncated/colored/formatted differently from
+  killfeed names; OCR may produce different variants of the same name.
+- **Values are snapshots.** K/D/A are cumulative match values, not per-round events. Capture time
+  is not necessarily the exact time the stat/changed row updated. A snapshot may arrive with a
+  stale or mid-round UI state.
+- **Dead-player dimming is visual state.** Dimming during a live round could help confirm that a
+  player is currently dead, but it is affected by HUD/theme/opacity/resolution/compression and
+  must not be mistaken for a death timestamp or cumulative death count.
+- **Brief visibility and occlusion.** The scoreboard overlay can appear for a few hundred
+  milliseconds, might cover parts of the screen, and may be missed by the screenshot cadence.
+
+Therefore scoreboard evidence should be a **reinforcement/validation source** for the Match
+Evidence Store, player identity and economy projections — not a required input and not a primary
+source of death/kill events.
 
 ## Decision (provisional)
 
-Treat scoreboard capture as another **visual observation source** feeding the same Match Evidence
-Store and player registry, with its own detector/recognizer/normalizer/cadence tuned for snapshot
-UI.
+Treat scoreboard capture as another **opportunistic visual observation source** feeding the same
+Match Evidence Store and player registry, with its own detector/recognizer/normalizer/cadence
+tuned for snapshot UI.
 
 ### Shared foundations
 
@@ -43,77 +59,156 @@ UI.
   completion time is diagnostic only.
 - Reuse the match player registry/alias resolver (EXTENSIBLE-004): scoreboard names can seed or
   confirm provisional killfeed identities; conflicts/ambiguous aliases stay visible.
-- Reuse the same detector/recognizer separation where sensible: detect scoreboard presence/change
-  cheaply, run full OCR only when visible/changed or on a bounded refresh cadence.
+- Reuse the same detector/recognizer separation where sensible: cheap scoreboard presence/tab/
+  header detection; full OCR only when visible/changed or on a bounded refresh cadence.
 - Emit observations to the same evidence store; Round Facts projection reconciles scoreboard,
   killfeed, GSI, and future sources instead of maintaining separate truth stores.
 
-### Scoreboard-specific capture behaviour
+### Availability and capture behaviour
 
-- **Presence/trigger:** scoreboard is optional/overlay UI. Detect whether it is visible before
-  trying to parse player rows; do not run expensive OCR continuously when closed. Capture while
-  it is shown, with bounded refresh cadence and change-triggered updates (e.g., money/KD rows
-  change during buy/round).
-- **ROI/layout:** scoreboard occupies a larger/changing region than the killfeed and depends on
-  overlay mode, HUD scale, resolution, aspect ratio, team expansion/collapse, and spectator/local
-  state. Treat layout/ROI configuration as extensible and versioned; preserve raw crop/ROI
-  coordinates for debugging.
-- **Snapshot dedup:** consecutive frames showing the same scoreboard state should collapse into
-  one snapshot observation (or corroboration), not multiple scoreboard facts. Use deterministic
-  frame ordering/time windows.
-- **Temporal semantics:** scoreboard shows a snapshot, not necessarily an event time. Cumulative
-  K/D must be converted by deltas against previous snapshots/GSI, accounting for round boundaries
-  and reset/swap; a kill seen on scoreboard at capture time may have happened earlier. Do not
-  treat scoreboard display time as kill time.
-- **Fields optional:** parse only fields actually visible in the current scoreboard layout;
-  unknown/hidden fields stay absent, never invented. Preserve raw row text/scores so later parser
-  versions can extract more.
-- **Mode gating:** economy/evidence use for competitive matches; scoreboard layouts or rules in
-  other modes may differ and should not silently feed the competitive model.
+- **Never require scoreboard presence.** Some matches/players will yield zero scoreboard
+  snapshots; the rest of the pipeline (killfeed, GSI, economy) must work unchanged.
+- **Accept missed short TAB presses.** At 1 Hz capture, a brief scoreboard overlay can be
+  entirely missed. A missed scoreboard is normal, not an error we must backfill. If later capture
+  cadence/trigger improvements make short presses easier to catch, scoreboard evidence quality
+  improves automatically.
+- **Presence/tab detection first.** Detect whether the scoreboard is actually visible and which
+  tab/page is active before running heavy recognition. Do not confuse the scoreboard with the buy
+  menu, pause menu, demo controls, team menu, or another overlay.
+- **Snapshot coalescing.** Repeated frames showing the same scoreboard state should collapse into
+  one snapshot observation (or corroboration), not duplicate snapshots. Keep deterministic
+  ordering by capture time/frame id and record `firstSeen`/`lastSeen`/visible duration if useful.
+- **Bounded refresh / change detection.** While visible, OCR on change and/or a modest bounded
+  cadence; avoid OCR churn if rows/values did not change. Compared to killfeed, scoreboard is a
+  larger ROI and may be lower priority in the shared OCR queue; queue/priorities should be
+  explicit, not starvation of killfeed evidence.
+- **Retention/crop preservation.** Same as killfeed: do not depend on the 300-frame OBS retention
+  manifold after recognition is queued; keep a bounded crop/snapshot reference or process before
+  eviction. Raw full scoreboard crops should not be retained indefinitely by default.
+- **Mode gating.** Apply only to competitive/economy-relevant matches; ignore warmup, casual,
+  menus/replays, or modes where scoreboard semantics differ unless explicitly supported.
 
-### Reconciliation and precedence
+### Tab, header and column detection
 
-- GSI remains authoritative for live local-player/round facts where available; scoreboard
-  observations supplement/confirm, and older scoreboard snapshots must not overwrite newer GSI or
-  newer evidence.
-- Scoreboard roster/name/side observations should strengthen player identity and help resolve
-  killfeed OCR aliases (and vice versa), with conflicts retained in the evidence record.
-- Scoreboard money/equipment can help validate the economy ledger/projection, but economy rules
-  stay deterministic; uncertain OCR readings should carry confidence and conflict flags rather
-  than silently replacing known/GSI values.
-- Scoreboard deaths/K-D can corroborate killfeed deaths but use deltas/cumulative comparison, not
-  double counting; killfeed remains primary for kill event timing and killer/victim/weapon
-  association when available.
+Scoreboard parsing must be **layout/tab aware**:
+
+- Identify the active tab/page (main scoreboard vs secondary utility/flash/etc. tab). If tab
+  identity is uncertain, do not assume the column layout belongs to the main tab.
+- Detect header row/column regions and map column headers to semantic fields (kills, deaths,
+  assists, money, utility damage, flashes thrown, etc.) rather than assuming fixed pixel
+  positions or fixed column ordering.
+- Support the possibility of user/session column layout differences and sorting changes. Row
+  order is volatile because players sort by the active column; **never key rows by visual index
+  alone**.
+- If a column/header cannot be recognized or is ambiguous, preserve the raw row/column matrix
+  and mark it unclassified instead of assigning guessed values to kills/deaths/money/etc.
+- Keep the second tab's extra stats separate from the main K/D/A fields; they are different
+  semantic dimensions and must never overwrite or conflate main-tab values. Some extra stats may
+  be useful later (e.g., utility damage evidence), but do not block initial scoreboard support on
+  parsing all of them.
+- Preserve the raw OCR cells, header tokens, tab/page label, bounding boxes, and parser/layout
+  version so a later parser can re-interpret older snapshots without re-capturing them.
+
+### Row identity and names
+
+- Scoreboard row identity is established through the **player name/alias + team/side section**,
+  not row position/order.
+- Scoreboard names can be truncated, spacing/punctuation-normalized, colored differently, or
+  OCR-misread compared with killfeed names. Use the shared alias resolver and constraints
+  (EXTENSIBLE-004); keep unresolved rows/ambiguous matches visible rather than merging by row
+  order or mere proximity.
+- Scoreboard can reveal players who never appeared in killfeed (especially low-action/never
+  killed players). Let them create provisional match roster entries; later killfeed/scoreboard
+  sightings reinforce/cross-link them.
+- Team/side section and row grouping provide side evidence; handle visual team ordering and
+  halftime/OT swaps as temporal side state, not identity.
+- If row grouping/team sections are ambiguous (e.g., collapsed teams/spectator view), leave
+  rows unresolved rather than forcing a 5-player layout assumption.
+
+### Cumulative K/D/A semantics and reconciliation
+
+- Treat scoreboard kills/deaths/assists as **cumulative match snapshots** with unknown update
+  latency, not per-round events.
+- A single snapshot late in a match gives totals/roster confirmation, but cannot be safely
+  decomposed into per-round kills/deaths without intervening snapshots/other evidence: if a
+  snapshot gap spans multiple unknown rounds, do not fabricate a per-round distribution.
+- Between snapshots, compare cumulative deltas with killfeed/GSI/demo evidence over the bracket:
+  use scoreboard totals as aggregate constraints/reinforcement to confirm player identity,
+  detect missed kills/OCR/alias errors, and flag uncertainty. Do not add cumulative totals to
+  per-round kill/death ledgers or double count killfeed events.
+- If a snapshot pair clearly brackets a single round (or a bounded interval with known context),
+  aggregate deltas can raise confidence / suggest missing events; attribution to a specific
+  round still requires timing/round context and should stay confidence-scoped.
+- Hash/cross-check with GSI local stats/scoreboard displays where available; conflict evidence
+  is preserved, never silently overwritten.
+- Do not infer individual killer→victim associations, weapon evidence, or exact death timestamps
+  from scoreboard aggregate counts. Those still require killfeed/GSI/other evidence.
+
+### Current-dead dimming and row visual state
+
+- Dimming/greyed-out rows during a live round may provide **weak current-state evidence** that a
+  player is dead at the snapshot time (useful as corroboration or a fallback for death status).
+- It is not a death event timestamp, not a cumulative death count, and not equivalent to the
+  scoreboard death column.
+- Detection is fragile: HUD/theme opacity, colorblind settings, resolution/compression, row
+  hover/selection, animation, spectator/overlay states, and dead-player dimming differences can
+  look similar. Calibrate per UI context and only use when confidence is meaningful.
+- During freezetime/over/gameover/menu, dimming semantics may differ (all dead for next round,
+  scoreboard state, etc.); do not convert dimming into a new death claim outside live-round
+  context.
+- Initial implementation can ignore dimming entirely and add it later as optional reinforcement;
+  never make it a prerequisite for player map or death tracking.
+
+### Money/equipment/other main-tab fields
+
+- If the scoreboard displays money/loss bonus/equipment/team scores, capture them as timestamped
+  snapshot observations with confidence and context, but determine their update semantics first.
+- Scoreboard money can corroborate/lint the economy ledger (buy/eco/save checks), but should not
+  blindly override current live GSI/local-player observations or deterministic economy rules;
+  stale snapshot values and unknown buy-phase timing must be flagged.
+- Second-tab stats (utility damage, flashes thrown, etc.) are optional/evidence-only fields for
+  now; preserve them with clear column identity so they cannot contaminate economic fields.
 
 ## Alternatives considered
 
+- **Treat scoreboard as the primary roster/death source.** Rejected: many players never/rarely
+  press TAB, short presses are missed, and cumulative stats are not per-round event history.
+- **Assume fixed row order/columns/tab.** Rejected: scoreboard sorting moves players and tab/
+  column layouts vary; positional parsing would attribute stats to the wrong players/fields.
+- **OCR the full scoreboard on every frame.** Rejected: expensive; scoreboard is sporadic and
+  changed-based/bounded refresh is enough. Keep debug/benchmark mode only.
+- **Treat dimmed rows as direct death events.** Rejected: visual-state fragility and timing
+  ambiguity; weak reinforcement only.
+- **Diff cumulative scoreboard values across arbitrary gaps and assign the deltas to rounds.**
+  Rejected: gaps can span multiple rounds/deaths; only bounded/context-supported deltas are safe
+  and must stay probabilistic.
 - **Separate scoreboard parser with its own player-name table.** Rejected: splits identity and
   creates merge conflicts with killfeed; reuse shared registry/evidence.
-- **OCR the scoreboard on every frame.** Rejected: expensive; scoreboard is only sometimes visible
-  and changes in bursts, so presence/change detection and bounded refresh is better.
-- **Treat scoreboard K/D as direct round kills.** Rejected: cumulative/capture lag can double
-  count/mis-time; reconcile deltas and round context.
-- **Rely solely on scoreboard for roster and drop OCR alias map.** Rejected: scoreboard may not be
-  open when needed; killfeed must bootstrap identity, scoreboard later confirms/expands it.
-- **Wait for a perfect scoreboard parser before any capture.** Rejected: start with roster/side/
-  name confirmation and grow supported fields incrementally; preserve raw observations.
+- **Require scoreboard to seed player maps.** Rejected: killfeed/GSI must bootstrap identity;
+  scoreboard confirms/extends opportunistically.
 
 ## Open questions
 
-- Which exact fields are available in CS2 competitive scoreboard states (pre-round, alive/dead,
-  post-round, spectator), and at what cadence do they update?
-- How do we detect scoreboard open/closed robustly across resolutions/HUD scale and partial/cropped
-  overlays? Is there a reliable cheap detector vs pixel/layout heuristics?
-- How does scoreboard money/equipment relate to GSI local-player observations and economy ledger
-  snapshots? Which fields are authoritative at which moment?
-- How should cumulative K/D deltas handle halftime/side swaps, missing snapshots, and reconnects?
-- What scoreboard fields should affect economy directly vs only validate/corroborate evidence?
-- How to prioritize scoreboard OCR vs killfeed OCR when both enter the shared MNN queue during
-  busy moments (e.g., post-kill/scoreboard open)?
+- Which exact scoreboard layouts/tabs/columns exist in CS2 competitive across resolutions, HUD
+  scale, theme/colorblind settings and spectator/local states; how stable are header labels?
+- How often is scoreboard visible during real matches (at 1 Hz), and should we later add a faster
+  overlay-trigger/temporary capture path for short TAB presses?
+- Does the main scoreboard show per-player money/equipment/loss bonus in all relevant states, and
+  when do those values update relative to buy phase/round events?
+- How can headers/tabs be detected robustly enough to avoid misclassifying columns without
+  expensive OCR on every frame?
+- What is the best reconciliation policy for cumulative K/D/A mismatch vs killfeed/GSI: flag
+  missing kills, lower confidence, or infer only aggregate bounds?
+- Is dead-player dimming reliable enough to invest in, or should it be permanently optional?
+- How do scoreboard OCR jobs share the MNN queue with killfeed priority without delaying
+  killfeed capture/recognition?
+- Should scoreboard observations be persisted as snapshot evidence locally (bounded), and for
+  how long/debug mode?
 
 ## Extensible markers
 
-Scoreboard layout/fields, capture trigger/detection method, refresh cadence, and which fields
-feed economy vs player map are left open. The firm shared baseline: same timing/context contract,
-same evidence store, same player identity map, and same deterministic reconciliation boundary as
-killfeed.
+Scoreboard layout/fields, video trigger/detection method, refresh cadence, dimming support,
+which fields feed economy vs player map, and cumulative-stats reconciliation are all left open.
+The firm shared baseline: same timing/context contract, same evidence store, same player identity
+map, column/tab-aware parsing, identity independent of row sort order, and deterministic
+non-destructive reconciliation with killfeed/GSI.

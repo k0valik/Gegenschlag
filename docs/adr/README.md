@@ -27,7 +27,7 @@ reach the economy engine without corrupting the deterministic economy ledger.
 | [EXTENSIBLE-003](EXTENSIBLE-003-killfeed-normalization-dedup-round-association.md) | Killfeed row parsing, stacked/lingering rows, deduplication, conflicts and round association |
 | [EXTENSIBLE-004](EXTENSIBLE-004-match-player-identity-and-aliases.md) | Match-scoped player map, name colors and sides, OCR aliases, half swap and fuzzy matching |
 | [EXTENSIBLE-005](EXTENSIBLE-005-kill-evidence-to-round-facts-and-economy.md) | What kill evidence proves about weapons, deaths, saves and carry-over for economy projections |
-| [EXTENSIBLE-006](EXTENSIBLE-006-scoreboard-capture-and-shared-intake.md) | Future scoreboard capture and how it shares evidence, identity, timing and OCR intake with killfeed |
+| [EXTENSIBLE-006](EXTENSIBLE-006-scoreboard-capture-and-shared-intake.md) | Opportunistic scoreboard capture, column/tab/sort-aware parsing, cumulative-stat reinforcement, dimmed-row caveats, and shared intake |
 
 ## Related notes
 
