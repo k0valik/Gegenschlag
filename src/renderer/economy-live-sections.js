@@ -88,28 +88,29 @@ const EconomyLiveSections = (() => {
       return h('span', { class: 'pill' }, 'Idle');
     }
 
-    function pageHead(st) {
+    function pageHead(st, view) {
       const popoutOpen = !!st.popoutState?.open;
       const alwaysOnTop = st.popoutState?.alwaysOnTop !== false;
-      const hello = st.status?.hello || {};
-      const ruleset = st.shaped?.rulesetVersion || hello.rulesetVersion || st.status?.engine?.rulesetVersion || '';
-      const engineVersion = hello.engineVersion || st.status?.engine?.engineVersion || '';
-      const calibration = st.status?.engine?.calibration?.version || st.shaped?.calibrationVersion || '';
-      const calibrationSource = st.status?.engine?.calibration?.source || st.shaped?.calibrationSource || '';
       return h(
         'div',
         { class: 'page-head econ-head' },
-        h('h2', {}, 'Economy'),
-        statusPill(st),
         h(
-          'span',
-          { class: 'econ-head-meta' },
-          ruleset ? `Ruleset ${ruleset}` : '',
-          ruleset && engineVersion ? ' · ' : '',
-          engineVersion ? `Engine ${engineVersion}` : '',
-          calibration ? ` · Calibration ${calibration}${calibrationSource ? ` (${calibrationSource})` : ''}` : ''
+          'div',
+          { class: 'econ-head-title' },
+          h('h2', {}, 'Economy'),
+          h('span', { class: 'econ-head-sub' }, 'Live companion'),
+          statusPill(st)
         ),
         h('span', { class: 'spacer' }),
+        view?.planState?.loading
+          ? h('span', { class: 'econ-auto-chip' }, spinner(11), 'Updating…')
+          : view?.context?.autoUpdatedAt
+            ? h(
+                'span',
+                { class: 'econ-auto-chip', title: 'Live estimates and plans update automatically from live state changes.' },
+                'Auto-updating'
+              )
+            : null,
         h(
           'button',
           {
@@ -134,11 +135,563 @@ const EconomyLiveSections = (() => {
           {
             class: 'btn',
             type: 'button',
+            title: 'Manual refresh — live mode updates automatically',
             disabled: !!st.busy || !!st.loading,
             onclick: () => refreshLive().then(() => showToast('Live state refreshed'))
           },
           st.busy === 'refresh' ? spinner(14) : null,
           'Refresh'
+        )
+      );
+    }
+
+    function companionModel(st) {
+      if (!Shape?.buildCompanionView) return null;
+      return Shape.buildCompanionView({
+        shaped: st.shaped,
+        plan: st.plan,
+        planState: st.planState,
+        status: st.status,
+        captureStatus: st.capture?.status || st.status?.capture || null,
+        foundation: st.foundation ? { estimateResult: st.foundation.estimateResult, forecastResult: st.foundation.forecastResult } : null
+      });
+    }
+
+    function statusPillsRow(view) {
+      if (!view?.statusPills?.length) return null;
+      return h(
+        'div',
+        { class: 'econ-status-pills', role: 'status', 'aria-label': 'Live companion status' },
+        ...view.statusPills.map(pill =>
+          h(
+            'span',
+            { class: `econ-status-pill tone-${pill.tone}`, title: pill.detail || pill.label },
+            h('span', { class: 'econ-pill-dot', 'aria-hidden': 'true' }),
+            pill.label
+          )
+        )
+      );
+    }
+
+    function toneBadge(info, fallbackLabel = '') {
+      if (!info && !fallbackLabel) return null;
+      const source = info?.source || 'unknown';
+      const confidence = info?.confidence || 'unknown';
+      return badges(
+        info || {
+          source,
+          confidence,
+          sourceLabel: fallbackLabel || 'Unknown',
+          confidenceLabel: 'Unknown'
+        }
+      );
+    }
+
+    function decisionMetaChips(items) {
+      const clean = (items || []).filter(Boolean);
+      if (!clean.length) return null;
+      return h('div', { class: 'econ-decision-meta' }, ...clean.map(item => h('span', { class: 'econ-meta-chip' }, item)));
+    }
+
+    function enemyDecisionCard(enemy) {
+      return h(
+        'section',
+        { class: `econ-decision-card econ-enemy-decision tone-${enemy.tone}`, 'data-econ-companion': 'enemy' },
+        h(
+          'div',
+          { class: 'econ-decision-head' },
+          h('span', { class: 'econ-decision-kicker' }, 'Enemy potential buy'),
+          enemy.known ? toneBadge(enemy.info) : null
+        ),
+        h('div', { class: 'econ-decision-label' }, enemy.label),
+        h('div', { class: 'econ-decision-detail' }, enemy.detail),
+        decisionMetaChips([
+          enemy.moneyText ? `Money ${enemy.moneyText}` : '',
+          enemy.equipmentText ? `Gear ${enemy.equipmentText}` : '',
+          enemy.buyTag ? `Tag ${enemy.buyTag.replace(/_/g, ' ')}` : '',
+          enemy.known ? `${enemy.basisLabel} · ${enemy.confidenceLabel}` : ''
+        ]),
+        enemy.caveats?.length ? h('div', { class: 'econ-decision-note' }, enemy.caveats[0]) : null
+      );
+    }
+
+    function ownDecisionCard(own) {
+      const sourceChip = own.available ? `${own.sourceLabel || 'Companion'} · ${own.confidenceLabel}` : own.confidenceLabel;
+      return h(
+        'section',
+        { class: `econ-decision-card econ-own-decision tone-${own.tone}`, 'data-econ-companion': 'own' },
+        h(
+          'div',
+          { class: 'econ-decision-head' },
+          h('span', { class: 'econ-decision-kicker' }, 'Your recommended buy'),
+          h('span', { class: `econ-confidence-chip conf-${own.confidence}` }, own.confidenceLabel)
+        ),
+        h('div', { class: 'econ-decision-label' }, own.label),
+        own.advice ? h('div', { class: 'econ-decision-detail' }, own.advice) : null,
+        decisionMetaChips([
+          sourceChip,
+          own.spendText ? `Team spend ${own.spendText}` : '',
+          own.cashLeftText ? `Cash left ${own.cashLeftText}` : '',
+          own.coverage?.partial ? `${own.coverage.knownPlayers}/${own.coverage.teamSize} players known` : '',
+          own.feasibility && !own.feasibility.feasible && own.feasibility.shortfall > 0
+            ? `Shortfall ${Shape.formatMoney(own.feasibility.shortfall)}`
+            : ''
+        ]),
+        own.coverageNote ? h('div', { class: 'econ-decision-note' }, own.coverageNote) : null,
+        own.reasons?.length
+          ? h(
+              'div',
+              { class: 'econ-reasons' },
+              h('span', { class: 'econ-reasons-label' }, 'Why'),
+              h('ul', {}, ...own.reasons.slice(0, 3).map(reason => h('li', {}, reason)))
+            )
+          : null,
+        own.caveats?.length
+          ? h(
+              'div',
+              { class: 'econ-decision-caveats' },
+              ...own.caveats.slice(0, 2).map(caveat => h('div', { class: 'econ-decision-note' }, caveat))
+            )
+          : null,
+        own.error ? h('div', { class: 'econ-decision-note warn' }, own.error) : null
+      );
+    }
+
+    function dropsRow(own) {
+      const donations = own.donations || [];
+      if (!donations.length && !own.secondDropNote) return null;
+      return h(
+        'section',
+        { class: 'econ-drops-card', 'data-econ-companion': 'drops' },
+        h('div', { class: 'econ-drops-title' }, 'Weapon drops'),
+        h(
+          'div',
+          { class: 'econ-drop-list' },
+          ...donations.map(drop =>
+            h(
+              'div',
+              { class: 'econ-drop-row' },
+              h('span', { class: 'econ-drop-flow' }, `${drop.from} → ${drop.to}`),
+              h('span', { class: 'econ-drop-item' }, `${drop.item} · ${drop.costText}`)
+            )
+          )
+        ),
+        own.secondDropNote ? h('div', { class: 'econ-decision-note' }, own.secondDropNote) : null
+      );
+    }
+
+    function companionContext(view) {
+      const notes = view.context?.notes || [];
+      if (!notes.length) return null;
+      return h(
+        'div',
+        { class: 'econ-companion-context', 'data-econ-companion': 'context' },
+        ...notes.slice(0, 3).map(note => h('div', { class: 'econ-context-note' }, note))
+      );
+    }
+
+    function projectionSnapshotCard(view) {
+      const proj = view.projections;
+      const cards = proj?.scenarioCards || [];
+      const sourceLabel = proj?.source === 'planner' ? 'Planner' : proj?.source === 'snapshot' ? 'Rules estimate' : '';
+      return h(
+        'section',
+        { class: 'card econ-card econ-outlook-card', 'data-econ-companion': 'outlook' },
+        h(
+          'div',
+          { class: 'econ-card-head' },
+          h('h3', {}, 'Next-round outlook'),
+          proj?.nextRound !== null && proj?.nextRound !== undefined
+            ? h('span', { class: 'econ-round-tag' }, `Round ${proj.nextRound}`)
+            : null,
+          sourceLabel ? h('span', { class: 'econ-meta-chip' }, sourceLabel) : null,
+          proj?.nextRoundIsHalfStart ? h('span', { class: 'econ-meta-chip tone-warn' }, 'Half / OT reset') : null
+        ),
+        proj?.halfResetNote ? h('div', { class: 'info-box' }, proj.halfResetNote) : null,
+        cards.length
+          ? h(
+              'div',
+              { class: 'econ-outlook-grid' },
+              ...cards.map(card =>
+                h(
+                  'div',
+                  { class: `econ-outlook-item tone-${card.tone}${card.available ? '' : ' is-unknown'}` },
+                  h('span', { class: 'econ-outlook-label' }, card.label),
+                  h(
+                    'b',
+                    { class: 'econ-outlook-value' },
+                    card.cash !== null && card.cash !== undefined ? card.cashText : card.readinessText
+                  ),
+                  h('span', { class: 'econ-outlook-detail' }, card.detail || 'Projection pending')
+                )
+              )
+            )
+          : h('div', { class: 'econ-empty' }, 'Next-round projection appears automatically once live state is available.'),
+        proj?.fallbackNote ? h('div', { class: 'hint' }, proj.fallbackNote) : null,
+        view.context?.plannerBasisNote ? h('div', { class: 'hint' }, view.context.plannerBasisNote) : null
+      );
+    }
+
+    function liveEstimatesCard(view) {
+      const estimates = view.estimates?.items || [];
+      const forecast = view.forecast?.item || null;
+      const rows = [];
+      for (const item of estimates) {
+        rows.push(
+          h(
+            'div',
+            { class: 'econ-estimate-row' },
+            h(
+              'div',
+              { class: 'econ-estimate-row-head' },
+              h('b', {}, item.label),
+              h('span', { class: 'econ-meta-chip' }, item.basisLabel),
+              h('span', { class: 'econ-meta-chip' }, item.confidenceLabel)
+            ),
+            h(
+              'div',
+              { class: 'econ-estimate-row-value' },
+              item.metricLabel ? `${item.metricLabel}: ` : '',
+              item.valueText || 'Unknown',
+              item.rangeText ? ` (${item.rangeText})` : '',
+              item.buyTag ? ` · ${item.buyTag.replace(/_/g, ' ')}` : ''
+            )
+          )
+        );
+      }
+      if (forecast) {
+        rows.push(
+          h(
+            'div',
+            { class: 'econ-estimate-row is-forecast' },
+            h(
+              'div',
+              { class: 'econ-estimate-row-head' },
+              h('b', {}, `Forecast · ${forecast.label}${forecast.targetRound ? ` · R${forecast.targetRound}` : ''}`),
+              h('span', { class: 'econ-meta-chip' }, forecast.basisLabel),
+              h('span', { class: 'econ-meta-chip' }, forecast.confidenceLabel),
+              forecast.outcomeModelVersion ? h('span', { class: 'econ-meta-chip' }, forecast.outcomeModelVersion) : null,
+              forecast.isSpeculative ? h('span', { class: 'econ-meta-chip tone-warn' }, 'Speculative') : null
+            ),
+            h(
+              'div',
+              { class: 'econ-estimate-row-value' },
+              `${forecast.metricLabel}: ${forecast.valueText || 'Unknown'}`,
+              forecast.rangeText ? ` (${forecast.rangeText})` : '',
+              forecast.winProbabilityText ? ` · ${forecast.winProbabilityText}` : ''
+            )
+          )
+        );
+      }
+      return h(
+        'section',
+        { class: 'card econ-card econ-live-estimates-card', 'data-econ-companion': 'estimates' },
+        h(
+          'div',
+          { class: 'econ-card-head' },
+          h('h3', {}, 'Live estimates & forecast'),
+          h('span', { class: 'econ-meta-chip' }, 'Auto'),
+          view.estimates?.source ? h('span', { class: 'econ-meta-chip' }, view.estimates.source === 'live' ? 'Fresh' : 'Cached') : null
+        ),
+        rows.length
+          ? h('div', { class: 'econ-estimate-rows' }, ...rows)
+          : h(
+              'div',
+              { class: 'econ-empty' },
+              'Estimates and forecasts update automatically from live state once the sidecar has enough data.'
+            )
+      );
+    }
+
+    function localSummaryCard(st) {
+      const shaped = st.shaped;
+      if (!shaped) return null;
+      const local = shaped.local;
+      const weapons = local.weapons.length ? local.weapons.map(w => Shape.weaponLabel(w)).join(', ') : 'Unknown';
+      return h(
+        'section',
+        { class: 'card econ-card econ-local-summary-card', 'data-econ-companion': 'local' },
+        h(
+          'div',
+          { class: 'econ-card-head' },
+          h('h3', {}, 'Your live state'),
+          local.alive === false ? h('span', { class: 'pill bad' }, 'Dead') : null,
+          local.watching === true ? h('span', { class: 'pill warn' }, 'Watching') : null
+        ),
+        h(
+          'div',
+          { class: 'econ-local-summary-grid' },
+          h(
+            'div',
+            { class: 'econ-local-stat' },
+            h('span', {}, 'Money'),
+            h('b', {}, local.money !== null ? Shape.formatMoney(local.money) : 'Unknown')
+          ),
+          h(
+            'div',
+            { class: 'econ-local-stat' },
+            h('span', {}, 'Gear value'),
+            h('b', {}, local.equipmentValue !== null ? Shape.formatMoney(local.equipmentValue) : 'Unknown')
+          ),
+          h('div', { class: 'econ-local-stat econ-local-stat-wide' }, h('span', {}, 'Weapons'), h('b', {}, weapons)),
+          h(
+            'div',
+            { class: 'econ-local-stat' },
+            h('span', {}, 'Health / armor'),
+            h('b', {}, `${local.health ?? '?'} / ${local.armor ?? '?'}`)
+          ),
+          h('div', { class: 'econ-local-stat' }, h('span', {}, 'Buy tag'), h('b', {}, local.buyTag || 'Unknown'))
+        ),
+        local.alive === false ? h('div', { class: 'hint' }, 'You are dead — showing the last known local state until you respawn.') : null,
+        shaped.gsi.connected === false
+          ? h('div', { class: 'hint' }, 'GSI payload is stale or disconnected — values above are the last known local state.')
+          : null
+      );
+    }
+
+    function companionHero(st, view) {
+      const state = view.state;
+      const ready = state.state === 'ready' && view.match;
+      if (!ready) {
+        return h(
+          'section',
+          { class: 'card econ-card econ-companion-empty', 'data-econ-companion': 'empty' },
+          h(
+            'div',
+            { class: `econ-empty-state is-${state.state}` },
+            h('b', {}, state.title || 'Waiting for live state'),
+            h('div', {}, state.detail || '')
+          ),
+          state.state === 'error'
+            ? h(
+                'div',
+                { class: 'econ-card-actions' },
+                h('button', { class: 'btn sm', type: 'button', onclick: () => retryStart() }, 'Retry start')
+              )
+            : null
+        );
+      }
+      return h(
+        'div',
+        { class: 'econ-companion', 'data-econ-companion': 'hero' },
+        h(
+          'div',
+          { class: 'econ-match-strip econ-companion-match' },
+          h('div', { class: 'econ-match-item' }, h('span', {}, 'Map'), h('b', {}, view.match.mapLabel || 'Unknown')),
+          h('div', { class: 'econ-match-item' }, h('span', {}, 'Score (T : CT)'), h('b', {}, view.match.scoreText)),
+          h('div', { class: 'econ-match-item' }, h('span', {}, 'Side'), h('b', {}, view.match.side || 'Unknown')),
+          h('div', { class: 'econ-match-item' }, h('span', {}, 'Round'), h('b', {}, view.match.round ?? 'Unknown')),
+          h('div', { class: 'econ-match-item' }, h('span', {}, 'Phase'), h('b', {}, view.match.phase || 'unknown')),
+          view.match.lossStreak !== null && view.match.lossStreak !== undefined
+            ? h('div', { class: 'econ-match-item' }, h('span', {}, 'Loss streak'), h('b', {}, view.match.lossStreak))
+            : null
+        ),
+        h('div', { class: 'econ-decision-grid' }, enemyDecisionCard(view.enemy), ownDecisionCard(view.own)),
+        dropsRow(view.own),
+        companionContext(view)
+      );
+    }
+
+    function planDiagnosticsCard(st) {
+      const plan = st.plan;
+      if (!plan) {
+        return h(
+          'section',
+          { class: 'card econ-card econ-plan-diagnostics-card' },
+          h('div', { class: 'econ-card-head' }, h('h3', {}, 'Buy planner diagnostics')),
+          h(
+            'div',
+            { class: 'econ-empty' },
+            st.planState?.featureMissing
+              ? 'This sidecar build does not advertise economy-buy-planner; the companion falls back to basic live suggestions.'
+              : st.planState?.error || 'No planner result yet. Live state changes refresh it automatically.'
+          )
+        );
+      }
+      const selected = plan.selectedPlan;
+      return h(
+        'section',
+        { class: 'card econ-card econ-plan-diagnostics-card' },
+        h(
+          'div',
+          { class: 'econ-card-head' },
+          h('h3', {}, 'Buy planner diagnostics'),
+          plan.version ? h('span', { class: 'econ-head-meta' }, plan.version) : null,
+          plan.rulesetVersion ? h('span', { class: 'econ-head-meta' }, `Ruleset ${plan.rulesetVersion}`) : null,
+          plan.recommendationConfidence ? h('span', { class: 'econ-meta-chip' }, `Confidence ${plan.recommendationConfidence}`) : null
+        ),
+        h(
+          'div',
+          { class: 'econ-kv-grid' },
+          kvRow('Recommended', selected ? `${selected.title} (${selected.planId})` : plan.recommendedPlanId || '', null),
+          kvRow(
+            'Coverage',
+            `${plan.coverage.knownPlayers}/${plan.coverage.teamSize} known · ${plan.coverage.knownCashPlayers} with cash · ${plan.coverage.unknownSlots} unknown`,
+            null
+          ),
+          kvRow('Next round', plan.nextRound ?? '', null),
+          kvRow('Half/OT reset next', plan.nextRoundIsHalfStart === null ? '' : plan.nextRoundIsHalfStart ? 'Yes' : 'No', null)
+        ),
+        h('h4', {}, 'Candidate plans'),
+        h(
+          'div',
+          { class: 'econ-plan-alternatives' },
+          ...plan.plans.map(item =>
+            h(
+              'div',
+              { class: `econ-plan-alt${item.selected ? ' is-selected' : ''}` },
+              h('b', {}, `${item.title}${item.selected ? ' (selected)' : ''}`),
+              h(
+                'span',
+                { class: 'econ-meta-chip' },
+                item.feasibility.feasible ? 'Feasible' : `Infeasible · short ${Shape.formatMoney(item.feasibility.shortfall)}`
+              ),
+              h('span', { class: 'econ-meta-chip' }, `Spend ${item.totalSpendText}`),
+              item.comparison?.explanation ? h('span', { class: 'hint' }, item.comparison.explanation) : null
+            )
+          )
+        ),
+        selected?.players?.length
+          ? h(
+              'div',
+              { class: 'econ-plan-players' },
+              h('h4', {}, 'Selected plan per player'),
+              ...selected.players.map(player =>
+                h(
+                  'div',
+                  { class: 'econ-plan-player' },
+                  h('b', {}, player.name),
+                  h(
+                    'span',
+                    {},
+                    `cash ${player.cashBeforeText} → after ${player.cashAfterText} · spend ${Shape.formatMoney(player.totalSpend)}${player.donationSpend ? ` (drop ${Shape.formatMoney(player.donationSpend)})` : ''}`
+                  ),
+                  player.purchases?.length
+                    ? h(
+                        'span',
+                        { class: 'hint' },
+                        player.purchases
+                          .map(item => `${item.item} ${item.priceText}${item.purpose === 'donation' ? ` → ${item.recipient}` : ''}`)
+                          .join(', ')
+                      )
+                    : null
+                )
+              )
+            )
+          : null,
+        plan.explanations?.length
+          ? h(
+              'div',
+              { class: 'econ-plan-notes' },
+              h('h4', {}, 'Planner explanations'),
+              h('ul', { class: 'econ-list' }, ...plan.explanations.slice(0, 8).map(line => h('li', {}, line)))
+            )
+          : null,
+        plan.caveats?.length
+          ? h(
+              'div',
+              { class: 'econ-plan-notes' },
+              h('h4', {}, 'Planner caveats'),
+              h('ul', { class: 'econ-list' }, ...plan.caveats.map(line => h('li', {}, line)))
+            )
+          : null,
+        plan.ruleNotes?.length
+          ? h(
+              'div',
+              { class: 'econ-plan-notes' },
+              h('h4', {}, 'Rule notes'),
+              h('ul', { class: 'econ-list' }, ...plan.ruleNotes.map(line => h('li', {}, line)))
+            )
+          : null
+      );
+    }
+
+    function teamSection(st) {
+      const shaped = st.shaped;
+      const teams = shaped?.teams || [];
+      const friendly = shaped?.friendly || null;
+      const enemy = shaped?.enemy || null;
+      return h(
+        'section',
+        { class: 'card econ-card econ-teams-card' },
+        h('div', { class: 'econ-card-head' }, h('h3', {}, 'Team & enemy state')),
+        h(
+          'div',
+          { class: 'hint' },
+          'Live player GSI does not expose complete team/enemy economy. Unknown fields are shown explicitly; manual estimates stay marked Manual and conflicts with GSI are surfaced.'
+        ),
+        h('div', { class: 'econ-team-grid' }, teamCard(friendly || teams[0]), teamCard(enemy || teams[1]))
+      );
+    }
+
+    function devPanels(st) {
+      return h(
+        'div',
+        { class: 'econ-dev-panels', 'data-econ-dev': 'panels' },
+        h(
+          'details',
+          { class: 'econ-dev-panel econ-config-panel' },
+          h('summary', {}, 'Config & setup (GSI, OBS capture, manual overrides)'),
+          h(
+            'div',
+            { class: 'econ-dev-body' },
+            h(
+              'div',
+              { class: 'hint' },
+              'Maintainer/setup controls. Live companion decisions update automatically; manual buttons here are explicit overrides or debug actions.'
+            ),
+            gsiCard(st),
+            h('section', { class: 'card econ-card econ-manual-card' }, manualForm(st)),
+            CaptureUI
+              ? CaptureUI.captureCard(st, {
+                  runPreflight: () => capture?.runPreflight(),
+                  refreshCapture: () => capture?.refresh({ quiet: false }),
+                  refreshFrames: quiet => capture?.refreshFrames(quiet),
+                  selectFrame: frameId => capture?.selectFrame(frameId),
+                  applyConfig: () => capture?.applyConfig(),
+                  requestAction: action => capture?.requestAction(action),
+                  confirmAction: () => capture?.confirmAction(),
+                  cancelAction: () => capture?.cancelAction(),
+                  openDependencies: () => openDeps('capture')
+                })
+              : null
+          )
+        ),
+        h(
+          'details',
+          { class: 'econ-dev-panel econ-developer-panel' },
+          h('summary', {}, 'Developer & diagnostics (raw state, planner, ledgers, replay, foundation)'),
+          h(
+            'div',
+            { class: 'econ-dev-body' },
+            h('details', { class: 'econ-dev-subpanel' }, h('summary', {}, 'Raw live state & team details'), localCard(st), teamSection(st)),
+            h(
+              'details',
+              { class: 'econ-dev-subpanel' },
+              h('summary', {}, 'Buy planner diagnostics & suggestions'),
+              planDiagnosticsCard(st),
+              Detail.projectionsCard(st),
+              Detail.suggestionsCard(st),
+              Detail.enemyEstimatesCard(st),
+              Detail.roundHistoryCard(st)
+            ),
+            h(
+              'details',
+              { class: 'econ-dev-subpanel' },
+              h('summary', {}, 'Foundation estimates, forecasts & smoothing tools'),
+              FoundationUI ? FoundationUI.foundationCard(st) : null,
+              FoundationUI ? FoundationUI.adaptiveCard(st) : null,
+              SessionSmoothUI ? SessionSmoothUI.card(st) : null
+            ),
+            h(
+              'details',
+              { class: 'econ-dev-subpanel' },
+              h('summary', {}, 'Session replay, sessions & unknowns'),
+              Detail.replayCard(st),
+              Detail.sessionsCard(st),
+              Detail.unknownsCard(st)
+            )
+          )
         )
       );
     }
@@ -256,7 +809,6 @@ const EconomyLiveSections = (() => {
             type: 'button',
             disabled: st.sessionsLoading,
             onclick: () => {
-              const current = store();
               loadSessions().then(() => paint());
             }
           },
@@ -862,59 +1414,39 @@ const EconomyLiveSections = (() => {
     function view() {
       const st = store();
       const shaped = st.shaped;
-      const teams = shaped?.teams || [];
-      const friendly = shaped?.friendly || null;
-      const enemy = shaped?.enemy || null;
+      const companion = companionModel(st);
+      const viewCompanion = companion || {
+        match: null,
+        enemy: { label: 'Enemy buy unknown', detail: '', tone: 'muted', known: false, caveats: [] },
+        own: { label: 'Waiting for live state', advice: '', tone: 'muted', available: false, reasons: [], caveats: [], donations: [] },
+        projections: { scenarioCards: [] },
+        estimates: { items: [], source: 'none' },
+        forecast: { item: null },
+        context: { notes: [] },
+        statusPills: [],
+        state: { state: 'loading', title: 'Connecting to the Economy sidecar…', detail: '' }
+      };
       return h(
         'div',
-        { class: 'page econ-page' },
-        pageHead(st),
+        { class: 'page econ-page econ-companion-page' },
+        pageHead(st, viewCompanion),
+        statusPillsRow(viewCompanion),
         ...bannerCards(st),
         sessionStrip(st),
         st.loading && !shaped && !st.status?.engineMissing
           ? h('div', { class: 'info-box econ-loading' }, spinner(16), ' Connecting to the Economy sidecar…')
           : null,
-        h(
-          'div',
-          { class: 'econ-grid' },
-          CaptureUI
-            ? CaptureUI.captureCard(st, {
-                runPreflight: () => capture?.runPreflight(),
-                refreshCapture: () => capture?.refresh({ quiet: false }),
-                refreshFrames: quiet => capture?.refreshFrames(quiet),
-                selectFrame: frameId => capture?.selectFrame(frameId),
-                applyConfig: () => capture?.applyConfig(),
-                requestAction: action => capture?.requestAction(action),
-                confirmAction: () => capture?.confirmAction(),
-                cancelAction: () => capture?.cancelAction(),
-                openDependencies: () => openDeps('capture')
-              })
-            : null,
-          gsiCard(st),
-          localCard(st),
-          h(
-            'section',
-            { class: 'card econ-card econ-teams-card' },
-            h('div', { class: 'econ-card-head' }, h('h3', {}, 'Team & enemy state')),
-            h(
+        companionHero(st, viewCompanion),
+        viewCompanion.state?.state === 'ready' && viewCompanion.match
+          ? h(
               'div',
-              { class: 'hint' },
-              'Live player GSI does not expose complete team/enemy economy. Unknown fields are shown explicitly; manual estimates stay marked Manual and conflicts with GSI are surfaced.'
-            ),
-            h('div', { class: 'econ-team-grid' }, teamCard(friendly || teams[0]), teamCard(enemy || teams[1])),
-            manualForm(st)
-          ),
-          FoundationUI ? FoundationUI.foundationCard(st) : null,
-          Detail.projectionsCard(st),
-          Detail.roundHistoryCard(st),
-          Detail.replayCard(st),
-          SessionSmoothUI ? SessionSmoothUI.card(st) : null,
-          Detail.suggestionsCard(st),
-          Detail.enemyEstimatesCard(st),
-          FoundationUI ? FoundationUI.adaptiveCard(st) : null,
-          Detail.unknownsCard(st),
-          Detail.sessionsCard(st)
-        ),
+              { class: 'econ-secondary-grid' },
+              projectionSnapshotCard(viewCompanion),
+              liveEstimatesCard(viewCompanion),
+              localSummaryCard(st)
+            )
+          : null,
+        devPanels(st),
         h(
           'div',
           { class: 'hint econ-footnote' },

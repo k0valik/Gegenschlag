@@ -1,9 +1,9 @@
-# 13 — Live economy companion (ADR set, planned)
+# 13 — Live economy companion (ADR set)
 
-Status: **PROPOSED / product direction locked** (recorded 2026-12-29). The current Economy page and
-popout are effectively developer tooling: raw protocol-shaped values, switches and session/debug
-dumps. The product direction below defines what the live economy feature should become for the
-friend group. Implementation is incremental and follows the existing engine protocol.
+Status: **IMPLEMENTED baseline** (2026-12-30; product direction locked 2026-12-29). The Economy page
+and compact pop-out now share a product-facing companion view while keeping the engine protocol,
+planner, capture and calibration tooling behind collapsed Config/Developer panels. Remaining
+follow-ups are tracked in `GGSC_TODO.md`.
 
 ## Context
 
@@ -74,3 +74,35 @@ the underlying facts and manual correction for cases the engine cannot infer fro
   page should share the same product concepts and hierarchy.
 - Update this ADR/`GGSC_TODO.md` as new live suggestion features are designed; keep the developer
   panels discoverable for calibration/debugging.
+
+## Implementation baseline (2026-12-30)
+
+- **Shared companion view model:** `src/renderer/economy-shape-companion.js` (aggregated through
+  `economy-shape.js`) turns the shaped snapshot, `economy.plan` result and foundation
+  estimates/forecasts into enemy potential-buy category, own recommended posture, drop recipients,
+  next-round projections, confidence/coverage context and top status pills. Both the main Economy
+  page and `economy-popout.js` render from this same model.
+- **Main Economy page:** default view is the live companion hero (match strip, enemy buy threat,
+  own posture, drop list, outlook, live estimates/forecast, local state). Raw state/team details,
+  planner diagnostics, round ledger/replay, GSI setup, OBS capture, manual overrides and
+  foundation/smoothing/adaptive tooling live in closed-by-default **Config & setup** and
+  **Developer & diagnostics** panels at the bottom.
+- **Compact pop-out:** tiny top status pills (sidecar, GSI listener, OBS capture, live tracking)
+  followed by the same decisions/projections/estimates in a compact scrollable panel; pin/close
+  controls preserved; developer controls omitted.
+- **Automatic live refresh:** live state changes schedule debounced, signature-deduped refreshes of
+  `economy.plan`, foundation estimates and calibrated forecast. Manual “Estimate/Forecast/Refresh”
+  buttons remain explicit developer/offline actions. When `economy-buy-planner` is absent or the
+  plan fails, the companion falls back to snapshot suggestions/rules projections and explains the
+  fallback.
+- **`economy.plan` wiring:** service (`gegenschlagService.economyPlan`), engine client, IPC whitelist
+  (`economyLive:plan`), main/popout preloads and renderer view model; feature-gated by the
+  `economy-buy-planner` hello feature.
+- **Verification/screenshots:** focused renderer tests in `tests/economy-live-renderer.test.js`,
+  adapter/feature tests in `tests/gegenschlag-foundation.test.js`, Electron pop-out smoke and
+  fixture-based screenshots under `docs/screenshots/economy-companion/` (regenerate with
+  `node scripts/screenshots-economy-companion.js`).
+
+Still open: OCR/scoreboard enemy-economy feed for fully observed enemy buy context, Stage 3
+player-aware drop priorities/Stage 4 empirical calibration, explicit scenario/horizon editor, and
+real Windows/CS2 live validation.

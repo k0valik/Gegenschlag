@@ -9,7 +9,8 @@ const ECONOMY_FEATURES = Object.freeze({
   forecast: 'economy-forecast',
   observations: 'economy-observations',
   adaptive: 'economy-adaptive',
-  smoothing: 'economy-smoothing'
+  smoothing: 'economy-smoothing',
+  planner: 'economy-buy-planner'
 });
 
 const FEATURE_ERROR_CODES = Object.freeze({
@@ -18,7 +19,8 @@ const FEATURE_ERROR_CODES = Object.freeze({
   observations: 'ECONOMY_OBSERVATIONS_UNSUPPORTED',
   adaptive: 'ECONOMY_ADAPTIVE_UNSUPPORTED',
   smooth: 'ECONOMY_SMOOTH_UNSUPPORTED',
-  smoothing: 'ECONOMY_SMOOTHING_UNSUPPORTED'
+  smoothing: 'ECONOMY_SMOOTHING_UNSUPPORTED',
+  planner: 'ECONOMY_PLANNER_UNSUPPORTED'
 });
 
 const FEATURE_METHODS = Object.freeze({
@@ -27,7 +29,8 @@ const FEATURE_METHODS = Object.freeze({
   observations: 'economy.observe',
   adaptive: 'economy.strategy',
   smooth: 'economy.smooth',
-  smoothing: 'session.smooth'
+  smoothing: 'session.smooth',
+  planner: 'economy.plan'
 });
 
 const BASIS_VALUES = new Set(['deterministic_rules', 'direct_observation', 'calibrated_prior', 'speculative', 'unknown']);
@@ -313,7 +316,9 @@ function economyFeaturesFromHello(hello) {
     // economy.smooth landed with the foundation/iteration-2 methods and has no separate hello feature.
     smooth: foundation,
     // Saved-session smoothing (session.smooth + session.replay.postMatchSmoothing) is slice-6 additive.
-    smoothing: has(ECONOMY_FEATURES.smoothing)
+    smoothing: has(ECONOMY_FEATURES.smoothing),
+    // Deterministic team buy/drop planner (economy.plan) is additive.
+    planner: has(ECONOMY_FEATURES.planner)
   };
 }
 
@@ -826,6 +831,15 @@ function normalizeStrategyInput(raw) {
   return {};
 }
 
+// The live companion only requests the sidecar-derived plan ({}), never renderer-supplied
+// state/teamEconomy/config payloads. Keeping the whitelist empty keeps the IPC seam thin.
+function normalizePlanInput(raw) {
+  if (raw === undefined || raw === null) return {};
+  const src = requireObject(raw, 'economy.plan request');
+  assertAllowedKeys(src, new Set(), 'economy.plan request');
+  return {};
+}
+
 function smoothPriorFields(src, out, name) {
   for (const [priorKey, sigmaKey, label] of [
     ['preBuyPrior', 'preBuyPriorSigma', 'preBuyPrior'],
@@ -1231,6 +1245,7 @@ module.exports = {
   normalizeVisionBatch,
   normalizeObserveInput,
   normalizeStrategyInput,
+  normalizePlanInput,
   normalizeSmoothInput,
   normalizeSessionSmoothInput
 };

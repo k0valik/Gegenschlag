@@ -16272,6 +16272,308 @@
       "hu": "Csak helyi OBS képernyőrögzítés (nincs injektálás/HLAE/Game Capture). A VAC nincs formálisan garantálva; a Windows/CS2 validáció még hátravan. A beállítások a Gazdaság fülön vannak."
     }
   },
+  "economyCompanion": {
+    "live_companion": {
+      "en": "Live companion",
+      "hu": "Élő társ"
+    },
+    "enemy_potential_buy": {
+      "en": "Enemy potential buy",
+      "hu": "Ellenséges várható buy"
+    },
+    "your_recommended_buy": {
+      "en": "Your recommended buy",
+      "hu": "Javasolt buy"
+    },
+    "weapon_drops": {
+      "en": "Weapon drops",
+      "hu": "Fegyverdobás"
+    },
+    "next_round_outlook": {
+      "en": "Next-round outlook",
+      "hu": "Következő round kilátás"
+    },
+    "live_estimates_forecast": {
+      "en": "Live estimates & forecast",
+      "hu": "Élő becslések és előrejelzés"
+    },
+    "your_live_state": {
+      "en": "Your live state",
+      "hu": "Élő állapotod"
+    },
+    "why": {
+      "en": "Why",
+      "hu": "Miért"
+    },
+    "full_buy": {
+      "en": "Full buy",
+      "hu": "Full buy"
+    },
+    "half_buy": {
+      "en": "Half buy",
+      "hu": "Half buy"
+    },
+    "force_buy": {
+      "en": "Force buy",
+      "hu": "Force buy"
+    },
+    "eco_save": {
+      "en": "Eco / save",
+      "hu": "Eco / save"
+    },
+    "hero_rifle": {
+      "en": "Hero rifle",
+      "hu": "Hero rifle"
+    },
+    "one_drop_force": {
+      "en": "One-drop force",
+      "hu": "One-drop force"
+    },
+    "two_drop_force": {
+      "en": "Two-drop force",
+      "hu": "Two-drop force"
+    },
+    "advice_full_buy": {
+      "en": "Buy full rifles, armor and utility — go for the round.",
+      "hu": "Vegyél teljes rifli + armor + utility szettet — menjünk a roundért."
+    },
+    "advice_half_buy": {
+      "en": "Buy a partial loadout and keep some money for next round.",
+      "hu": "Vegyél részleges szettet, és tarts meg pénzt a következő roundra."
+    },
+    "advice_force_buy": {
+      "en": "Spend now to stay in the round; next round will be tight.",
+      "hu": "Most költs, hogy versenyben maradj; a következő round szűk lesz."
+    },
+    "advice_eco": {
+      "en": "Save this round and build money for the next buy.",
+      "hu": "Ments most, és gyűjts pénzt a következő buyhoz."
+    },
+    "advice_hero_rifle": {
+      "en": "One player buys a rifle; the rest save.",
+      "hu": "Egy játékos vesz riflit; a többiek mentsenek."
+    },
+    "advice_one_drop": {
+      "en": "One player buys a rifle for a teammate who needs it.",
+      "hu": "Egy játékos riflit vesz egy csapattársnak, akinek kell."
+    },
+    "advice_two_drop": {
+      "en": "Two rifles are bought for teammates who need them.",
+      "hu": "Két riflit veszünk csapattársaknak, akiknek kell."
+    },
+    "reason_full_buy": {
+      "en": "Team can afford a full buy.",
+      "hu": "A csapat megengedheti a full buyt."
+    },
+    "reason_half_buy": {
+      "en": "A partial buy keeps cash for the next round.",
+      "hu": "A részleges buy pénzt hagy a következő roundra."
+    },
+    "reason_force_buy": {
+      "en": "Spending now improves this round but weakens next round.",
+      "hu": "A mostani költés javítja ezt a roundot, de gyengíti a következőt."
+    },
+    "reason_eco": {
+      "en": "Saving keeps next-round buying power strong.",
+      "hu": "A mentés erős következő roundos vásárlóerőt tart meg."
+    },
+    "reason_hero_rifle": {
+      "en": "Concentrates the buy on one rifle carrier.",
+      "hu": "Egy riflis játékosra összpontosítja a buyot."
+    },
+    "reason_one_drop": {
+      "en": "A weapon drop helps a teammate fight without spending.",
+      "hu": "Egy fegyverdobás segít a csapattársnak költés nélkül harcolni."
+    },
+    "reason_two_drop": {
+      "en": "Two weapon drops help the team without draining every wallet.",
+      "hu": "Két fegyverdobás segít a csapatnak anélkül, hogy mindenki pénze elfogyna."
+    },
+    "enemy_full_buy": {
+      "en": "Full-buy threat",
+      "hu": "Full-buy fenyegetés"
+    },
+    "enemy_full_buy_detail": {
+      "en": "They can afford rifles, armor and utility — expect a full buy.",
+      "hu": "Megengedhetik a rifli + armor + utility szettet — full buy várható."
+    },
+    "enemy_half_buy": {
+      "en": "Half-buy / force threat",
+      "hu": "Half-buy / force fenyegetés"
+    },
+    "enemy_half_buy_detail": {
+      "en": "They can afford a partial or force buy — expect rifles with limited utility.",
+      "hu": "Megengedhetnek egy részleges vagy force buyt — riflik kevés utilityvel."
+    },
+    "enemy_force_buy": {
+      "en": "Force-buy threat",
+      "hu": "Force-buy fenyegetés"
+    },
+    "enemy_force_buy_detail": {
+      "en": "They may force-buy now and be tight next round.",
+      "hu": "Most force-buyolhatnak, és jövő round szűkösek lesznek."
+    },
+    "enemy_eco": {
+      "en": "Anti-eco chance",
+      "hu": "Anti-eco esély"
+    },
+    "enemy_eco_detail": {
+      "en": "They are likely saving — watch for cheap weapons and pistols.",
+      "hu": "Valószínűleg mentenek — figyelj az olcsó fegyverekre és pisztolyokra."
+    },
+    "enemy_pistol": {
+      "en": "Pistol round",
+      "hu": "Pisztoly round"
+    },
+    "enemy_pistol_detail": {
+      "en": "Pistol-round economy — armor and utility decide it.",
+      "hu": "Pistol round gazdaság — armor és utility dönt."
+    },
+    "enemy_unknown": {
+      "en": "Enemy buy unknown",
+      "hu": "Ellenséges buy ismeretlen"
+    },
+    "enemy_unknown_detail": {
+      "en": "Live GSI only sees your own player. Add an enemy estimate in Config, or enable OCR/observer data.",
+      "hu": "Az élő GSI csak a saját játékosodat látja. Adj hozzá ellenséges becslést a Configban, vagy kapcsold be az OCR/observer adatot."
+    },
+    "enemy_unknown_caveat": {
+      "en": "Live GSI only sees your own player — add an enemy estimate in Config or enable OCR/observer data.",
+      "hu": "Az élő GSI csak a saját játékosodat látja — adj hozzá ellenséges becslést a Configban, vagy kapcsold be az OCR/observer adatot."
+    },
+    "waiting_live_state": {
+      "en": "Waiting for live state",
+      "hu": "Élő állapotra vár"
+    },
+    "waiting_team_suggestion": {
+      "en": "Waiting for a team/local purchase suggestion from the sidecar.",
+      "hu": "Várunk a sidecar csapat/helyi vásárlási javaslatára."
+    },
+    "start_cs2_advice": {
+      "en": "Start CS2 with GSI installed and join a match to get live buy advice.",
+      "hu": "Indítsd el a CS2-t GSI-vel, és lépj be egy meccsbe az élő buy tanácsokhoz."
+    },
+    "no_recommendation": {
+      "en": "No recommendation yet",
+      "hu": "Még nincs javaslat"
+    },
+    "confirmed_inputs": {
+      "en": "Confirmed inputs",
+      "hu": "Megerősített adatok"
+    },
+    "inferred_inputs": {
+      "en": "Inferred inputs",
+      "hu": "Becsült adatok"
+    },
+    "unknown_inputs": {
+      "en": "Unknown inputs",
+      "hu": "Ismeretlen adatok"
+    },
+    "if_we_win": {
+      "en": "If we win",
+      "hu": "Ha nyerünk"
+    },
+    "if_we_lose": {
+      "en": "If we lose",
+      "hu": "Ha vesztünk"
+    },
+    "if_we_lose_no_kills": {
+      "en": "If we lose (no kills)",
+      "hu": "Ha vesztünk (kill nélkül)"
+    },
+    "local_buying_power": {
+      "en": "Local buying power",
+      "hu": "Helyi vásárlóerő"
+    },
+    "planner": {
+      "en": "Planner",
+      "hu": "Planner"
+    },
+    "rules_estimate": {
+      "en": "Rules estimate",
+      "hu": "Szabálybecslés"
+    },
+    "half_ot_reset": {
+      "en": "Half / OT reset",
+      "hu": "Félidő / OT reset"
+    },
+    "half_reset": {
+      "en": "Half reset",
+      "hu": "Félidő reset"
+    },
+    "half_reset_note": {
+      "en": "Next round resets (half / overtime start) — saving now has no carry-over value.",
+      "hu": "A következő round resetel (félidő / hosszabbítás) — a mostani mentésnek nincs átviteli értéke."
+    },
+    "no_projection": {
+      "en": "Next-round projection appears automatically once live state is available.",
+      "hu": "A következő round előrejelzése automatikusan megjelenik, amint élő állapot van."
+    },
+    "projection_pending": {
+      "en": "Projection pending",
+      "hu": "Előrejelzés folyamatban"
+    },
+    "estimates_waiting": {
+      "en": "Estimates and forecasts update automatically from live state once the sidecar has enough data.",
+      "hu": "A becslések és előrejelzések automatikusan frissülnek az élő állapotból, amint a sidecar eleget tud."
+    },
+    "auto_updating": {
+      "en": "Auto-updating",
+      "hu": "Auto-frissítés"
+    },
+    "updating": {
+      "en": "Updating…",
+      "hu": "Frissítés…"
+    },
+    "fallback_planner_missing": {
+      "en": "Buy planner is unavailable in this sidecar build — showing the basic live suggestion.",
+      "hu": "A buy planner nem elérhető ebben a sidecar buildben — alap élő javaslat látható."
+    },
+    "fallback_snapshot_projection": {
+      "en": "Basic rules-based projection from the current snapshot; full team projections need the buy planner.",
+      "hu": "Alap szabály-alapú előrejelzés a pillanatképből; teljes csapatprojekcióhoz buy planner kell."
+    },
+    "planner_basis_note": {
+      "en": "Deterministic baseline (not win odds) — Stage 3/4 calibration pending.",
+      "hu": "Determinisztikus alap (nem győzelmi esély) — Stage 3/4 kalibráció még hátra van."
+    },
+    "waiting_for_projection": {
+      "en": "Waiting for projection",
+      "hu": "Előrejelzésre vár"
+    },
+    "waiting_ready_sidebar": {
+      "en": "Connecting to the Economy sidecar…",
+      "hu": "Kapcsolódás az Economy sidecarhoz…"
+    },
+    "waiting_sidecar_detail": {
+      "en": "The companion will populate automatically once the local sidecar responds.",
+      "hu": "A társ automatikusan feltöltődik, amint a helyi sidecar válaszol."
+    },
+    "config_panel": {
+      "en": "Config & setup (GSI, OBS capture, manual overrides)",
+      "hu": "Config és beállítás (GSI, OBS capture, kézi felülírások)"
+    },
+    "developer_panel": {
+      "en": "Developer & diagnostics (raw state, planner, ledgers, replay, foundation)",
+      "hu": "Fejlesztői és diagnosztika (nyers állapot, planner, ledger, replay, foundation)"
+    },
+    "dev_raw_state": {
+      "en": "Raw live state & team details",
+      "hu": "Nyers élő állapot és csapatrészletek"
+    },
+    "dev_planner": {
+      "en": "Buy planner diagnostics & suggestions",
+      "hu": "Buy planner diagnosztika és javaslatok"
+    },
+    "dev_foundation": {
+      "en": "Foundation estimates, forecasts & smoothing tools",
+      "hu": "Foundation becslések, előrejelzések és smoothing eszközök"
+    },
+    "dev_sessions": {
+      "en": "Session replay, sessions & unknowns",
+      "hu": "Session replay, sessionök és ismeretlenek"
+    }
+  },
   "economyFoundation": {
     "title": {
       "en": "Generic estimates & forecast",

@@ -6,6 +6,7 @@ const {
   normalizeForecastInput,
   normalizeObserveInput,
   normalizeStrategyInput,
+  normalizePlanInput,
   normalizeSmoothInput,
   normalizeSessionSmoothInput
 } = require('./gegenschlagEconomy');
@@ -16,6 +17,7 @@ function registerEconomyFoundationIpc({ handle, service } = {}) {
 
   handle('economyLive:visionStatus', () => service.visionStatus());
   handle('economyLive:strategy', raw => service.economyStrategy(normalizeStrategyInput(raw)));
+  handle('economyLive:plan', raw => service.economyPlan(normalizePlanInput(raw)));
   handle('economyLive:estimate', raw => service.economyEstimate(normalizeEstimateInput(raw)));
   handle('economyLive:forecast', raw => service.economyForecast(normalizeForecastInput(raw)));
   handle('economyLive:observe', raw => service.economyObserve(normalizeObserveInput(raw)));

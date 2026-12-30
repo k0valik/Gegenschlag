@@ -123,6 +123,7 @@ contextBridge.exposeInMainWorld('api', {
   economyLiveCaptureFrameGet: options => call('economyLive:captureFrameGet', options || {}),
   economyLiveVisionStatus: () => call('economyLive:visionStatus'),
   economyLiveStrategy: input => call('economyLive:strategy', input || {}),
+  economyLivePlan: () => call('economyLive:plan', {}),
   economyLiveEstimate: input => call('economyLive:estimate', input || {}),
   economyLiveForecast: input => call('economyLive:forecast', input || {}),
   economyLiveObserve: input => call('economyLive:observe', input || {}),

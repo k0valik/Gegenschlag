@@ -15,6 +15,7 @@ const EconomyLive = (() => {
   let listenersAttached = false;
   let ensurePromise = null;
   let ui = null;
+  let autoScheduler = null;
 
   function defaultState() {
     return {
@@ -28,6 +29,9 @@ const EconomyLive = (() => {
       status: null,
       snapshot: null,
       shaped: null,
+      plan: null,
+      planState: { loading: false, error: '', featureMissing: false, updatedAt: 0 },
+      auto: { paused: false, planKeyDone: '', foundationKeyDone: '' },
       sessions: [],
       sessionsLoaded: false,
       sessionsLoading: false,
@@ -54,6 +58,8 @@ const EconomyLive = (() => {
     const st = state.economyLive;
     if (!st.form) st.form = Shape ? Shape.emptyManualDraft('local') : {};
     if (!st.config) st.config = { port: '', observerMode: false };
+    if (!st.planState) st.planState = { loading: false, error: '', featureMissing: false, updatedAt: 0 };
+    if (!st.auto) st.auto = { paused: false, planKeyDone: '', foundationKeyDone: '' };
     if (Capture) Capture.ensure(st);
     if (Foundation) Foundation.ensure(st);
     if (SessionSmooth) SessionSmooth.ensure(st);
@@ -158,6 +164,55 @@ const EconomyLive = (() => {
     if (!st.configTouched && typeof gsi.observerMode === 'boolean') st.config.observerMode = gsi.observerMode;
   }
 
+  function plannerFeature(st) {
+    const ef = st?.status?.economyFeatures;
+    if (ef && typeof ef === 'object' && !Array.isArray(ef) && typeof ef.planner === 'boolean') return ef.planner;
+    const list = Array.isArray(st?.status?.hello?.features) ? st.status.hello.features : [];
+    return list.includes('economy-buy-planner');
+  }
+
+  function foundationFeatures(st) {
+    const ef = st?.status?.economyFeatures;
+    const list = Array.isArray(st?.status?.hello?.features) ? st.status.hello.features : [];
+    const fromList = feature => list.includes(feature);
+    if (ef && typeof ef === 'object' && !Array.isArray(ef)) {
+      return {
+        foundation: ef.foundation === true,
+        forecast: ef.forecast === true,
+        observations: ef.observations === true,
+        adaptive: ef.adaptive === true,
+        smooth: ef.smooth === true || ef.foundation === true,
+        smoothing: ef.smoothing === true,
+        planner: ef.planner === true
+      };
+    }
+    const foundation = fromList('economy-foundation');
+    return {
+      foundation,
+      forecast: fromList('economy-forecast'),
+      observations: fromList('economy-observations'),
+      adaptive: fromList('economy-adaptive'),
+      smooth: foundation,
+      smoothing: fromList('economy-smoothing'),
+      planner: fromList('economy-buy-planner')
+    };
+  }
+
+  function getAutoScheduler() {
+    if (!autoScheduler && Shape?.createRefreshScheduler) {
+      autoScheduler = Shape.createRefreshScheduler({ delayMs: 300, minIntervalMs: 600 });
+    }
+    return autoScheduler;
+  }
+
+  function resetAutoState(st) {
+    if (st?.auto) {
+      st.auto.planKeyDone = '';
+      st.auto.foundationKeyDone = '';
+    }
+    autoScheduler?.reset?.();
+  }
+
   function applyStatus(st, status) {
     if (!status || typeof status !== 'object') return;
     st.status = status;
@@ -167,6 +222,14 @@ const EconomyLive = (() => {
     if (st.snapshot) shapeInto(st, st.snapshot);
     captureCtx()?.syncFromStatus(status);
     if (Foundation) Foundation.syncFromStatus(st, status);
+    if (!plannerFeature(st)) {
+      st.planState.featureMissing = true;
+      st.plan = null;
+    } else if (st.planState.featureMissing && st.status?.phase === 'running') {
+      st.planState.featureMissing = false;
+    }
+    const running = status.phase === 'running' || status.running === true;
+    if (!running) resetAutoState(st);
   }
 
   function handleUpdate(payload) {
@@ -182,6 +245,7 @@ const EconomyLive = (() => {
       if (Foundation) Foundation.applyObservation(st, payload.observation || payload);
     }
     if (payload.type === 'warning' && payload.warning?.message) showToast(payload.warning.message, 'error');
+    scheduleAutoRefresh();
     rerenderIfCurrent();
   }
 
@@ -360,6 +424,7 @@ const EconomyLive = (() => {
           const popoutState = await api.economyLivePopoutState().catch(() => null);
           if (popoutState) st.popoutState = popoutState;
         }
+        scheduleAutoRefresh();
       } catch (error) {
         st.error = error?.message || String(error);
       } finally {
@@ -370,6 +435,107 @@ const EconomyLive = (() => {
       }
     })();
     return ensurePromise;
+  }
+
+  // ---------- Automatic live refresh (debounced, deduped by live-state signature) ----------
+  function scheduleAutoRefresh() {
+    const st = store();
+    if (st.auto?.paused) return;
+    if (!st.shaped) return;
+    const status = st.status || {};
+    if (!(status.phase === 'running' || status.running === true)) return;
+    const features = foundationFeatures(st);
+    const apiObj = captureApi() || {};
+    const canPlan = features.planner === true && typeof apiObj.economyLivePlan === 'function';
+    const canFoundation =
+      ((features.foundation === true && typeof apiObj.economyLiveEstimate === 'function') ||
+        (features.forecast === true && typeof apiObj.economyLiveForecast === 'function')) &&
+      typeof Foundation !== 'undefined';
+    if (!canPlan && !canFoundation && features.planner === true) return;
+    if (!canPlan && !canFoundation) return;
+    const baseKey = Shape?.liveSignature
+      ? Shape.liveSignature(st.shaped, { overrides: st.overrides?.count ?? 0 })
+      : JSON.stringify(st.shaped);
+    const f = st.foundation || {};
+    const foundationConfig = {
+      subject: f.subject || 'both',
+      horizon: f.horizon ?? 1,
+      outcomeModel: f.outcomeModel || 'calibrated',
+      expectedIntervalMode: f.expectedIntervalMode || 'quantile_mixture',
+      useForecastIntervalCalibration: f.useForecastIntervalCalibration !== false
+    };
+    const scheduler = getAutoScheduler();
+    if (!scheduler) return;
+    scheduler.schedule(`${baseKey}|${JSON.stringify(foundationConfig)}|${canPlan ? 'p' : ''}${canFoundation ? 'f' : ''}`, () =>
+      runAutoRefresh()
+    );
+  }
+
+  async function runAutoRefresh() {
+    const st = store();
+    const status = st.status || {};
+    if (st.auto?.paused) return;
+    if (!(status.phase === 'running' || status.running === true)) return;
+    if (!st.shaped) return;
+    const features = foundationFeatures(st);
+    const apiObj = captureApi() || {};
+    const baseKey = Shape?.liveSignature
+      ? Shape.liveSignature(st.shaped, { overrides: st.overrides?.count ?? 0 })
+      : JSON.stringify(st.shaped);
+    const f = st.foundation || {};
+    const foundationKey = `${baseKey}|${JSON.stringify({
+      subject: f.subject || 'both',
+      horizon: f.horizon ?? 1,
+      outcomeModel: f.outcomeModel || 'calibrated',
+      expectedIntervalMode: f.expectedIntervalMode || 'quantile_mixture',
+      useForecastIntervalCalibration: f.useForecastIntervalCalibration !== false
+    })}`;
+    const tasks = [];
+    if (features.planner === true && typeof apiObj.economyLivePlan === 'function' && st.auto.planKeyDone !== baseKey) {
+      st.auto.planKeyDone = baseKey;
+      st.planState.loading = true;
+      tasks.push(
+        Promise.resolve()
+          .then(() => apiObj.economyLivePlan())
+          .then(raw => {
+            const current = store();
+            current.plan = raw && Shape?.shapePlan ? Shape.shapePlan(raw) : null;
+            current.planState.error = '';
+            current.planState.featureMissing = false;
+            current.planState.updatedAt = Date.now();
+          })
+          .catch(error => {
+            const current = store();
+            const code = error?.code || '';
+            if (code === 'ECONOMY_PLANNER_UNSUPPORTED' || code === 'UNKNOWN_METHOD') current.planState.featureMissing = true;
+            else current.planState.error = error?.message || String(error);
+          })
+          .finally(() => {
+            const current = store();
+            current.planState.loading = false;
+          })
+      );
+    } else if (features.planner !== true && !st.planState.featureMissing) {
+      st.planState.featureMissing = true;
+    }
+    const canFoundation =
+      ((features.foundation === true && typeof apiObj.economyLiveEstimate === 'function') ||
+        (features.forecast === true && typeof apiObj.economyLiveForecast === 'function')) &&
+      typeof Foundation !== 'undefined';
+    if (canFoundation && st.auto.foundationKeyDone !== foundationKey) {
+      st.auto.foundationKeyDone = foundationKey;
+      const controller = foundationCtx();
+      if (controller && typeof controller.autoRefresh === 'function') {
+        tasks.push(
+          Promise.resolve()
+            .then(() => controller.autoRefresh({ quiet: true }))
+            .catch(() => {})
+        );
+      }
+    }
+    if (tasks.length) await Promise.all(tasks);
+    rerenderIfCurrent();
+    return st;
   }
 
   function activate() {
@@ -385,7 +551,7 @@ const EconomyLive = (() => {
     }
     if (now - (st.lastActivateAt || 0) > 500 && !st.loading && !st.busy) {
       st.lastActivateAt = now;
-      refreshLive({ quiet: true });
+      refreshLive({ quiet: true }).then(() => scheduleAutoRefresh());
     }
   }
 
@@ -402,6 +568,7 @@ const EconomyLive = (() => {
     st.busy = 'start';
     st.error = '';
     ensurePromise = null;
+    resetAutoState(st);
     paint();
     Promise.resolve(api?.economyLiveStart?.())
       .then(status => {
@@ -477,6 +644,7 @@ const EconomyLive = (() => {
         showToast(st.notice, 'ok');
         return Promise.resolve(api?.economyLiveGetState?.({})).then(snapshot => {
           if (snapshot) shapeInto(st, snapshot);
+          scheduleAutoRefresh();
         });
       })
       .catch(error => {
@@ -505,6 +673,7 @@ const EconomyLive = (() => {
         showToast(st.notice, 'ok');
         return Promise.resolve(api?.economyLiveGetState?.({})).then(snapshot => {
           if (snapshot) shapeInto(st, snapshot);
+          scheduleAutoRefresh();
         });
       })
       .catch(error => {
@@ -683,6 +852,8 @@ const EconomyLive = (() => {
     foundationRefresh: (opts = {}) => foundationCtx()?.refresh(opts),
     foundationEstimate: () => foundationCtx()?.estimate(),
     foundationForecast: () => foundationCtx()?.forecast(),
+    autoRefresh: () => runAutoRefresh(),
+    scheduleAutoRefresh,
     foundationObserveSample: kind => foundationCtx()?.observeSample(kind),
     foundationObservePayloadFromJson: () => foundationCtx()?.observePayloadFromJson(),
     foundationSmoothSample: () => foundationCtx()?.smoothSample(),

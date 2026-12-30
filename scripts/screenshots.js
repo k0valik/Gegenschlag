@@ -96,34 +96,57 @@ const PAGE_DEFS = [
   {
     name: 'economy',
     eval: "showView('economy')",
-    waitFor: 'state.economyLive && !state.economyLive.loading',
+    waitFor:
+      'state.economyLive && !state.economyLive.loading && (!!document.querySelector(\'[data-econ-companion="hero"]\') || !!document.querySelector(\'[data-econ-companion="empty"]\'))',
+    timeout: 30000,
+    wait: 1800
+  },
+  {
+    name: 'economy-dev',
+    eval: "showView('economy'); setTimeout(() => { document.querySelectorAll('.econ-dev-panel,.econ-dev-subpanel').forEach(d => { d.open = true; }); document.querySelector('.econ-dev-panels')?.scrollIntoView({ block: 'start' }); }, 500)",
+    waitFor: "state.economyLive && !state.economyLive.loading && !!document.querySelector('.econ-dev-panel[open]')",
+    timeout: 30000,
+    wait: 1800
+  },
+  {
+    name: 'economy-diagnostics',
+    eval: "showView('economy'); setTimeout(() => { document.querySelectorAll('.econ-dev-panel,.econ-dev-subpanel').forEach(d => { d.open = true; }); document.querySelector('.econ-developer-panel')?.scrollIntoView({ block: 'start' }); }, 500)",
+    waitFor:
+      "state.economyLive && !state.economyLive.loading && !!document.querySelector('.econ-developer-panel[open] .econ-manual-card, .econ-developer-panel[open] .econ-plan-diagnostics-card')",
+    timeout: 30000,
+    wait: 1800
+  },
+  {
+    name: 'economy-planner',
+    eval: "showView('economy'); setTimeout(() => { document.querySelectorAll('.econ-dev-panel,.econ-dev-subpanel').forEach(d => { d.open = true; }); document.querySelector('.econ-plan-diagnostics-card')?.scrollIntoView({ block: 'start' }); }, 600)",
+    waitFor: "state.economyLive && !state.economyLive.loading && !!document.querySelector('.econ-plan-diagnostics-card .econ-plan-alt')",
     timeout: 30000,
     wait: 1800
   },
   {
     name: 'economy-detail',
-    eval: "showView('economy'); setTimeout(() => document.querySelector('.econ-history-card')?.scrollIntoView({ block: 'start' }), 500)",
+    eval: "showView('economy'); setTimeout(() => { document.querySelectorAll('.econ-dev-panel,.econ-dev-subpanel').forEach(d => { d.open = true; }); document.querySelector('.econ-history-card')?.scrollIntoView({ block: 'start' }); }, 500)",
     waitFor: 'state.economyLive && !state.economyLive.loading && !!document.querySelector(".econ-history-card")',
     timeout: 30000,
     wait: 1800
   },
   {
     name: 'economy-replay',
-    eval: "showView('economy'); setTimeout(() => document.querySelector('.econ-replay-card')?.scrollIntoView({ block: 'start' }), 700)",
+    eval: "showView('economy'); setTimeout(() => { document.querySelectorAll('.econ-dev-panel,.econ-dev-subpanel').forEach(d => { d.open = true; }); document.querySelector('.econ-replay-card')?.scrollIntoView({ block: 'start' }); }, 700)",
     waitFor: 'state.economyLive && !state.economyLive.loading && !!document.querySelector(".econ-replay-card")',
     timeout: 30000,
     wait: 1800
   },
   {
     name: 'economy-capture',
-    eval: "showView('economy'); setTimeout(() => document.querySelector('.econ-capture-card')?.scrollIntoView({ block: 'start' }), 600)",
+    eval: "showView('economy'); setTimeout(() => { document.querySelectorAll('.econ-dev-panel,.econ-dev-subpanel').forEach(d => { d.open = true; }); document.querySelector('.econ-capture-card')?.scrollIntoView({ block: 'start' }); }, 600)",
     waitFor: 'state.economyLive && !state.economyLive.loading && !!document.querySelector(".econ-capture-card .econ-capture-preview-img")',
     timeout: 30000,
     wait: 1800
   },
   {
     name: 'economy-foundation',
-    eval: "showView('economy'); setTimeout(() => document.querySelector('.econ-foundation-card')?.scrollIntoView({ block: 'start' }), 600)",
+    eval: "showView('economy'); setTimeout(() => { document.querySelectorAll('.econ-dev-panel,.econ-dev-subpanel').forEach(d => { d.open = true; }); document.querySelector('.econ-foundation-card')?.scrollIntoView({ block: 'start' }); }, 600)",
     waitFor:
       'state.economyLive && !state.economyLive.loading && !!document.querySelector(".econ-foundation-card .econ-foundation-estimate")',
     timeout: 30000,
@@ -131,7 +154,7 @@ const PAGE_DEFS = [
   },
   {
     name: 'economy-foundation-forecast',
-    eval: "showView('economy'); setTimeout(() => document.querySelector('.econ-foundation-card .econ-foundation-forecast')?.scrollIntoView({ block: 'start' }), 700)",
+    eval: "showView('economy'); setTimeout(() => { document.querySelectorAll('.econ-dev-panel,.econ-dev-subpanel').forEach(d => { d.open = true; }); document.querySelector('.econ-foundation-card .econ-foundation-forecast')?.scrollIntoView({ block: 'start' }); }, 700)",
     waitFor:
       'state.economyLive && !state.economyLive.loading && !!document.querySelector(".econ-foundation-card .econ-foundation-forecast")',
     timeout: 30000,
@@ -139,14 +162,14 @@ const PAGE_DEFS = [
   },
   {
     name: 'economy-foundation-smooth',
-    eval: "showView('economy'); setTimeout(() => document.querySelector('.econ-foundation-card .econ-foundation-smooth')?.scrollIntoView({ block: 'start' }), 800)",
+    eval: "showView('economy'); setTimeout(() => { document.querySelectorAll('.econ-dev-panel,.econ-dev-subpanel').forEach(d => { d.open = true; }); document.querySelector('.econ-foundation-card .econ-foundation-smooth')?.scrollIntoView({ block: 'start' }); }, 800)",
     waitFor: 'state.economyLive && !state.economyLive.loading && !!document.querySelector(".econ-foundation-card .econ-foundation-smooth")',
     timeout: 30000,
     wait: 1800
   },
   {
     name: 'economy-session-smooth',
-    eval: "showView('economy'); setTimeout(() => document.querySelector('.econ-session-smooth-card .econ-session-smooth-result')?.scrollIntoView({ block: 'start' }), 800)",
+    eval: "showView('economy'); setTimeout(() => { document.querySelectorAll('.econ-dev-panel,.econ-dev-subpanel').forEach(d => { d.open = true; }); document.querySelector('.econ-session-smooth-card .econ-session-smooth-result')?.scrollIntoView({ block: 'start' }); }, 800)",
     waitFor:
       'state.economyLive && !state.economyLive.loading && !!document.querySelector(".econ-session-smooth-card .econ-session-smooth-result")',
     timeout: 30000,
@@ -154,7 +177,7 @@ const PAGE_DEFS = [
   },
   {
     name: 'economy-adaptive',
-    eval: "showView('economy'); setTimeout(() => document.querySelector('.econ-adaptive-card')?.scrollIntoView({ block: 'start' }), 600)",
+    eval: "showView('economy'); setTimeout(() => { document.querySelectorAll('.econ-dev-panel,.econ-dev-subpanel').forEach(d => { d.open = true; }); document.querySelector('.econ-adaptive-card')?.scrollIntoView({ block: 'start' }); }, 600)",
     waitFor:
       'state.economyLive && !state.economyLive.loading && !!document.querySelector(".econ-adaptive-card .econ-foundation-observations")',
     timeout: 30000,
@@ -311,6 +334,7 @@ if (hasFlag('--help') || hasFlag('-h')) {
   --no-build          use existing dist/linux-unpacked instead of rebuilding
   --direct            run local electron devDependency against this repo instead of dist/linux-unpacked
   --economy-fixture <jsonl>  inject protocol fixture snapshot/replay into Economy shots (screenshots only)
+  --economy-plan-fixture <json>  inject economy.plan fixture result into Economy shots (defaults to tests fixture when present)
   --out <dir>         write screenshots/manifest directly into this folder
   --pages a,b,c       pages to capture (default: ${DEFAULT_PAGE_NAMES.join(', ')}; extras: ${PAGE_DEFS.map(p => p.name)
     .filter(n => !DEFAULT_PAGE_NAMES.includes(n))
@@ -386,10 +410,11 @@ function runBuild(runDir) {
 }
 
 const economyFixturePath = argValue('--economy-fixture');
+const economyPlanFixturePath = argValue('--economy-plan-fixture');
 const directMode = hasFlag('--direct');
 const outOverride = argValue('--out');
 
-function buildEconomyFixtureEval(fixturePath, { includeReplay = false } = {}) {
+function buildEconomyFixtureEval(fixturePath, { includeReplay = false, planFixturePath = null } = {}) {
   const lines = fs
     .readFileSync(fixturePath, 'utf8')
     .trim()
@@ -419,8 +444,29 @@ function buildEconomyFixtureEval(fixturePath, { includeReplay = false } = {}) {
       ? `data:image/jpeg;base64,${fs.readFileSync(sampleFile).toString('base64')}`
       : frameGet?.imageData || null;
     if (captureStatus && captureFrame) {
-      captureStatus = { ...captureStatus, lastFrame: captureFrame, framesCaptured: 1, framesEvicted: 0, framesSkipped: 0 };
-      captureFrame = { ...captureFrame, sessionId: captureStatus.sessionId || captureFrame.sessionId };
+      const frameNow = Date.now() - 1500;
+      captureFrame = {
+        ...captureFrame,
+        sessionId: captureStatus.sessionId || captureFrame.sessionId,
+        capturedAtMs: frameNow,
+        requestedAtMs: frameNow - 10,
+        responseAtMs: frameNow + 10,
+        correlation: captureFrame.correlation
+          ? {
+              ...captureFrame.correlation,
+              payloadReceivedAtMs: frameNow - 10
+            }
+          : captureFrame.correlation,
+        ...(captureImage ? { imageData: captureImage } : {})
+      };
+      captureStatus = {
+        ...captureStatus,
+        guard: captureStatus.guard ? { ...captureStatus.guard, checkedAtMs: frameNow - 500 } : captureStatus.guard,
+        lastFrame: captureFrame,
+        framesCaptured: 1,
+        framesEvicted: 0,
+        framesSkipped: 0
+      };
     }
   }
   const slice5Path = path.join(path.dirname(fixturePath), 'slice5.jsonl');
@@ -479,6 +525,21 @@ function buildEconomyFixtureEval(fixturePath, { includeReplay = false } = {}) {
     const enemyEconomy = lines4.find(record => record.dir === 's2c' && record.msg.id === 2)?.msg?.result?.enemyEconomy;
     if (enemyEconomy) snapshot.enemyEconomy = enemyEconomy;
   }
+  const resolvedPlanFixture =
+    planFixturePath || economyPlanFixturePath || path.join(root, 'tests', 'fixtures', 'gegenschlag-economy', 'plan-two-drop.json');
+  let planResult = null;
+  if (resolvedPlanFixture && fs.existsSync(resolvedPlanFixture)) {
+    try {
+      planResult = JSON.parse(fs.readFileSync(resolvedPlanFixture, 'utf8'));
+    } catch {
+      planResult = null;
+    }
+  }
+  if (snapshot.gsi && typeof snapshot.gsi === 'object') {
+    snapshot.gsi.lastPayloadAtMs = Date.now() - 7000;
+    snapshot.gsi.payloadAgeMs = 7000;
+    snapshot.gsi.connected = true;
+  }
   const sessionList = s2c(11) || {
     sessions: [
       {
@@ -487,7 +548,7 @@ function buildEconomyFixtureEval(fixturePath, { includeReplay = false } = {}) {
         mode: snapshot.match.mode.value,
         createdAtMs: 1766657000000,
         updatedAtMs: 1766657699500,
-        lastPayloadAtMs: 1766657699500,
+        lastPayloadAtMs: snapshot.gsi.lastPayloadAtMs,
         payloadCount: snapshot.gsi.payloadCount,
         roundsSeen: 5,
         localSteamId: snapshot.localPlayer.steamId.value,
@@ -524,7 +585,8 @@ function buildEconomyFixtureEval(fixturePath, { includeReplay = false } = {}) {
         'economy-forecast',
         'economy-observations',
         'economy-adaptive',
-        ...(sessionSmoothResult ? ['economy-smoothing'] : [])
+        ...(sessionSmoothResult ? ['economy-smoothing'] : []),
+        ...(planResult ? ['economy-buy-planner'] : [])
       ]
     },
     economyFeatures: {
@@ -533,7 +595,8 @@ function buildEconomyFixtureEval(fixturePath, { includeReplay = false } = {}) {
       observations: !!foundationObserve,
       adaptive: !!foundationStrategy,
       smooth: !!foundationStrategy,
-      smoothing: !!sessionSmoothResult
+      smoothing: !!sessionSmoothResult,
+      planner: !!planResult
     },
     vision: { available: false, provider: 'stub', capabilities: [] },
     engine: {
@@ -589,6 +652,7 @@ function buildEconomyFixtureEval(fixturePath, { includeReplay = false } = {}) {
   const __foundationObserve = ${JSON.stringify(foundationObserve)};
   const __foundationSmooth = ${JSON.stringify(foundationSmooth)};
   const __sessionSmoothResult = ${JSON.stringify(sessionSmoothResult)};
+  const __planResult = ${JSON.stringify(planResult)};
   state.economyLive = {
     active: false,
     started: true,
@@ -597,6 +661,9 @@ function buildEconomyFixtureEval(fixturePath, { includeReplay = false } = {}) {
     status: null,
     snapshot: null,
     shaped: null,
+    plan: __planResult && EconomyShape.shapePlan ? EconomyShape.shapePlan(__planResult) : null,
+    planState: { loading: false, error: '', featureMissing: !__planResult, updatedAt: Date.now() },
+    auto: { paused: true, planKeyDone: '', foundationKeyDone: '' },
     sessions: [],
     sessionsLoaded: true,
     sessionsLoading: false,
@@ -1080,13 +1147,18 @@ if (unknown.length) {
 const pages = selectedNames.map(n => {
   const def = PAGE_DEFS.find(p => p.name === n);
   if (!economyFixturePath || !n.startsWith('economy')) return def;
-  const injection = buildEconomyFixtureEval(path.resolve(economyFixturePath), { includeReplay: n === 'economy-replay' });
+  const injection = buildEconomyFixtureEval(path.resolve(economyFixturePath), {
+    includeReplay: n === 'economy-replay',
+    planFixturePath: economyPlanFixturePath ? path.resolve(economyPlanFixturePath) : null
+  });
   const followUp = (def.eval || '').replace(/^\s*showView\('economy'\);?\s*/, '');
   return {
     ...def,
     eval: `${injection}\n;${followUp}`,
     waitFor:
-      n === 'economy' ? 'state.economyLive && !state.economyLive.loading && !!document.querySelector(".econ-history-card")' : def.waitFor
+      n === 'economy'
+        ? 'state.economyLive && !state.economyLive.loading && (!!document.querySelector(\'[data-econ-companion="hero"]\') || !!document.querySelector(\'[data-econ-companion="empty"]\'))'
+        : def.waitFor
   };
 });
 

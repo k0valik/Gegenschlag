@@ -74,8 +74,10 @@ are consolidated here so the current backlog lives in one place.
       planner scenario assumptions/scoring from demo/GSI corpus outcomes.
 - [ ] Extend planner context with opponent economy and scoreline/match-point/half-last-round
       importance; keep deterministic explanations and incomplete-information caveats.
-- [ ] Wire `economy.plan` results into the live companion UI/popout in a later UI/UX pass (do not
-      redesign UI in the planner slice).
+- [x] Wire `economy.plan` results into the live companion UI/popout with feature gating, partial-
+      coverage display and fallback to snapshot suggestion/rules projections.
+      Done: `economyLive:plan` service/IPC/preload seam + shared `economy-shape-companion.js` view
+      model used by the main Economy page and compact pop-out.
 - [ ] Feed saved-session replay/ledger into post-match smoothing automatically (currently only
       sample/custom JSON preview is wired).
 - [ ] Add an explicit scenario/horizon editor for caller-supplied branches.
@@ -157,19 +159,16 @@ then use the resulting corpus to check economy estimation logic and drive the co
       in places); decide whether smoothing should use a transparent expected-income prior;
       support short-handed rosters (<5) and add optional kill timing to normalized observations for
       timeout-zero/post-end kill edge cases.
-- [ ] Agent 3 / visual enhancer: economy companion UI/UX usability pass using real/synthetic
-      scenarios and the new `economy.plan` backend. Keep developer tooling available but move/collapse
-      it below the primary experience; make live mode automatic (estimate/forecast/plan updates on
-      live state changes without requiring “Forecast now”/“Estimate now” in live mode; manual
-      actions only in dev/offline/explicit-refresh paths), surface plain-language actionable
-      state/confidence/context for friends, and preserve the engine/debug surfaces underneath.
-      Compact popout must become a small always-on-top info-giver: tiny icon pills at top for GSI
-      listener/capture status, live tracking/popout connection; primary at-a-glance decisions
-      (enemy potential full-buy/anti-eco posture, own full/force/eco/hero decision, drop/recipient
-      suggestions and live projections/estimates); shared product view model/concepts with main
-      Economy page; visual checks/screenshots stored in repo docs/screenshots (not /tmp), no real
-      user data, no hidden network; validate against corpus/fixtures rather than synthetic-only
-      happy paths.
+- [x] Agent 3 / visual enhancer: economy companion UI/UX usability pass using real/synthetic
+      scenarios and the new `economy.plan` backend. Main Economy page and compact pop-out now share
+      `economy-shape-companion.js` product view model (enemy buy threat, own posture, drops, outlook,
+      estimates/forecast, confidence/coverage, status pills); live updates auto-refresh
+      plan/estimate/forecast with debounce+signature dedupe; fallback stays explicit when planner or
+      team coverage is partial; Config/Developer panels are closed by default. Verification:
+      `tests/economy-live-renderer.test.js` focus tests, `scripts/economy-popout-smoke.js`, fixture
+      screenshots under `docs/screenshots/economy-companion/` (generator
+      `scripts/screenshots-economy-companion.js`, synthetic fixtures only). Remaining: OCR enemy
+      economy feed, Stage 3/4 planner calibration and real Windows/CS2 validation.
 
 ## Economy companion UI/UX rework (planned; ADR-E)
 
@@ -178,28 +177,26 @@ live-economy surface is a **plain-language, noob-friendly in-match companion for
 current developer/protocol dashboard. Live suggestions/projections will keep growing, so the UI
 needs a product hierarchy rather than accumulating debug panels.
 
-- [ ] Make the primary live surface a noob-friendly companion: easy economy state, contextual
-      what-to-do guidance, concise confidence/source context; no raw knobs/protocol as the default
-      experience.
-- [ ] Push developer/diagnostic controls (raw protocol/snapshot, session/replay/smoothing tools,
-      GSI/OBS config, capture/debug knobs, manual override tooling) to the bottom and/or collapsed
-      Config/Developer panels (closed by default); keep them available for maintainers.
-- [ ] Plan and add live guidance features incrementally: buy/force decisions, who should drop a
-      weapon to whom, future projections/scenario outlooks; partially automated with explainable
-      context and preserved manual correction.
-- [ ] Review visual polish and shared concepts across the main Economy page and compact popout;
-      keep localization/Hunglish labels concise without repetitive annotation spam. Popout product
-      priorities: tiny top status pills with icons (GSI/OBS/live sidecar), then immediate decisions
-      at a glance — enemy potential buy/full-buy vs anti-eco, own buy/force/eco/hero choice and
-      drop-to-whom guidance, plus concise live estimates/projections; everything else secondary.
-- [ ] Keep engine protocol/debug surfaces intact; build product-facing view models on top rather
-      than removing debug capability. Wire the additive `economy.plan` method (`economy-buy-planner`
-      feature) into the companion view model/service/IPC where available, with partial-coverage,
-      confidence, unknown-data caveats and a clean fallback when the feature/session data is
-      unavailable.
+- [x] Make the primary live surface a noob-friendly companion: plain-language enemy buy threat,
+      own recommended posture, drops, next-round outlook, live estimates/forecast, concise
+      confidence/coverage context; raw knobs/protocol are no longer the default experience.
+- [x] Push developer/diagnostic controls (raw protocol/snapshot, session/replay/smoothing tools,
+      GSI/OBS config, capture/debug knobs, manual override tooling) into closed-by-default
+      Config/Developer panels at the bottom; controls remain rendered/accessible for maintainers.
+- [x] Plan and add live guidance features incrementally: `economy.plan` posture/drop decisions and
+      projections wired; explainable context/manual correction preserved. Player-aware Stage 3/4
+      calibration and OCR enemy economy remain tracked in Economy engine follow-ups.
+- [x] Review visual polish and shared concepts across the main Economy page and compact popout;
+      shared `EconomyShape.buildCompanionView` drives both; top status pills (sidecar/GSI/OBS/live
+      tracking) and concise EN/HU labels added; screenshots in `docs/screenshots/economy-companion/`.
+- [x] Keep engine protocol/debug surfaces intact; product view model layered on top. `economy.plan`
+      (`economy-buy-planner`) wired through service/IPC/preload/renderer with partial-coverage and
+      fallback when unavailable; developer manual actions remain explicit.
 
-Track implementation as a follow-up to live-engine data/protocol stabilization; raw GSI/session
-debug capture remains separate and opt-in.
+Remaining follow-ups: OCR/scoreboard enemy-economy observations for non-prior enemy buy reads,
+Stage 3 player-aware recipient/donor priorities, Stage 4 empirical calibration of planner weights,
+explicit scenario branch editor, and Windows/CS2 live validation. Raw GSI/session debug capture
+remains separate and opt-in.
 
 ## Highlights / clip preview follow-ups
 

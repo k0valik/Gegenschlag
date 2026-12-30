@@ -70,7 +70,7 @@ function main() {
         '--cs2-dir',
         emptyCs2Dir,
         '--pages',
-        'economy,economy-detail,economy-replay,economy-capture,economy-foundation,economy-foundation-forecast,economy-foundation-smooth,economy-session-smooth,economy-adaptive',
+        'economy,economy-dev,economy-detail,economy-replay,economy-capture,economy-foundation,economy-foundation-forecast,economy-foundation-smooth,economy-session-smooth,economy-adaptive',
         '--economy-fixture',
         fixture,
         '--out',
@@ -84,7 +84,7 @@ function main() {
     );
     fs.writeFileSync(path.join(dir, 'screenshots.log'), log);
     const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
-    if (!manifest.pages || manifest.pages.length !== 9) throw new Error(`screenshots ${size} did not produce all pages`);
+    if (!manifest.pages || manifest.pages.length !== 10) throw new Error(`screenshots ${size} did not produce all pages`);
     for (const page of manifest.pages) {
       if (!page.bytes) throw new Error(`missing screenshot ${size} ${page.name}`);
     }
@@ -135,7 +135,8 @@ function main() {
   fs.writeFileSync(path.join(popoutDir, 'popout-smoke.log'), popoutLog);
   const popoutEvidence = JSON.parse(fs.readFileSync(path.join(popoutDir, 'popout-evidence.json'), 'utf8'));
   if (!popoutEvidence.ok) throw new Error(`popout smoke failed: ${popoutEvidence.error}`);
-  if (!popoutEvidence.capture?.previewLoaded) throw new Error('popout smoke did not render the capture preview');
+  if (!popoutEvidence.capture?.statusPillVisible) throw new Error('popout smoke did not render the OBS status pill');
+  if (!popoutEvidence.capture?.captureControlsAbsent) throw new Error('popout smoke rendered developer capture controls');
   summary.popout = {
     evidence: path.relative(root, path.join(popoutDir, 'popout-evidence.json')),
     log: path.relative(root, path.join(popoutDir, 'popout-smoke.log')),

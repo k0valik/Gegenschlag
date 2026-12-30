@@ -374,7 +374,7 @@ const EconomyFoundation = (() => {
       return ['ownTeam', 'enemyTeam'];
     }
 
-    async function estimate() {
+    async function estimate({ quiet = false } = {}) {
       const st = getState();
       const f = ensure(st);
       const features = featuresOf(st);
@@ -392,7 +392,7 @@ const EconomyFoundation = (() => {
       if (f.strategyId) input.strategy = f.strategyId;
       f.estimateLoading = true;
       f.estimateError = '';
-      callPaint();
+      if (!quiet) callPaint();
       try {
         const raw = await api.economyLiveEstimate(input);
         f.estimateResult = Shape?.shapeEstimateResult ? Shape.shapeEstimateResult(raw) : raw;
@@ -406,7 +406,7 @@ const EconomyFoundation = (() => {
       }
     }
 
-    async function forecast() {
+    async function forecast({ quiet = false } = {}) {
       const st = getState();
       const f = ensure(st);
       const features = featuresOf(st);
@@ -460,7 +460,7 @@ const EconomyFoundation = (() => {
       if (f.strategyId) input.strategy = f.strategyId;
       f.forecastLoading = true;
       f.forecastError = '';
-      callPaint();
+      if (!quiet) callPaint();
       try {
         const raw = await api.economyLiveForecast(input);
         f.forecastResult = Shape?.shapeForecastResult ? Shape.shapeForecastResult(raw) : raw;
@@ -472,6 +472,18 @@ const EconomyFoundation = (() => {
         f.forecastLoading = false;
         callPaint();
       }
+    }
+
+    // Automatic live-path refresh used by EconomyLive's debounced scheduler. Explicit manual
+    // buttons remain available in the developer panel.
+    async function autoRefresh({ quiet = true } = {}) {
+      const st = getState();
+      const features = featuresOf(st);
+      if (!(st.status?.phase === 'running' || st.status?.running === true)) return;
+      const tasks = [];
+      if (features.foundation && typeof api?.economyLiveEstimate === 'function') tasks.push(estimate({ quiet }));
+      if (features.forecast && typeof api?.economyLiveForecast === 'function') tasks.push(forecast({ quiet }));
+      if (tasks.length) await Promise.all(tasks);
     }
 
     async function observePayload(payload, label = '') {
@@ -732,6 +744,7 @@ const EconomyFoundation = (() => {
       refresh,
       estimate,
       forecast,
+      autoRefresh,
       observeSample,
       observePayload,
       observePayloadFromJson,

@@ -64,6 +64,7 @@ const slice6ReplaySmoothing = slice6Response(3).postMatchSmoothing;
 const iteration4Fixture = JSON.parse(
   fs.readFileSync(path.join(root, 'tests', 'fixtures', 'gegenschlag-iteration4', 'fixtures.json'), 'utf8')
 );
+const planTwoDrop = JSON.parse(fs.readFileSync(path.join(root, 'tests', 'fixtures', 'gegenschlag-economy', 'plan-two-drop.json'), 'utf8'));
 const slice3CaptureStatus = slice3Response(2);
 const slice3Preflight = slice3Response(3);
 const slice3Frame = slice3Response(6);
@@ -347,6 +348,47 @@ function loadLiveApi({ api = {}, initialView = 'economy' } = {}) {
     rendered,
     sessionSmooth: context.__sessionSmooth
   };
+}
+
+function loadPopoutUi({ api = {}, initialStatus = null } = {}) {
+  const rootEl = {
+    children: [],
+    replaceChildren(...nodes) {
+      this.children = nodes;
+    }
+  };
+  function makeEl(tag) {
+    return {
+      tag,
+      nodeType: 1,
+      className: '',
+      attrs: {},
+      events: {},
+      children: [],
+      disabled: false,
+      value: '',
+      append(...nodes) {
+        this.children.push(...nodes);
+      },
+      addEventListener(type, fn) {
+        this.events[type] = fn;
+      },
+      setAttribute(key, value) {
+        this.attrs[key] = value;
+      }
+    };
+  }
+  const document = {
+    readyState: 'loading',
+    addEventListener: () => {},
+    createElement: makeEl,
+    createTextNode: text => ({ nodeType: 3, text: String(text) }),
+    getElementById: id => (id === 'popout-root' ? rootEl : null)
+  };
+  const context = vm.createContext({ document, economyApi: api, EconomyShape, console, Date, setTimeout, clearTimeout });
+  vm.runInContext(`${popoutSource}\nthis.__popout = EconomyPopoutUI;`, context);
+  if (initialStatus) context.__popout.applyStatus(initialStatus);
+  return { ui: context.__popout, rootEl, text: () => treeText({ children: rootEl.children }) };
 }
 
 function flush() {
@@ -1367,49 +1409,17 @@ test('EconomyLive activates lazily once, subscribes to updates and refreshes sta
   assert.doesNotMatch(liveSource, /\brequire\s*\(|child_process|writeFileSync|readFileSync/);
 });
 
-test('economy-live popout renderer draws compact live state, pin/close controls and caveat', async () => {
-  const rootEl = {
-    children: [],
-    replaceChildren(...nodes) {
-      this.children = nodes;
-    }
-  };
-  function makeEl(tag) {
-    return {
-      tag,
-      nodeType: 1,
-      className: '',
-      attrs: {},
-      events: {},
-      children: [],
-      disabled: false,
-      value: '',
-      append(...nodes) {
-        this.children.push(...nodes);
-      },
-      addEventListener(type, fn) {
-        this.events[type] = fn;
-      },
-      setAttribute(key, value) {
-        this.attrs[key] = value;
-      }
-    };
-  }
-  const listeners = [];
-  const document = {
-    readyState: 'loading',
-    addEventListener: (type, fn) => listeners.push([type, fn]),
-    createElement: makeEl,
-    createTextNode: text => ({ nodeType: 3, text: String(text) }),
-    getElementById: id => (id === 'popout-root' ? rootEl : null)
-  };
+test('economy-live popout renders shared companion decisions, status pills, pin/close and caveat', async () => {
   const calls = [];
   let updateListener;
   let popoutListener;
+  const freshSnapshot = () =>
+    sampleSnapshot({ gsi: { connected: true, lastPayloadAtMs: Date.now() - 2000, payloadCount: 12, payloadAgeMs: 2000 } });
+  const freshStatus = () => runningStatus({ gsi: { ...runningStatus().gsi, lastPayloadAtMs: Date.now() - 2000 } });
   const api = {
-    status: async () => runningStatus(),
-    start: async () => runningStatus(),
-    getState: async () => sampleSnapshot(),
+    status: async () => freshStatus(),
+    start: async () => freshStatus(),
+    getState: async () => freshSnapshot(),
     popoutState: async () => ({ open: true, alwaysOnTop: true, bounds: { x: 10, y: 10, width: 420, height: 560 } }),
     popout: async input => {
       calls.push(input);
@@ -1423,44 +1433,50 @@ test('economy-live popout renderer draws compact live state, pin/close controls 
     },
     onPopoutState: fn => {
       popoutListener = fn;
-    }
+    },
+    onCaptureStatus: () => {}
   };
-  const context = vm.createContext({
-    document,
-    economyApi: api,
-    EconomyShape,
-    console,
-    Date,
-    setTimeout
-  });
-  vm.runInContext(`${popoutSource}\nthis.__popout = EconomyPopoutUI;`, context);
-  const ui = context.__popout;
-  assert.equal(listeners.length, 1);
+  const { ui, text: currentText } = loadPopoutUi({ api });
   ui.init();
   await flushAsync(6);
-  const text = treeText({ children: rootEl.children });
+  const text = currentText();
   for (const expected of [
     'Economy',
-    'Live',
     'Pinned',
-    'Live local state',
+    'Sidecar live',
+    'GSI live',
+    'OBS off',
+    'Tracking live',
     'Mirage',
-    '4:3',
+    '4 : 3',
+    'Enemy potential buy',
+    'Enemy buy unknown',
+    'Live GSI only sees your own player',
+    'Your recommended buy',
+    'Force buy',
+    'Next-round outlook',
+    'If we win',
+    '$5,700',
+    'If we lose',
+    '$4,350',
+    'Your live state',
     '$2,450',
     '$3,100',
     'AK-47',
-    'Teams',
-    'Terrorists',
-    'Counter-Terrorists',
-    'Economy unknown from live GSI',
-    'Economy & estimates',
-    'Purchasing power',
-    'Team buy guidance',
-    'Enemy economy unknown',
-    'Unknowns & warnings',
     'exclusive fullscreen'
   ]) {
     assert.ok(text.includes(expected), `popout contains "${expected}"`);
+  }
+  for (const omitted of [
+    'OBS capture',
+    'Generic estimates & forecast',
+    'Causal forecasts & scenarios',
+    'Adaptive policy',
+    'Unknowns & warnings',
+    'Live local state',
+    'Actual loadout'
+  ]) {
+    assert.equal(text.includes(omitted), false, `compact popout omits developer surface "${omitted}"`);
   }
   assert.equal(typeof updateListener, 'function');
   assert.equal(typeof popoutListener, 'function');
@@ -1470,21 +1486,29 @@ test('economy-live popout renderer draws compact live state, pin/close controls 
   const pinCall = calls.find(c => typeof c === 'object' && c.action === 'setAlwaysOnTop');
   assert.equal(pinCall.action, 'setAlwaysOnTop');
   assert.equal(pinCall.alwaysOnTop, false);
-  assert.match(treeText({ children: rootEl.children }), /Pin/);
+  assert.match(currentText(), /\bPin\b/);
   ui.closePopout();
   await flushAsync();
   assert.equal(calls.at(-1), 'close');
 
   updateListener({
     type: 'snapshot',
-    status: runningStatus(),
-    snapshot: sampleSnapshot({ localPlayer: { ...sampleSnapshot().localPlayer, money: 9999 } })
+    status: freshStatus(),
+    snapshot: freshSnapshot()
   });
-  assert.match(treeText({ children: rootEl.children }), /\$9,999/);
+  updateListener({
+    type: 'snapshot',
+    status: freshStatus(),
+    snapshot: sampleSnapshot({
+      gsi: { connected: true, lastPayloadAtMs: Date.now() - 2000, payloadCount: 12, payloadAgeMs: 2000 },
+      localPlayer: { ...sampleSnapshot().localPlayer, money: 9999 }
+    })
+  });
+  assert.match(currentText(), /\$9,999/);
 
   updateListener({
     type: 'snapshot',
-    status: runningStatus({
+    status: freshStatus({
       engine: {
         rulesetVersion: 'cs2-2025.12',
         calibration: { version: 'calibration-2025.12', source: 'builtin' },
@@ -1493,17 +1517,8 @@ test('economy-live popout renderer draws compact live state, pin/close controls 
     }),
     snapshot: slice2Snapshot
   });
-  const slice2Text = treeText({ children: rootEl.children });
-  for (const expected of [
-    'Actual loadout',
-    'Affordability',
-    'Team force / save guidance',
-    'Prior buy',
-    'Prior money',
-    'Inferred/manual feeds calculations',
-    'calibration-2025.12',
-    'retention all'
-  ]) {
+  const slice2Text = currentText();
+  for (const expected of ['Force-buy threat', 'Half buy', 'Prior estimate', '$6,750', '$4,900']) {
     assert.ok(slice2Text.includes(expected), `popout slice 2 contains "${expected}"`);
   }
 });
@@ -2104,189 +2119,40 @@ test('EconomyLive renders OBS capture status, settings, frames and confirmation/
   assert.ok(toasts.some(t => /OBS executable not found/.test(t.message)));
 });
 
-test('economy-live compact pop-out renders capture status/latest frame and confirms quick actions', async () => {
-  const rootEl = {
-    children: [],
-    replaceChildren(...nodes) {
-      this.children = nodes;
-    }
-  };
-  function makeEl(tag) {
-    return {
-      tag,
-      nodeType: 1,
-      className: '',
-      attrs: {},
-      events: {},
-      children: [],
-      disabled: false,
-      value: '',
-      append(...nodes) {
-        this.children.push(...nodes);
-      },
-      addEventListener(type, fn) {
-        this.events[type] = fn;
-      },
-      setAttribute(key, value) {
-        this.attrs[key] = value;
-      }
-    };
-  }
-  const listeners = [];
-  const document = {
-    readyState: 'loading',
-    addEventListener: (type, fn) => listeners.push([type, fn]),
-    createElement: makeEl,
-    createTextNode: text => ({ nodeType: 3, text: String(text) }),
-    getElementById: id => (id === 'popout-root' ? rootEl : null)
-  };
-  const idleCapture = {
-    ...slice3CaptureStatus,
-    state: 'idle',
-    running: false,
-    connected: false,
-    obsRunning: false,
-    obsVersion: null,
-    obsWebSocketVersion: null,
-    displaySelected: null
-  };
-  const runningCapture = { ...slice3CaptureStatus, state: 'running', running: true, connected: true, obsRunning: true };
-  let currentCapture = idleCapture;
-  const frame = { ...slice3Frame, sessionId: 'sess-1', frameId: 1 };
-  const popoutFrames = [frame];
-  const calls = [];
+test('economy-live compact pop-out shows OBS status pill from capture status without developer capture controls', async () => {
+  const captureStatus = { ...slice3CaptureStatus, state: 'running', running: true, connected: true, obsRunning: true };
   const status = {
-    ...runningStatus({
-      platform: 'linux',
-      captureSupported: true,
-      capture: idleCapture,
-      captureGuard: { startBlocked: false, recordingActive: false, cs2Owner: 'idle' }
-    }),
+    ...runningStatus({ captureSupported: true, capture: captureStatus }),
     hello: { engine: 'gegenschlag-engine', engineVersion: '0.1.0', protocol: 0, rulesetVersion: 'cs2-2025.12', features: ['obs-capture'] }
   };
-  let updateListener;
   let captureStatusListener;
-  let captureFrameListener;
   const api = {
-    status: async () => ({ ...status, capture: currentCapture }),
-    start: async () => ({ ...status, capture: currentCapture }),
-    getState: async () => sampleSnapshot({ sessionId: 'sess-1' }),
-    popoutState: async () => ({ open: true, alwaysOnTop: true, bounds: { x: 10, y: 10, width: 420, height: 560 } }),
-    popout: async input => ({ open: true, alwaysOnTop: true, bounds: null }),
-    captureStatus: async () => currentCapture,
-    capturePreflight: async () => {
-      calls.push(['preflight']);
-      return slice3Preflight;
-    },
-    captureFrames: async () => ({ sessionId: 'sess-1', count: popoutFrames.length, frames: popoutFrames.slice() }),
-    captureFrameGet: async input => {
-      calls.push(['frameGet', input]);
-      const found = popoutFrames.find(item => item.frameId === input.frameId) || frame;
-      return { ...found, imageData: captureSampleData };
-    },
-    captureStart: async () => {
-      calls.push(['start']);
-      currentCapture = runningCapture;
-      return currentCapture;
-    },
-    captureStop: async () => {
-      calls.push(['stop']);
-      currentCapture = { ...idleCapture, state: 'stopped' };
-      return currentCapture;
-    },
-    captureScreenshot: async () => {
-      calls.push(['screenshot']);
-      const next = { ...frame, frameId: 2, trigger: 'manual' };
-      popoutFrames.push(next);
-      return next;
-    },
-    onUpdate: fn => {
-      updateListener = fn;
-    },
+    status: async () => status,
+    start: async () => status,
+    getState: async () => sampleSnapshot(),
+    popoutState: async () => ({ open: true, alwaysOnTop: true, bounds: null }),
+    captureStatus: async () => captureStatus,
+    onUpdate: () => {},
     onPopoutState: () => {},
     onCaptureStatus: fn => {
       captureStatusListener = fn;
-    },
-    onCaptureFrame: fn => {
-      captureFrameListener = fn;
     }
   };
-  const context = vm.createContext({ document, economyApi: api, EconomyShape, console, Date, setTimeout });
-  vm.runInContext(`${popoutSource}\nthis.__popout = EconomyPopoutUI;`, context);
-  const ui = context.__popout;
+  const { ui, text: currentText } = loadPopoutUi({ api });
   ui.init();
-  await flushAsync(10);
-  const text = treeText({ children: rootEl.children });
-  for (const expected of [
-    'OBS capture',
-    'Idle',
-    'Format / width',
-    'Frames / max',
-    'Trigger',
-    'Timed',
-    '#1',
-    'GSI corr.',
-    'Within tolerance',
-    'Local OBS display capture only',
-    'Windows/CS2 validation pending',
-    'Preflight',
-    'Start',
-    'Stop',
-    'Shot'
-  ]) {
-    assert.ok(text.includes(expected), `popout capture contains "${expected}"`);
+  await flushAsync(8);
+  let text = currentText();
+  assert.ok(text.includes('OBS live'));
+  for (const omitted of ['OBS capture', 'Preflight', 'Format / width', 'Frames / max', 'GSI corr.']) {
+    assert.equal(text.includes(omitted), false, `popout omits capture developer control "${omitted}"`);
   }
-  const nodes = descendants({ children: rootEl.children });
-  assert.ok(
-    nodes.some(
-      n =>
-        n.tag === 'img' && (n.className === 'pop-capture-img' || n.attrs.class === 'pop-capture-img') && n.attrs.src === captureSampleData
-    )
-  );
-  assert.equal(typeof updateListener, 'function');
   assert.equal(typeof captureStatusListener, 'function');
-  assert.equal(typeof captureFrameListener, 'function');
-
-  await ui.runCapturePreflight();
-  assert.ok(calls.some(call => call[0] === 'preflight'));
-  assert.match(treeText({ children: rootEl.children }), /Preflight: clean-game guard OK/);
-
-  ui.requestCaptureAction('start');
-  assert.equal(ui.state.capture.pendingConfirm.action, 'start');
-  assert.equal(
-    calls.some(call => call[0] === 'start'),
-    false
-  );
-  assert.match(treeText({ children: rootEl.children }), /Confirm/);
-  ui.confirmCaptureAction();
-  await flushAsync(8);
-  assert.ok(calls.some(call => call[0] === 'start'));
-  assert.equal(ui.state.capture.status.state, 'running');
-  assert.match(treeText({ children: rootEl.children }), /Capture started/);
-
-  ui.requestCaptureAction('screenshot');
-  ui.confirmCaptureAction();
-  await flushAsync(8);
-  assert.ok(calls.some(call => call[0] === 'screenshot'));
-  assert.equal(ui.state.capture.selectedFrameId, 2);
-
-  ui.requestCaptureAction('stop');
-  ui.confirmCaptureAction();
-  await flushAsync(8);
-  assert.ok(calls.some(call => call[0] === 'stop'));
-
-  // Live capture events update the pop-out without a refresh.
-  captureStatusListener({ ...runningCapture, framesCaptured: 5 });
-  assert.equal(ui.state.capture.status.framesCaptured, 5);
-  captureFrameListener({ ...frame, frameId: 7, trigger: 'transition' });
-  assert.equal(
-    ui.state.capture.frames.some(item => item.frameId === 7),
-    true
-  );
-
+  captureStatusListener({ ...captureStatus, state: 'error', running: false, connected: false, lastError: 'OBS not connected' });
+  text = currentText();
+  assert.ok(text.includes('OBS error'));
   ui.applyStatus({ ...status, captureSupported: false });
   ui.render();
-  assert.match(treeText({ children: rootEl.children }), /Not supported by this sidecar build/);
+  assert.ok(currentText().includes('OBS n/a'));
 });
 
 function foundationSnapshot(extra = {}) {
@@ -2765,41 +2631,7 @@ test('EconomyLive renders slice 5 foundation cards and drives estimate/forecast/
   assert.match(state.economyLive.foundation.estimateError, /does not advertise economy-foundation/);
 });
 
-test('economy-live compact pop-out renders slice 5 estimates/forecast/adaptive summary', async () => {
-  const rootEl = {
-    children: [],
-    replaceChildren(...nodes) {
-      this.children = nodes;
-    }
-  };
-  function makeEl(tag) {
-    return {
-      tag,
-      nodeType: 1,
-      className: '',
-      attrs: {},
-      events: {},
-      children: [],
-      disabled: false,
-      value: '',
-      append(...nodes) {
-        this.children.push(...nodes);
-      },
-      addEventListener(type, fn) {
-        this.events[type] = fn;
-      },
-      setAttribute(key, value) {
-        this.attrs[key] = value;
-      }
-    };
-  }
-  const document = {
-    readyState: 'loading',
-    addEventListener: () => {},
-    createElement: makeEl,
-    createTextNode: text => ({ nodeType: 3, text: String(text) }),
-    getElementById: id => (id === 'popout-root' ? rootEl : null)
-  };
+test('economy-live compact pop-out renders compact live estimates and forecast', async () => {
   const api = {
     status: async () => foundationStatus(),
     start: async () => foundationStatus(),
@@ -2808,27 +2640,29 @@ test('economy-live compact pop-out renders slice 5 estimates/forecast/adaptive s
     onUpdate: () => {},
     onPopoutState: () => {}
   };
-  const context = vm.createContext({ document, economyApi: api, EconomyShape, console, Date, setTimeout });
-  vm.runInContext(`${popoutSource}\nthis.__popout = EconomyPopoutUI;`, context);
-  const ui = context.__popout;
+  const { ui, text: currentText } = loadPopoutUi({ api });
   ui.init();
   await flushAsync(8);
-  const text = treeText({ children: rootEl.children });
+  const text = currentText();
   for (const expected of [
-    'Generic estimates & forecast',
+    'Live estimates & forecast',
     'Own team',
-    'Pre-buy money',
+    'Pre-buy money: $18,650 ($18,100 – $19,200)',
+    'Calibrated prior',
+    'Forecast · Enemy team',
+    'Speculative',
+    'Force buy'
+  ]) {
+    assert.ok(text.includes(expected), `popout estimates contain "${expected}"`);
+  }
+  for (const omitted of [
+    'Generic estimates & forecast',
     'Causal forecasts & scenarios',
-    'unit_win',
-    'Default scenario probabilities are speculative',
     'Adaptive policy',
     'Policy version',
-    'Rounds',
-    'Online behavior overlay',
-    'Calibrated priors are transparent',
-    'Saved-session post-match smoothing runs from the main Economy page (deterministic, read-only, non-causal).'
+    'Online behavior overlay'
   ]) {
-    assert.ok(text.includes(expected), `popout foundation contains "${expected}"`);
+    assert.equal(text.includes(omitted), false, `popout omits foundation developer surface "${omitted}"`);
   }
 });
 
@@ -2901,41 +2735,7 @@ test('EconomyShape shapes iteration 3/4 calibrated forecasts, 6-class outcomes, 
   assert.equal(shapedSnapshot.economyForecasts[0].sixClassOutcome.classes.length, 6);
 });
 
-test('economy-live compact pop-out renders calibrated iteration 3/4 forecast metadata and 6-class outcomes', async () => {
-  const rootEl = {
-    children: [],
-    replaceChildren(...nodes) {
-      this.children = nodes;
-    }
-  };
-  function makeEl(tag) {
-    return {
-      tag,
-      nodeType: 1,
-      className: '',
-      attrs: {},
-      events: {},
-      children: [],
-      disabled: false,
-      value: '',
-      append(...nodes) {
-        this.children.push(...nodes);
-      },
-      addEventListener(type, fn) {
-        this.events[type] = fn;
-      },
-      setAttribute(key, value) {
-        this.attrs[key] = value;
-      }
-    };
-  }
-  const document = {
-    readyState: 'loading',
-    addEventListener: () => {},
-    createElement: makeEl,
-    createTextNode: text => ({ nodeType: 3, text: String(text) }),
-    getElementById: id => (id === 'popout-root' ? rootEl : null)
-  };
+test('economy-live compact pop-out surfaces calibrated forecast metadata without scenario dumps', async () => {
   const snapshot = foundationSnapshot({ economyForecasts: iteration4Fixture.calibratedForecastResult.forecasts });
   const api = {
     status: async () => foundationStatus(),
@@ -2945,26 +2745,21 @@ test('economy-live compact pop-out renders calibrated iteration 3/4 forecast met
     onUpdate: () => {},
     onPopoutState: () => {}
   };
-  const context = vm.createContext({ document, economyApi: api, EconomyShape, console, Date, setTimeout });
-  vm.runInContext(`${popoutSource}\nthis.__popout = EconomyPopoutUI;`, context);
-  const ui = context.__popout;
+  const { ui, text: currentText } = loadPopoutUi({ api });
   ui.init();
   await flushAsync(8);
-  const text = treeText({ children: rootEl.children });
-  for (const expected of [
-    'Causal forecasts & scenarios',
-    'Outcome model',
-    'future-outcome-2025.12.2',
-    'Outcome class probabilities',
-    'Win · objective',
-    'Loss · elimination (planted)',
-    'planted',
-    'no plant',
-    'Calibrated outcome model probabilities are causal corpus-calibrated estimates'
-  ]) {
+  const text = currentText();
+  for (const expected of ['Live estimates & forecast', 'future-outcome-2025.12.2', '% win', 'Calibrated prior']) {
     assert.ok(text.includes(expected), `calibrated popout contains "${expected}"`);
   }
-  assert.equal(text.includes('Default scenario probabilities are speculative'), false);
+  for (const omitted of [
+    'Causal forecasts & scenarios',
+    'Outcome class probabilities',
+    'Scenario branches',
+    'Default scenario probabilities are speculative'
+  ]) {
+    assert.equal(text.includes(omitted), false, `compact popout omits scenario dump "${omitted}"`);
+  }
 });
 
 function sessionSmoothStatus(extra = {}) {
@@ -3410,4 +3205,343 @@ test('EconomyLive renders saved-session post-match smoothing, drives session.smo
   await live.sessionSmoothRun();
   assert.equal(calls.length, beforeNoSession);
   assert.match(state.economyLive.sessionSmooth.error, /No active or stored session available/);
+});
+
+test('EconomyShape shapes economy.plan results and shared companion view models with fallbacks', () => {
+  const plan = EconomyShape.shapePlan(planTwoDrop);
+  assert.equal(plan.recommendedPlanKind, 'two_drop');
+  assert.equal(plan.recommendationConfidence, 'confirmed');
+  assert.equal(plan.coverage.knownPlayers, 5);
+  assert.equal(plan.coverage.partial, false);
+  assert.equal(plan.selectedPlan.title, 'Two-drop force');
+  assert.equal(plan.selectedPlan.donations.length, 2);
+  assert.equal(plan.selectedPlan.donations[0].from, 'You');
+  assert.equal(plan.selectedPlan.donations[0].to, 'Cara');
+  assert.equal(plan.selectedPlan.donations[0].costText, '$2,700');
+  assert.deepEqual(
+    plan.selectedPlan.projections.map(item => item.scenario),
+    ['conservative_loss', 'expected_loss', 'win']
+  );
+  assert.equal(plan.selectedPlan.projections.find(item => item.scenario === 'win').totalNextCash, 26850);
+  assert.equal(plan.alternatives?.length, undefined);
+  assert.equal(plan.plans.length, 7);
+  assert.equal(plan.plans.find(item => item.planId === 'full_buy').feasibility.feasible, false);
+  assert.equal(EconomyShape.shapePlan(null), null);
+  assert.equal(EconomyShape.planKindMeta('eco').label, 'Eco / save');
+  assert.equal(EconomyShape.planKindMeta('hero_rifle').label, 'Hero rifle');
+
+  const shaped = EconomyShape.shapeSnapshot(sampleSnapshot(), { now: NOW });
+  const status = runningStatus({
+    hello: {
+      engine: 'gegenschlag-engine',
+      engineVersion: '0.1.0',
+      protocol: 0,
+      rulesetVersion: 'cs2-2025.12',
+      features: ['gsi', 'economy-foundation', 'economy-forecast', 'economy-buy-planner']
+    },
+    economyFeatures: { foundation: true, forecast: true, observations: true, adaptive: true, smooth: true, smoothing: true, planner: true },
+    captureSupported: false
+  });
+  const view = EconomyShape.buildCompanionView({ shaped, plan, planState: { updatedAt: 123 }, status, now: NOW });
+  assert.equal(view.own.source, 'planner');
+  assert.equal(view.own.label, 'Two-drop force');
+  assert.equal(view.own.confidenceLabel, 'Confirmed inputs');
+  assert.equal(view.own.donations.length, 2);
+  assert.ok(view.own.reasons.some(line => /Two weapon drops/.test(line)));
+  assert.ok(view.own.reasons.some(line => /Full buy is not affordable/.test(line)));
+  assert.equal(view.projections.source, 'planner');
+  assert.deepEqual(
+    view.projections.scenarioCards.map(card => card.label),
+    ['If we win', 'If we lose', 'If we lose (no kills)']
+  );
+  assert.equal(view.projections.scenarioCards[0].cashText, '$26,850');
+  assert.ok(view.projections.scenarioCards[0].detail.includes('5/5 full-buy ready'));
+  assert.equal(view.enemy.label, 'Enemy buy unknown');
+  assert.equal(view.enemy.known, false);
+  assert.ok(view.enemy.caveats[0].includes('Live GSI only sees your own player'));
+  assert.equal(view.context.notes.length, 0, 'cards carry their own caveats; context strip stays free of duplicates');
+  assert.ok(view.statusPills.some(pill => pill.label === 'Sidecar live' && pill.tone === 'ok'));
+  assert.ok(view.statusPills.some(pill => pill.label === 'GSI live' && pill.tone === 'ok'));
+  assert.ok(view.statusPills.some(pill => pill.label === 'OBS n/a'));
+
+  const manualEnemy = EconomyShape.shapeSnapshot(
+    sampleSnapshot({
+      enemyTeam: {
+        known: tv(true, 'manual', 'high'),
+        estimatedAverageMoney: tv(4500, 'manual', 'high'),
+        estimatedEquipmentValue: tv(12000, 'manual', 'high'),
+        buyTag: tv('full', 'manual', 'high'),
+        side: tv('CT', 'manual', 'high'),
+        players: []
+      }
+    }),
+    { now: NOW }
+  );
+  const manualView = EconomyShape.buildCompanionView({ shaped: manualEnemy, plan, planState: { updatedAt: 1 }, status, now: NOW });
+  assert.equal(manualView.enemy.category, 'full_buy');
+  assert.equal(manualView.enemy.label, 'Full-buy threat');
+  assert.equal(manualView.enemy.basisLabel, 'Manual estimate');
+  assert.equal(manualView.enemy.confidenceLabel, 'High');
+
+  const priorEnemy = EconomyShape.shapeSnapshot(
+    sampleSnapshot({
+      enemyTeam: {
+        known: tv(false, 'unknown', 'unknown'),
+        estimatedAverageMoney: tv(null, 'unknown', 'unknown'),
+        estimatedEquipmentValue: tv(null, 'unknown', 'unknown'),
+        buyTag: tv(null, 'unknown', 'unknown'),
+        side: tv('CT', 'gsi', 'high'),
+        priors: { buyTag: tv('eco', 'inferred', 'low', ['prior bucket']), buyProbabilities: { eco: tv(0.7, 'inferred', 'low') } }
+      }
+    }),
+    { now: NOW }
+  );
+  const priorView = EconomyShape.buildCompanionView({ shaped: priorEnemy, plan, planState: {}, status, now: NOW });
+  assert.equal(priorView.enemy.category, 'eco');
+  assert.equal(priorView.enemy.label, 'Anti-eco chance');
+  assert.equal(priorView.enemy.basisLabel, 'Prior estimate');
+  assert.ok(priorView.enemy.caveats[0].includes('Based on a prior'));
+
+  const partialRaw = JSON.parse(JSON.stringify(planTwoDrop));
+  partialRaw.coverage = { teamSize: 5, knownPlayers: 3, knownCashPlayers: 3, unknownSlots: 2, partial: true, sideKnown: true };
+  partialRaw.recommendationConfidence = 'inferred';
+  partialRaw.caveats = [...(partialRaw.caveats || []), 'loss bonus if losing current round is unknown'];
+  const partialView = EconomyShape.buildCompanionView({ shaped, plan: partialRaw, planState: {}, status, now: NOW });
+  assert.equal(partialView.own.confidenceLabel, 'Inferred inputs');
+  assert.ok(partialView.own.coverageNote.includes('3/5 players known'));
+  assert.ok(partialView.own.caveats.some(line => /Loss bonus if we lose is unknown/.test(line)));
+  assert.ok(partialView.own.coverageNote.includes('3/5 players known'));
+
+  const slice2Shaped = EconomyShape.shapeSnapshot(slice2Snapshot, { now: NOW });
+  const fallback = EconomyShape.buildCompanionView({
+    shaped: slice2Shaped,
+    plan: null,
+    planState: { featureMissing: true },
+    status: { ...status, economyFeatures: { ...status.economyFeatures, planner: false } },
+    now: NOW
+  });
+  assert.equal(fallback.own.source, 'suggestion');
+  assert.equal(fallback.own.label, 'Half buy');
+  assert.equal(fallback.own.confidenceLabel, 'Medium');
+  assert.ok(fallback.own.caveats[0].includes('Buy planner is unavailable in this sidecar build'));
+  assert.equal(fallback.projections.source, 'snapshot');
+  assert.deepEqual(
+    fallback.projections.scenarioCards.map(card => card.cashText),
+    ['$6,750', '$4,900']
+  );
+  assert.equal(fallback.enemy.label, 'Force-buy threat');
+  assert.equal(fallback.enemy.basisLabel, 'Prior estimate');
+
+  const staleShaped = EconomyShape.shapeSnapshot(
+    sampleSnapshot({ gsi: { connected: false, lastPayloadAtMs: NOW - 60000, payloadCount: 12 } }),
+    { now: NOW }
+  );
+  const staleView = EconomyShape.buildCompanionView({
+    shaped: staleShaped,
+    plan: null,
+    status: runningStatus({ gsi: { ...runningStatus().gsi, connected: false, cfgInstalled: false }, captureSupported: false }),
+    now: NOW
+  });
+  assert.ok(staleView.statusPills.some(pill => pill.label === 'GSI config' && pill.tone === 'warn'));
+  assert.ok(staleView.statusPills.some(pill => pill.label === 'Tracking stale' && pill.tone === 'warn'));
+  const missingView = EconomyShape.buildCompanionView({
+    shaped: null,
+    plan: null,
+    status: { phase: 'error', engineMissing: true, error: 'engine missing' },
+    now: NOW
+  });
+  assert.equal(missingView.state.state, 'error');
+  assert.ok(missingView.statusPills.some(pill => pill.label === 'Engine missing' && pill.tone === 'bad'));
+});
+
+test('EconomyLive automatically refreshes plan, estimate and forecast from live state changes', async () => {
+  const calls = [];
+  const api = {
+    economyLivePlan: async () => {
+      calls.push(['plan']);
+      return planTwoDrop;
+    },
+    economyLiveEstimate: async input => {
+      calls.push(['estimate', input]);
+      return slice5Estimate;
+    },
+    economyLiveForecast: async input => {
+      calls.push(['forecast', input]);
+      return slice5Forecast;
+    }
+  };
+  const status = foundationStatus({
+    hello: {
+      engine: 'gegenschlag-engine',
+      engineVersion: '0.1.0',
+      protocol: 0,
+      rulesetVersion: 'cs2-2025.12',
+      features: ['gsi', 'economy-foundation', 'economy-forecast', 'economy-buy-planner']
+    },
+    economyFeatures: {
+      foundation: true,
+      forecast: true,
+      observations: true,
+      adaptive: true,
+      smooth: true,
+      smoothing: true,
+      planner: true
+    },
+    captureSupported: false
+  });
+  const { live, state } = loadLiveApi({ api });
+  live.handleUpdate({ type: 'snapshot', status, snapshot: sampleSnapshot() });
+  assert.equal(calls.length, 0, 'auto refresh is debounced, not immediate');
+  await new Promise(resolve => setTimeout(resolve, 380));
+  assert.equal(calls.filter(call => call[0] === 'plan').length, 1);
+  assert.equal(calls.filter(call => call[0] === 'estimate').length, 1);
+  assert.equal(calls.filter(call => call[0] === 'forecast').length, 1);
+  assert.equal(state.economyLive.plan.selectedPlan.kind, 'two_drop');
+  assert.deepEqual(plain(calls.find(call => call[0] === 'estimate')[1]), { subjects: ['ownTeam', 'enemyTeam'] });
+  assert.equal(plain(calls.find(call => call[0] === 'forecast')[1].options).horizon, 1);
+  let text = treeText(live.view());
+  for (const expected of [
+    'Two-drop force',
+    'Weapon drops',
+    'You → Cara',
+    '$26,850',
+    'Live estimates & forecast',
+    'Own team',
+    'Pre-buy money'
+  ]) {
+    assert.ok(text.includes(expected), `auto-refreshed companion contains "${expected}"`);
+  }
+
+  // Non-economic live changes (health) keep the same planning signature and trigger no new requests.
+  const healthOnly = sampleSnapshot({ localPlayer: { ...sampleSnapshot().localPlayer, health: tv(55) } });
+  live.handleUpdate({ type: 'snapshot', status, snapshot: healthOnly });
+  await new Promise(resolve => setTimeout(resolve, 380));
+  assert.equal(calls.filter(call => call[0] === 'plan').length, 1);
+  assert.equal(calls.filter(call => call[0] === 'estimate').length, 1);
+  assert.equal(calls.filter(call => call[0] === 'forecast').length, 1);
+
+  // A real economy change schedules another throttled refresh.
+  const richer = sampleSnapshot({ localPlayer: { ...sampleSnapshot().localPlayer, money: tv(7900) } });
+  live.handleUpdate({ type: 'snapshot', status, snapshot: richer });
+  await new Promise(resolve => setTimeout(resolve, 430));
+  assert.equal(calls.filter(call => call[0] === 'plan').length, 2);
+  assert.equal(calls.filter(call => call[0] === 'estimate').length, 2);
+  assert.equal(calls.filter(call => call[0] === 'forecast').length, 2);
+
+  // Planner feature missing: no plan request, fallback suggestion remains visible.
+  const noPlanner = foundationStatus({
+    hello: { ...status.hello, features: ['gsi', 'economy-foundation'] },
+    economyFeatures: { ...status.economyFeatures, planner: false },
+    captureSupported: false
+  });
+  const before = calls.length;
+  const richerAgain = sampleSnapshot({ localPlayer: { ...sampleSnapshot().localPlayer, money: tv(8100) } });
+  live.handleUpdate({ type: 'snapshot', status: noPlanner, snapshot: richerAgain });
+  await new Promise(resolve => setTimeout(resolve, 520));
+  assert.equal(calls.filter(call => call[0] === 'plan').length, 2);
+  assert.equal(calls.length, before + 2, 'only estimate/forecast refresh; no plan call');
+  text = treeText(live.view());
+  assert.ok(text.includes('Force buy'), 'fallback suggestion is still surfaced');
+  assert.ok(text.includes('Buy planner is unavailable in this sidecar build'));
+});
+
+test('EconomyPopoutUI automatically refreshes the shared companion and keeps developer controls off-popout', async () => {
+  const calls = [];
+  const freshSnapshot = money =>
+    sampleSnapshot({
+      gsi: { connected: true, lastPayloadAtMs: Date.now() - 1500, payloadCount: 12, payloadAgeMs: 1500 },
+      localPlayer: { ...sampleSnapshot().localPlayer, money: tv(money) }
+    });
+  const status = foundationStatus({
+    hello: {
+      engine: 'gegenschlag-engine',
+      engineVersion: '0.1.0',
+      protocol: 0,
+      rulesetVersion: 'cs2-2025.12',
+      features: ['gsi', 'economy-foundation', 'economy-forecast', 'economy-buy-planner']
+    },
+    economyFeatures: {
+      foundation: true,
+      forecast: true,
+      observations: true,
+      adaptive: true,
+      smooth: true,
+      smoothing: true,
+      planner: true
+    },
+    gsi: { ...runningStatus().gsi, lastPayloadAtMs: Date.now() - 1500 },
+    captureSupported: false
+  });
+  let updateListener;
+  const api = {
+    status: async () => status,
+    start: async () => status,
+    getState: async () => freshSnapshot(6800),
+    popoutState: async () => ({ open: true, alwaysOnTop: true, bounds: null }),
+    plan: async () => {
+      calls.push(['plan']);
+      return planTwoDrop;
+    },
+    estimate: async input => {
+      calls.push(['estimate', input]);
+      return slice5Estimate;
+    },
+    forecast: async input => {
+      calls.push(['forecast', input]);
+      return slice5Forecast;
+    },
+    onUpdate: fn => {
+      updateListener = fn;
+    },
+    onPopoutState: () => {},
+    onCaptureStatus: () => {}
+  };
+  const { ui, rootEl, text: currentText } = loadPopoutUi({ api });
+  ui.init();
+  await flushAsync(10);
+  assert.equal(calls.filter(call => call[0] === 'plan').length, 1);
+  assert.equal(calls.filter(call => call[0] === 'estimate').length, 1);
+  assert.equal(calls.filter(call => call[0] === 'forecast').length, 1);
+  let text = currentText();
+  for (const expected of [
+    'Sidecar live',
+    'GSI live',
+    'Tracking live',
+    'Enemy potential buy',
+    'Enemy buy unknown',
+    'Your recommended buy',
+    'Two-drop force',
+    'Weapon drops',
+    'You → Cara',
+    'Next-round outlook',
+    '$26,850',
+    'Live estimates & forecast',
+    'Own team',
+    'Pre-buy money',
+    'Your live state',
+    '$6,800'
+  ]) {
+    assert.ok(text.includes(expected), `auto-refreshed popout contains "${expected}"`);
+  }
+  const nodes = descendants({ children: rootEl.children });
+  assert.equal(nodes.filter(node => node.tag === 'input' || node.tag === 'select' || node.tag === 'textarea').length, 0);
+  for (const omitted of ['Config & setup', 'Developer & diagnostics', 'OBS capture', 'Generic estimates & forecast']) {
+    assert.equal(text.includes(omitted), false, `popout omits "${omitted}"`);
+  }
+
+  // Live state update automatically refreshes plan/estimate/forecast without a manual button.
+  updateListener({ type: 'snapshot', status, snapshot: freshSnapshot(7300) });
+  await new Promise(resolve => setTimeout(resolve, 380));
+  assert.equal(calls.filter(call => call[0] === 'plan').length, 2);
+  assert.equal(calls.filter(call => call[0] === 'estimate').length, 2);
+  assert.equal(calls.filter(call => call[0] === 'forecast').length, 2);
+  text = currentText();
+  assert.ok(text.includes('$7,300'));
+
+  // Same live signature again does not repeat requests.
+  updateListener({ type: 'snapshot', status, snapshot: freshSnapshot(7300) });
+  await new Promise(resolve => setTimeout(resolve, 360));
+  assert.equal(calls.filter(call => call[0] === 'plan').length, 2);
+  assert.equal(calls.filter(call => call[0] === 'estimate').length, 2);
+  assert.equal(calls.filter(call => call[0] === 'forecast').length, 2);
 });

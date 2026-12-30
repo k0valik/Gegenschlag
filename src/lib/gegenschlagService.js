@@ -24,6 +24,7 @@ const {
   normalizeForecastInput,
   normalizeObserveInput,
   normalizeStrategyInput,
+  normalizePlanInput,
   normalizeSmoothInput,
   normalizeSessionSmoothInput
 } = require('./gegenschlagEconomy');
@@ -1229,6 +1230,18 @@ class GegenschlagService {
       return await this._inflight(key, async () => sanitizeValue(await client.economyStrategy(clean)));
     } catch (error) {
       throw this._economyFailure(error, 'economy.strategy');
+    }
+  }
+
+  async economyPlan(raw = {}) {
+    const clean = normalizePlanInput(raw);
+    const client = await this._ensureRunning();
+    this._requireEconomyFeature('planner', 'economy.plan');
+    const key = `plan:${JSON.stringify(clean)}`;
+    try {
+      return await this._inflight(key, async () => sanitizeValue(await client.economyPlan(clean)));
+    } catch (error) {
+      throw this._economyFailure(error, 'economy.plan');
     }
   }
 

@@ -34,6 +34,7 @@ const DEFAULT_REQUEST_TIMEOUTS = Object.freeze({
   'economy.smooth': ECONOMY_REQUEST_TIMEOUT_MS,
   'session.smooth': ECONOMY_REQUEST_TIMEOUT_MS,
   'economy.strategy': ECONOMY_REQUEST_TIMEOUT_MS,
+  'economy.plan': ECONOMY_REQUEST_TIMEOUT_MS,
   'vision.status': 5000,
   'capture.status': 10000,
   'capture.preflight': 20000,
@@ -481,6 +482,10 @@ class GegenschlagEngineClient {
 
   economyStrategy(params = {}) {
     return this.request('economy.strategy', params);
+  }
+
+  economyPlan(params = {}) {
+    return this.request('economy.plan', params);
   }
 
   economyEstimate(params = {}) {

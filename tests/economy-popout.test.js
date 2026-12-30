@@ -254,6 +254,7 @@ test('popout HTML/CSP/preload wiring is restricted to the live economy surface',
   assert.match(html, /script-src 'self'/);
   assert.match(html, /<script src="i18n\.js"><\/script>/);
   assert.match(html, /<script src="economy-shape-capture\.js"><\/script>/);
+  assert.match(html, /<script src="economy-shape-companion\.js"><\/script>/);
   assert.match(html, /<script src="economy-shape\.js"><\/script>/);
   assert.match(html, /<script src="economy-popout\.js"><\/script>/);
   assert.match(html, /economy-popout\.css/);
@@ -306,12 +307,15 @@ test('popout HTML/CSP/preload wiring is restricted to the live economy surface',
     'captureStart',
     'captureStatus',
     'captureStop',
+    'estimate',
+    'forecast',
     'getI18n',
     'getState',
     'onCaptureFrame',
     'onCaptureStatus',
     'onPopoutState',
     'onUpdate',
+    'plan',
     'popout',
     'popoutState',
     'sessionList',
@@ -320,10 +324,11 @@ test('popout HTML/CSP/preload wiring is restricted to the live economy surface',
   ]);
   assert.deepEqual(await exposed.status(), { ok: 'economyLive:status' });
   assert.deepEqual(await exposed.getState({ sessionId: 's1' }), { ok: 'economyLive:getState' });
+  assert.deepEqual(await exposed.plan(), { ok: 'economyLive:plan' });
   await assert.rejects(() => exposed.start(), /engine missing/);
   assert.deepEqual(
     calls.map(call => call[0]),
-    ['economyLive:status', 'economyLive:getState', 'economyLive:start']
+    ['economyLive:status', 'economyLive:getState', 'economyLive:plan', 'economyLive:start']
   );
   assert.deepEqual(calls[1], ['economyLive:getState', { sessionId: 's1' }]);
   exposed.onUpdate(() => {});

@@ -14,6 +14,7 @@ const {
   normalizeForecastInput,
   normalizeObserveInput,
   normalizeStrategyInput,
+  normalizePlanInput,
   normalizeSmoothInput,
   normalizeSessionSmoothInput
 } = require('../src/lib/gegenschlagEconomy');
@@ -550,12 +551,19 @@ test('foundation normalizers whitelist and validate protocol slice-5 inputs', ()
     observations: false,
     adaptive: false,
     smooth: false,
-    smoothing: false
+    smoothing: false,
+    planner: false
   });
   assert.equal(economyFeaturesFromHello({ features: ['economy-foundation'] }).smooth, true);
   assert.equal(economyFeaturesFromHello({ features: ['economy-smoothing'] }).smoothing, true);
+  assert.equal(economyFeaturesFromHello({ features: ['economy-buy-planner'] }).planner, true);
+  assert.deepEqual(normalizePlanInput({}), {});
+  assert.deepEqual(normalizePlanInput(undefined), {});
+  assert.throws(() => normalizePlanInput({ state: {} }), /Unknown economy\.plan request field/);
+  assert.throws(() => normalizePlanInput({ token: 'x' }), /Unknown economy\.plan request field|credential-like/);
   assert.equal(economyUnsupportedError('smoothing').code, 'ECONOMY_SMOOTHING_UNSUPPORTED');
   assert.equal(economyUnsupportedError('foundation').code, 'ECONOMY_FOUNDATION_UNSUPPORTED');
+  assert.equal(economyUnsupportedError('planner').code, 'ECONOMY_PLANNER_UNSUPPORTED');
   const safe = safeEconomyError({ code: 'X', message: 'failed token=secret-123 Bearer abc.def' });
   assert.equal(safe.code, 'X');
   assert.doesNotMatch(safe.message, /secret-123|abc\.def/);
@@ -570,7 +578,8 @@ test('engine client foundation methods, five-minute timeouts and economy.observa
     'economy.observe',
     'economy.smooth',
     'session.smooth',
-    'economy.strategy'
+    'economy.strategy',
+    'economy.plan'
   ]) {
     assert.equal(DEFAULT_REQUEST_TIMEOUTS[method], 300000, `${method} timeout is five minutes`);
   }
@@ -583,12 +592,15 @@ test('engine client foundation methods, five-minute timeouts and economy.observa
   client.onEvent(message => events.push(message));
   try {
     const hello = await client.hello();
-    for (const feature of ['economy-foundation', 'economy-forecast', 'economy-observations', 'economy-adaptive']) {
+    for (const feature of ['economy-foundation', 'economy-forecast', 'economy-observations', 'economy-adaptive', 'economy-buy-planner']) {
       assert.ok(hello.features.includes(feature), `hello advertises ${feature}`);
     }
     const strategy = await client.economyStrategy({});
     assert.equal(strategy.defaultEstimator, 'generic-rules');
     assert.equal(EconomyShape.shapeStrategyResult(strategy).defaultEstimator, 'generic-rules');
+    const plan = await client.economyPlan({});
+    assert.equal(plan.recommendedPlanKind, 'full_buy');
+    assert.equal(EconomyShape.shapePlan(plan).selectedPlan.kind, 'full_buy');
 
     const estimate = await client.economyEstimate({ subjects: ['ownTeam', 'enemyTeam'], strategy: 'generic-rules' });
     assert.equal(estimate.estimates.length, 2);
@@ -876,10 +888,24 @@ test('service exposes foundation methods, caches observation events, dedupes in-
     observations: true,
     adaptive: true,
     smooth: true,
-    smoothing: true
+    smoothing: true,
+    planner: true
   });
 
   const strategy = await svc.economyStrategy({});
+  const plan = await svc.economyPlan({});
+  assert.equal(plan.recommendedPlanKind, 'full_buy');
+  const countPlanRequests = () =>
+    fs
+      .readFileSync(dump, 'utf8')
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line))
+      .filter(entry => entry.method === 'economy.plan').length;
+  const beforePlanConcurrent = countPlanRequests();
+  const [planA, planB] = await Promise.all([svc.economyPlan({}), svc.economyPlan({})]);
+  assert.deepEqual(planA, planB);
+  assert.equal(countPlanRequests(), beforePlanConcurrent + 1, 'identical concurrent plans share one sidecar request');
   assert.equal(strategy.defaultEstimator, 'generic-rules');
   const firstEstimate = await svc.economyEstimate({ subjects: ['ownTeam'] });
   assert.equal(firstEstimate.estimates.length, 1);
@@ -974,6 +1000,10 @@ test('service exposes foundation methods, caches observation events, dedupes in-
   t.after(() => fs.rmSync(oldSetup.dir, { recursive: true, force: true }));
   await oldSetup.svc.start();
   assert.equal(oldSetup.svc.getStatus().economyFeatures.foundation, false);
+  await assert.rejects(
+    () => oldSetup.svc.economyPlan({}),
+    error => error.code === 'ECONOMY_PLANNER_UNSUPPORTED'
+  );
   await assert.rejects(
     () => oldSetup.svc.economyEstimate({}),
     error => error.code === 'ECONOMY_FOUNDATION_UNSUPPORTED'
@@ -1092,6 +1122,10 @@ test('foundation IPC registrar validates inputs and preload/main expose the chan
       calls.push(['strategy', input]);
       return { defaultEstimator: 'generic-rules' };
     },
+    economyPlan: async input => {
+      calls.push(['plan', input]);
+      return { recommendedPlanKind: 'full_buy', plans: [] };
+    },
     economyEstimate: async input => {
       calls.push(['estimate', input]);
       return { estimates: [] };
@@ -1118,6 +1152,7 @@ test('foundation IPC registrar validates inputs and preload/main expose the chan
     'economyLive:estimate',
     'economyLive:forecast',
     'economyLive:observe',
+    'economyLive:plan',
     'economyLive:sessionSmooth',
     'economyLive:smooth',
     'economyLive:strategy',
@@ -1125,6 +1160,7 @@ test('foundation IPC registrar validates inputs and preload/main expose the chan
   ]);
   assert.deepEqual(await channels.get('economyLive:visionStatus')(), { available: false, provider: 'stub', capabilities: [] });
   await channels.get('economyLive:strategy')({});
+  assert.deepEqual(await channels.get('economyLive:plan')({}), { recommendedPlanKind: 'full_buy', plans: [] });
   await channels.get('economyLive:estimate')({ subjects: ['ownTeam'], options: { particles: 64 } });
   await channels.get('economyLive:forecast')({ subjects: ['ownTeam'], options: { horizon: 2, includeNextBuy: true } });
   await channels.get('economyLive:observe')(sampleScoreboardBatch);
@@ -1140,12 +1176,12 @@ test('foundation IPC registrar validates inputs and preload/main expose the chan
   });
   assert.deepEqual(
     calls.map(call => call[0]),
-    ['visionStatus', 'strategy', 'estimate', 'forecast', 'observe', 'smooth', 'sessionSmooth']
+    ['visionStatus', 'strategy', 'plan', 'estimate', 'forecast', 'observe', 'smooth', 'sessionSmooth']
   );
-  assert.deepEqual(calls[2][1], { subjects: ['ownTeam'], options: { particles: 64 } });
-  assert.equal(calls[4][1].batches[0].batchId, 'ui-test-batch-1');
-  assert.equal(calls[5][1].rounds[0].round, 5);
-  assert.deepEqual(calls[6][1], {
+  assert.deepEqual(calls[3][1], { subjects: ['ownTeam'], options: { particles: 64 } });
+  assert.equal(calls[5][1].batches[0].batchId, 'ui-test-batch-1');
+  assert.equal(calls[6][1].rounds[0].round, 5);
+  assert.deepEqual(calls[7][1], {
     sessionId: 'sess-1',
     side: 'CT',
     rounds: { from: 1, to: 2 },
@@ -1153,6 +1189,7 @@ test('foundation IPC registrar validates inputs and preload/main expose the chan
     config: { useIntervalCalibration: true }
   });
   const before = calls.length;
+  await assert.rejects(async () => channels.get('economyLive:plan')({ state: {} }), /Unknown economy\.plan request field/);
   await assert.rejects(async () => channels.get('economyLive:estimate')({ subjects: ['bogus'] }), /invalid subject string/);
   await assert.rejects(async () => channels.get('economyLive:forecast')({ options: { horizon: 9 } }), /horizon must be between/);
   await assert.rejects(async () => channels.get('economyLive:observe')({}), /at least one observation batch/);
@@ -1173,6 +1210,7 @@ test('foundation IPC registrar validates inputs and preload/main expose the chan
   for (const pattern of [
     /economyLiveVisionStatus: \(\) => call\('economyLive:visionStatus'\)/,
     /economyLiveStrategy: input => call\('economyLive:strategy', input \|\| \{\}\)/,
+    /economyLivePlan: \(\) => call\('economyLive:plan', \{\}\)/,
     /economyLiveEstimate: input => call\('economyLive:estimate', input \|\| \{\}\)/,
     /economyLiveForecast: input => call\('economyLive:forecast', input \|\| \{\}\)/,
     /economyLiveObserve: input => call\('economyLive:observe', input \|\| \{\}\)/,
@@ -1211,6 +1249,7 @@ test('foundation IPC registrar validates inputs and preload/main expose the chan
   for (const name of [
     'economyLiveVisionStatus',
     'economyLiveStrategy',
+    'economyLivePlan',
     'economyLiveEstimate',
     'economyLiveForecast',
     'economyLiveObserve',
@@ -1222,6 +1261,7 @@ test('foundation IPC registrar validates inputs and preload/main expose the chan
   }
   await exposed.economyLiveVisionStatus();
   await exposed.economyLiveStrategy({});
+  await exposed.economyLivePlan();
   await exposed.economyLiveEstimate({ subjects: ['ownTeam'] });
   await exposed.economyLiveForecast({ options: { horizon: 1 } });
   await exposed.economyLiveObserve(sampleScoreboardBatch);
@@ -1233,6 +1273,7 @@ test('foundation IPC registrar validates inputs and preload/main expose the chan
     [
       'economyLive:visionStatus',
       'economyLive:strategy',
+      'economyLive:plan',
       'economyLive:estimate',
       'economyLive:forecast',
       'economyLive:observe',

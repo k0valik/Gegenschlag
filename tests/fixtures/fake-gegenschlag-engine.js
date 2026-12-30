@@ -173,7 +173,7 @@ if (process.env.FAKE_GEGENSCHLAG_OVERRIDES_FILE) {
 function featureList() {
   return (
     process.env.FAKE_GEGENSCHLAG_FEATURES ||
-    'gsi,sessions,economy-ledger,suggestions,manual-overrides,vision-stub,rules-parity,replay-frames,enemy-priors,calibration,enemy-economy,obs-capture,economy-foundation,economy-forecast,economy-observations,economy-adaptive,economy-smoothing,vision-local-runtime'
+    'gsi,sessions,economy-ledger,suggestions,manual-overrides,vision-stub,rules-parity,replay-frames,enemy-priors,calibration,enemy-economy,obs-capture,economy-foundation,economy-forecast,economy-observations,economy-adaptive,economy-smoothing,economy-buy-planner,vision-local-runtime'
   )
     .split(',')
     .map(item => item.trim())
@@ -896,6 +896,73 @@ function buildForecastResult(params, sessionId) {
       unknowns: [],
       versions: strategyVersions('scenario-rules')
     }
+  };
+}
+
+function planResult() {
+  const projection = scenario => ({
+    scenario,
+    outcome: scenario === 'win' ? 'win' : 'loss',
+    nextRound: 6,
+    nextRoundIsHalfStart: false,
+    players: [],
+    totalNextCash: scenario === 'win' ? 18000 : 12000,
+    totalRetainedEquipmentValue: scenario === 'win' ? 6000 : 0,
+    totalReadiness: scenario === 'win' ? 24000 : 12000,
+    fullBuyReadyPlayers: scenario === 'win' ? 3 : 1,
+    assumptions: []
+  });
+  return {
+    version: 'team-buy-planner-2025.12.1',
+    rulesetVersion: 'cs2-2025.12',
+    priceTableVersion: 'cs2-prices-2025.12',
+    side: 'CT',
+    round: 5,
+    nextRound: 6,
+    nextRoundIsHalfStart: false,
+    recommendedPlanId: 'full_buy',
+    recommendedPlanKind: 'full_buy',
+    recommendationConfidence: 'inferred',
+    coverage: { teamSize: 5, knownPlayers: 1, knownCashPlayers: 1, unknownSlots: 4, partial: true, sideKnown: true },
+    plans: [
+      {
+        planId: 'full_buy',
+        kind: 'full_buy',
+        title: 'Full buy',
+        selected: true,
+        feasibility: { status: 'feasible', shortfall: 0, reasons: [] },
+        players: [],
+        donations: [],
+        totalSpend: 5600,
+        startingEquipmentValue: 0,
+        finalEquipmentValue: 5600,
+        currentStrength: 1,
+        projections: [projection('conservative_loss'), projection('expected_loss'), projection('win')],
+        score: { currentStrengthTotal: 1, futureReadinessTotal: 0.5, currentComponent: 1.5, futureComponent: 0.5, total: 2 },
+        explanations: ['Recommended Full buy: highest feasible deterministic score.'],
+        caveats: ['partial team coverage']
+      },
+      {
+        planId: 'eco',
+        kind: 'eco',
+        title: 'Eco / save',
+        selected: false,
+        feasibility: { status: 'feasible', shortfall: 0, reasons: [] },
+        players: [],
+        donations: [],
+        totalSpend: 0,
+        currentStrength: 0,
+        score: { total: 1 },
+        explanations: [],
+        caveats: [],
+        comparison: { selectedPlanId: 'full_buy', scoreDelta: -1, explanation: 'Eco scores lower' }
+      }
+    ],
+    explanations: ['Recommended Full buy (score 2.00, spend $5600).'],
+    caveats: ['partial team coverage: 1 known player, 4 unknown slots'],
+    assumptions: ['deterministic planner baseline'],
+    ruleNotes: [],
+    secondDropMarginal: null
   };
 }
 
@@ -4162,6 +4229,18 @@ function handleLine(line) {
       return;
     }
     ok(id, strategyResult());
+    return;
+  }
+  if (method === 'economy.plan') {
+    if (!hasFeature('economy-buy-planner')) {
+      fail(id, 'UNKNOWN_METHOD', `Unknown method: ${method}`);
+      return;
+    }
+    if (!hasSession && !(params && (params.state || params.teamEconomy))) {
+      fail(id, 'INVALID_REQUEST', 'no active session; provide state/teamEconomy or wait for a GSI payload');
+      return;
+    }
+    ok(id, planResult());
     return;
   }
   if (method === 'economy.estimate' || method === 'economy.forecast' || method === 'economy.observe') {

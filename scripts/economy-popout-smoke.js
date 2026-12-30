@@ -62,6 +62,8 @@ function loadFixture() {
       captureStatus = { ...captureStatus, lastFrame: captureFrame, framesCaptured: 1, framesEvicted: 0, framesSkipped: 0 };
     }
   }
+  let estimateResult = null;
+  let forecastResult = null;
   const slice5Path = path.join(path.dirname(fixturePath), 'slice5.jsonl');
   if (fs.existsSync(slice5Path)) {
     const lines5 = fs
@@ -73,6 +75,8 @@ function loadFixture() {
     const estimate = s5(3);
     const forecast = s5(4);
     const observe = s5(5);
+    estimateResult = estimate || null;
+    forecastResult = forecast || null;
     if (estimate?.estimates) snapshot.economyEstimates = estimate.estimates;
     if (forecast?.forecasts) snapshot.economyForecasts = forecast.forecasts;
     if (observe?.summary) snapshot.economyObservations = observe.summary;
@@ -82,7 +86,26 @@ function loadFixture() {
   const iteration4Path = path.join(root, 'tests', 'fixtures', 'gegenschlag-iteration4', 'fixtures.json');
   if (fs.existsSync(iteration4Path)) {
     const iteration4 = JSON.parse(fs.readFileSync(iteration4Path, 'utf8'));
-    if (iteration4.calibratedForecastResult?.forecasts) snapshot.economyForecasts = iteration4.calibratedForecastResult.forecasts;
+    if (iteration4.calibratedForecastResult) {
+      forecastResult = iteration4.calibratedForecastResult;
+      if (iteration4.calibratedForecastResult.forecasts) snapshot.economyForecasts = iteration4.calibratedForecastResult.forecasts;
+    }
+  }
+  const planFixture = path.resolve(
+    process.env.DEMOLAB_ECONOMY_PLAN_FIXTURE || path.join(root, 'tests', 'fixtures', 'gegenschlag-economy', 'plan-two-drop.json')
+  );
+  let planResult = null;
+  if (fs.existsSync(planFixture)) {
+    try {
+      planResult = JSON.parse(fs.readFileSync(planFixture, 'utf8'));
+    } catch {
+      planResult = null;
+    }
+  }
+  if (snapshot.gsi && typeof snapshot.gsi === 'object') {
+    snapshot.gsi.lastPayloadAtMs = Date.now() - 2500;
+    snapshot.gsi.payloadAgeMs = 2500;
+    snapshot.gsi.connected = true;
   }
   const status = {
     phase: 'running',
@@ -110,10 +133,19 @@ function loadFixture() {
         'economy-forecast',
         'economy-observations',
         'economy-adaptive',
-        'economy-smoothing'
+        'economy-smoothing',
+        ...(planResult ? ['economy-buy-planner'] : [])
       ]
     },
-    economyFeatures: { foundation: true, forecast: true, observations: true, adaptive: true, smooth: true, smoothing: true },
+    economyFeatures: {
+      foundation: true,
+      forecast: true,
+      observations: true,
+      adaptive: true,
+      smooth: true,
+      smoothing: true,
+      planner: !!planResult
+    },
     vision: { available: false, provider: 'stub', capabilities: [] },
     engine: {
       engineVersion: snapshot.engineVersion,
@@ -146,7 +178,19 @@ function loadFixture() {
     snapshotAtMs: snapshot.atMs,
     sessionId: snapshot.sessionId
   };
-  return { snapshot, replay, sessions, status, captureStatus, capturePreflight, captureFrame, captureImage };
+  return {
+    snapshot,
+    replay,
+    sessions,
+    status,
+    captureStatus,
+    capturePreflight,
+    captureFrame,
+    captureImage,
+    planResult,
+    estimateResult,
+    forecastResult
+  };
 }
 
 async function waitForText(win, needles, timeoutMs = 15000) {
@@ -169,7 +213,8 @@ async function main() {
   fs.rmSync(userDataDir, { recursive: true, force: true });
   fs.mkdirSync(userDataDir, { recursive: true });
   app.setPath('userData', userDataDir);
-  const { snapshot, status, sessions, captureStatus, capturePreflight, captureFrame, captureImage } = loadFixture();
+  const { snapshot, status, sessions, captureStatus, capturePreflight, captureFrame, planResult, estimateResult, forecastResult } =
+    loadFixture();
   const logs = [];
   const emits = [];
   const captureCalls = [];
@@ -190,6 +235,9 @@ async function main() {
     handle('economyLive:status', () => status);
     handle('economyLive:start', () => status);
     handle('economyLive:getState', () => snapshot);
+    handle('economyLive:plan', () => planResult);
+    handle('economyLive:estimate', () => estimateResult);
+    handle('economyLive:forecast', () => forecastResult);
     handle('economyLive:sessionList', () => sessions);
     handle('economyLive:popoutState', () => popout.getState());
     handle('economyLive:popout', input => popout.handle(input));
@@ -249,89 +297,54 @@ async function main() {
       if (!win.webContents.isLoading()) resolve();
       else win.webContents.once('did-finish-load', resolve);
     });
-    const text = await waitForText(win, [
+    const companionChecks = [
       'Economy',
-      'Live',
       'Pinned',
-      'Live local state',
-      'Dust2',
-      'Actual loadout',
-      'Affordability',
-      'OBS capture',
-      'Format / width',
-      '#1',
-      'Trigger',
-      'Timed',
-      'GSI corr.',
-      'Within tolerance',
-      'Local OBS display capture only',
-      'Teams',
-      'Teams',
-      'Team force / save guidance',
-      'Prior buy',
-      'Inferred/manual feeds calculations',
-      'Generic estimates & forecast',
-      'Causal forecasts & scenarios',
-      'Outcome model',
-      'future-outcome-2025.12.2',
-      'Outcome class probabilities',
-      'Calibrated outcome model probabilities',
-      'Adaptive policy',
-      'Saved-session post-match smoothing runs from the main Economy page (deterministic, read-only, non-causal).',
-      'Unknowns & warnings',
+      'Sidecar live',
+      'GSI live',
+      'OBS live',
+      'Tracking live',
+      'Enemy potential buy',
+      'Force-buy threat',
+      'Your recommended buy',
+      'Two-drop force',
+      'Weapon drops',
+      'You → Cara',
+      'Next-round outlook',
+      '$26,850',
+      'Live estimates & forecast',
+      'Your live state',
       'exclusive fullscreen'
-    ]);
+    ];
+    const text = await waitForText(win, companionChecks);
     if (/\bError\b/.test(text) && !/No errors/.test(text)) {
-      // Surface any renderer error text early instead of claiming success.
       const banner = await win.webContents.executeJavaScript('document.querySelector(".pop-err")?.textContent || ""');
       if (banner) throw new Error(`pop-out rendered an error banner: ${banner}`);
     }
-    const hasCapturePreview = await win.webContents.executeJavaScript(
-      'Boolean(document.querySelector("img.pop-capture-img")) && (document.querySelector("img.pop-capture-img")?.naturalWidth || 0) > 0'
-    );
-    if (!hasCapturePreview) throw new Error('pop-out capture preview image did not load');
-    const clickCaptureButton = async label =>
-      win.webContents.executeJavaScript(
-        `[...document.querySelectorAll(".pop-capture-actions .pop-btn")].find(b => b.textContent.trim() === ${JSON.stringify(label)})?.click(); Boolean(true)`
-      );
-    await clickCaptureButton('Preflight');
-    await sleep(350);
-    if (!captureCalls.includes('preflight')) throw new Error('pop-out capture preflight action did not reach main');
-    const confirmAction = async () => {
-      const confirmVisible = await win.webContents.executeJavaScript('Boolean(document.querySelector(".pop-confirm"))');
-      if (!confirmVisible) throw new Error('pop-out capture action did not ask for confirmation');
-      await win.webContents.executeJavaScript(
-        '[...document.querySelectorAll(".pop-confirm .pop-btn")].find(b => b.textContent.trim() === "Confirm")?.click(); Boolean(true)'
-      );
-    };
-    await clickCaptureButton('Stop');
-    await sleep(200);
-    await confirmAction();
-    await sleep(350);
-    if (!captureCalls.includes('stop')) throw new Error('pop-out confirmed stop did not reach main');
-    await clickCaptureButton('Start');
-    await sleep(200);
-    await confirmAction();
-    await sleep(350);
-    if (!captureCalls.includes('start')) throw new Error('pop-out confirmed start did not reach main');
-    await clickCaptureButton('Shot');
-    await sleep(200);
-    await confirmAction();
-    await sleep(500);
-    if (!captureCalls.includes('screenshot')) throw new Error('pop-out confirmed screenshot did not reach main');
+    for (const omitted of [
+      'OBS capture',
+      'Generic estimates & forecast',
+      'Unknowns & warnings',
+      'Config & setup',
+      'Developer & diagnostics'
+    ]) {
+      if (text.includes(omitted)) throw new Error(`compact pop-out unexpectedly rendered developer surface: ${omitted}`);
+    }
+    const captureControlsAbsent = await win.webContents.executeJavaScript('Boolean(!document.querySelector(".pop-capture-card"))');
+    if (!captureControlsAbsent) throw new Error('pop-out unexpectedly rendered capture developer controls');
     const initialBounds = win.getBounds();
     const initialAlwaysOnTop = win.isAlwaysOnTop();
     const popoutFile = path.join(userDataDir, 'economy-popout.json');
-    const initialPrefs = JSON.parse(fs.readFileSync(popoutFile, 'utf8'));
+    const initialPrefs = fs.existsSync(popoutFile) ? JSON.parse(fs.readFileSync(popoutFile, 'utf8')) : null;
 
-    const targetBounds = { x: initialBounds.x + 40, y: initialBounds.y + 30, width: 480, height: 620 };
+    const targetBounds = { x: initialBounds.x + 40, y: initialBounds.y + 30, width: 480, height: 720 };
     win.setBounds(targetBounds);
     await sleep(500);
     popout.handle('close');
     await sleep(250);
     const closedPrefs = JSON.parse(fs.readFileSync(popoutFile, 'utf8'));
     const persistedBounds = closedPrefs.bounds;
-    if (persistedBounds.width !== 480 || persistedBounds.height !== 620) {
+    if (persistedBounds.width !== 480 || persistedBounds.height !== 720) {
       throw new Error(`bounds were not persisted: ${JSON.stringify(persistedBounds)}`);
     }
 
@@ -341,16 +354,9 @@ async function main() {
       if (!win2.webContents.isLoading()) resolve();
       else win2.webContents.once('did-finish-load', resolve);
     });
-    await waitForText(win2, [
-      'Live local state',
-      'OBS capture',
-      'GSI corr.',
-      'Team force / save guidance',
-      'Generic estimates & forecast',
-      'Outcome model'
-    ]);
+    await waitForText(win2, ['Your recommended buy', 'Two-drop force', 'Weapon drops', 'Live estimates & forecast']);
     const reopenedBounds = win2.getBounds();
-    if (reopenedBounds.width !== 480 || reopenedBounds.height !== 620) {
+    if (reopenedBounds.width !== 480 || reopenedBounds.height !== 720) {
       throw new Error(`reopened pop-out did not restore bounds: ${JSON.stringify(reopenedBounds)}`);
     }
     const alwaysOnTopAfterReopen = win2.isAlwaysOnTop();
@@ -379,18 +385,8 @@ async function main() {
     }
     const image = await win2.webContents.capturePage();
     fs.writeFileSync(screenshotFile, image.toPNG());
-    const foundationScreenshotFile = path.join(outDir, 'popout-foundation.png');
-    let foundationRendered = false;
-    try {
-      foundationRendered = await win2.webContents.executeJavaScript(
-        'const card = document.querySelector(".pop-foundation-card"); if (card) card.scrollIntoView({ block: "start" }); Boolean(card)'
-      );
-      if (foundationRendered) {
-        await sleep(300);
-        const foundationImage = await win2.webContents.capturePage();
-        fs.writeFileSync(foundationScreenshotFile, foundationImage.toPNG());
-      }
-    } catch {}
+    const foundationScreenshotFile = null;
+    const foundationRendered = false;
     const evidence = {
       ok: true,
       platform: process.platform,
@@ -415,42 +411,10 @@ async function main() {
         afterUnpin: { state: afterUnpinState, native: afterUnpinNative, buttonText: pinTextAfter },
         afterRepin: { state: afterRepinState, native: afterRepinNative }
       },
-      domChecks: [
-        'Economy',
-        'Live',
-        'Pinned',
-        'Live local state',
-        'Dust2',
-        'Actual loadout',
-        'Affordability',
-        'OBS capture',
-        'Format / width',
-        '#1',
-        'Trigger',
-        'Timed',
-        'GSI corr.',
-        'Within tolerance',
-        'Local OBS display capture only',
-        'Team force / save guidance',
-        'Prior buy',
-        'Inferred/manual feeds calculations',
-        'Generic estimates & forecast',
-        'Causal forecasts & scenarios',
-        'Outcome model',
-        'future-outcome-2025.12.2',
-        'Outcome class probabilities',
-        'Calibrated outcome model probabilities',
-        'Adaptive policy',
-        'Unknowns & warnings',
-        'exclusive fullscreen'
-      ],
+      domChecks: companionChecks,
       capture: {
-        previewLoaded: hasCapturePreview,
-        calls: captureCalls,
-        preflightConfirmed: captureCalls.includes('preflight'),
-        stopConfirmed: captureCalls.includes('stop'),
-        startConfirmed: captureCalls.includes('start'),
-        screenshotConfirmed: captureCalls.includes('screenshot')
+        statusPillVisible: text.includes('OBS live'),
+        captureControlsAbsent
       },
       screenshot: path.relative(root, screenshotFile),
       foundationScreenshot: foundationRendered ? path.relative(root, foundationScreenshotFile) : null,
@@ -460,7 +424,7 @@ async function main() {
     };
     fs.writeFileSync(evidenceFile, `${JSON.stringify(evidence, null, 2)}\n`);
     console.log(
-      `PASS electron pop-out smoke (alwaysOnTop native + pin toggle, bounds 480x620 persisted/reopened, screenshot ${path.basename(screenshotFile)})`
+      `PASS electron pop-out smoke (alwaysOnTop native + pin toggle, bounds 480x720 persisted/reopened, screenshot ${path.basename(screenshotFile)})`
     );
     popout.destroy();
     win2.destroy();
