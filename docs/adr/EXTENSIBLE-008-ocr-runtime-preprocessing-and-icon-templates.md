@@ -29,10 +29,11 @@ development setup:
   icon pixels bleed into name bounding boxes, causing OCR name errors. The game's actual killfeed
   icon assets are available inside installed CS2 VPK files and could be extracted locally as
   normalized templates/classifiers.
-- Name colors carry team/side information (commonly blue-ish vs red/other, depending on
-  theme/settings/colorblind options and whether the local player is looking at own vs enemy
-  team), but color should be calibrated from known local player/GSI/roster context rather than
-  hardcoded RGB.
+- Name colors carry **CT/T side** information, not friend/enemy directly; actual colors depend
+  on theme/settings/colorblind modes and player-specific HUD colours (Valve's Player Color/Team ID
+  settings can produce more than two colours). Own kills/deaths also have distinctive row styling
+  (e.g. red ring/dark red background). Colour must be calibrated from known local player/GSI side
+  and roster context rather than hardcoded RGB or blue=own/red=enemy.
 
 ## Decision (provisional)
 
@@ -41,6 +42,9 @@ development setup:
 - Use **Alibaba MNN** as the initial OCR/vision runtime candidate (provisional; keep a clean
   engine/backend seam so another runtime or model set can replace it if performance, platform
   support, packaging or licensing requires).
+- **A neural text detector is not required in the hot path.** The killfeed is a fixed HUD element;
+  crop→find rows→match icons→cut names→recognize can rely on fixed layout + CV/icon templates,
+  with PP-OCR detection reserved as optional comparison/fallback. See §7.
 - Load detection and recognition models once per engine/session and keep them resident to avoid
   repeated load/unload overhead. Keep the runtime/backend/model versions in every observation.
 - Device selection is per-machine/configurable:
@@ -140,13 +144,17 @@ assist/death indicators, etc.) are mixed into rows and can pollute OCR name boxe
 - Extract text/name color samples per name region (e.g. average/median in a robust color space,
   ignoring background/outline/anti-aliasing and compression artifacts). Store raw samples plus
   derived color class/palette cluster and confidence.
-- Treat color as an additional team/side **feature**, not hard truth. Common UI defaults (e.g.
-  blue-ish own team vs red-ish enemy) can be priors, but actual colors depend on theme, HUD
-  settings, colorblind mode, local-player highlighting, killfeed row styling and side/half swap.
-- Calibrate color→team/side using known local player/GSI side or known teammate/roster/scoreboard
-  context; if the local player/known names never appear in the killfeed, learn the two color
-  clusters and keep side mapping unresolved until anchored. On halftime/OT, side/color mapping
-  changes even though match team identity persists (ADR-004).
+- Treat color as an additional **CT/T side** feature, not friend/enemy truth and not a hard
+  two-colour classification. Theme/HUD settings, colorblind mode, player-specific colours/Team ID
+  settings, local-player highlighting, killfeed row styling (own kills can get a red ring, own
+  deaths a dark red background) and side/half swaps all affect appearance.
+- Sample only bright text pixels (avoid outlines/background/anti-aliasing) and maintain per-player
+  visual-colour observations (`PlayerVisualIdentity`). Calibrate colour→side using known local
+  player/GSI side or known teammate/roster/scoreboard context; derive friend/enemy from local
+  team vs the colour's CT/T side. If local player/known names never appear in killfeed, learn
+  color clusters but keep side mapping unresolved until anchored. Flag OCR/colour/roster conflicts
+  for reconciliation instead of accepting silently. On halftime/OT, side-colour mapping changes
+  though team identity persists (ADR-004).
 - Use color to disambiguate side/alias matching and as evidence in player map/team sections,
   while keeping unresolved/low-confidence colors explicit. Preserve raw color samples so theme/
   colorblind calibration can improve later without re-capturing.
@@ -169,6 +177,153 @@ assist/death indicators, etc.) are mixed into rows and can pollute OCR name boxe
   evidence can degrade gracefully (CPU backend, killfeed names only, fewer icon fields) with a
   visible health warning, rather than blocking the app.
 
+### 7. Refined implementation notes: fixed-layout recognition-only pipeline, PP-OCRv6 and benchmarks
+
+These notes refine §§1–6 based on follow-up model/architecture discussion; model/backend choices
+remain provisional.
+
+#### Fixed-layout pipeline without a neural detector in the hot path
+
+**crop → find rows → match icons → cut out names → recognise**
+
+- CS2's killfeed is a fixed HUD element; layout/timing/colours are partly defined in the game's
+  `huddeathnotice` HUD resources. Those can be inspected locally as reference (do not commit Valve
+  assets or assume the layout is identical across all HUD scales/themes).
+- Event detection and text detection are different problems. Use cheap CV row/changed-region
+  detection for event detection; keep PP-OCR's neural text detector optional as a fallback when
+  programmatic row/name segmentation is uncertain, and as a comparison benchmark (Small/Medium),
+  not in the normal hot path.
+- Row lifetime observed around ~5 s normally and ~7.5 s when the local player is involved; rows
+  slide upward as older rows leave. Treat these as tunable/game-setting-dependent observations,
+  not universal constants. Track rows by visual/content fingerprint, not fixed vertical slot.
+- A row candidate is not yet a kill event: detect candidate rows, fingerprints, icon matches and
+  name regions; compare with previously seen rows across snapshots before emitting evidence.
+- Assister rows can be split at a template-matched `+` icon. Icon matching must also deal with
+  weapon lookalikes (e.g. M4A4 vs M4A1-S): a close top-two match should lower confidence.
+- Own kill rows (red ring) / own death rows (dark red background) can help anchor the local
+  player/row styling and validate colour/name recognition, while respecting theme/colourblind
+  variability.
+
+#### Recognition: PP-OCRv6, name strips, caching and model tiers
+
+- Runtime candidate: **PP-OCRv6** models on MNN; **RapidOCR** supports PP-OCRv6 models in MNN
+  format and is a useful prototype/integration benchmark. Evaluate RapidOCR vs native MNN bindings
+  vs a small dedicated OCR runtime process; avoid embedding a large Python runtime in the final
+  Electron distribution if a native path works. Keep a narrow `OcrEngine` interface
+  (`initialize`, `recognize_batch`, `backend_info`, `shutdown`) so MNN/ONNX Runtime/OpenVINO or
+  model changes do not rewrite the killfeed pipeline; expose the actual active backend (no silent
+  CPU fallback misreported as GPU).
+- Run **recognition only** on tightly cropped name strips: consistent small padding, resize crop
+  to recognizer height (~48 px is a starting point) preserving aspect ratio, pad width; group into
+  a few fixed width buckets to avoid GPU backend re-tuning; batch multiple new rows/name strips
+  per request. Do not send the entire killfeed/full frame to OCR.
+- Preserve raw OCR text/confidence/crop bounds/model/backend separately from player resolution;
+  fuzzy matching/roster constraints never rewrite raw OCR output. Use the known roster/aliases as
+  a secondary validation vocabulary, while still allowing unknown names.
+- Cache each known player's rendered name crop/image; once the ten names are known, image
+  matching can replace many OCR calls. Invalidate/segmentation-key cache on theme/HUD/colour/side/
+  resolution/model changes; test whether cached name images generalize across varying row styles.
+- Model tiers: PP-OCRv6 **Small** (roughly 9.6 MB detection + 20.4 MB recognition in published
+  model tables) is the initial recognition choice; **Medium** (roughly 59.4 MB + 73.3 MB) is a
+  candidate second-stage rerun for ambiguous/low-confidence crops or benchmark alternative.
+  Published benchmarks are not CS2 HUD accuracy measurements. Start Small and benchmark; keep
+  Medium optional rather than always loading both. Models are small enough that VRAM capacity is
+  rarely the main constraint — contention/game impact is.
+- Language/name coverage caveat: PP-OCRv6 tier dictionaries/supported languages vary (Latin/
+  Chinese/Japanese etc.; Cyrillic is not reliably covered by the official v6 models noted so far).
+  There are community v6 Cyrillic fine-tunes/ONNX exports that would need conversion to MNN and
+  validation on killfeed crops. Gaming names include clan tags, Unicode, emoji, lookalikes and
+  non-dictionary strings; build a small real-name/non-sensitive dataset and test. If accuracy is
+  poor, fine-tune on synthetic killfeed rows rendered with the game font/icons.
+- Try CPU first on one low-priority thread as a baseline for short name strips, and compare with
+  asynchronous on-demand GPU inference; PP-OCRv6 preprocessing and CTC/dictionary decoding also
+  consume CPU even when neural inference is on GPU.
+
+#### Capture source, viewport and calibration
+
+- Prefer capturing the **game source / native viewport at sufficient resolution**, not an OBS
+  canvas/frame that has already been downscaled (e.g. a 1280×720 OBS image loses detail for
+  1440p/4K names/icons). If relying on OBS WebSocket `GetSourceScreenshot`, account for image
+  encoding CPU cost and avoid full-frame requests when only an ROI/probe is needed; configure OBS
+  output/source resolution accordingly or evaluate a native capture path while keeping the
+  no-game-injection boundary.
+- Identify the actual **CS2 viewport rectangle** inside the captured image (letterboxing, window
+  borders, windowed offset, ultrawide content). Coordinate normalization must be separate from
+  image resampling: define normalized top-right ROI anchors relative to the viewport; crop first,
+  then scale the crop by frame height to its 1080p-equivalent size. Handle stretched 4:3 rather
+  than assuming 16:9; never upscale the whole 720p frame.
+- CS2 `hud_scaling`/safe-zone settings mean relative coordinates alone may not produce identical
+  killfeed geometry. Do a small once-per-machine/resolution calibration: detect viewport/aspect,
+  search for known icon/template anchors around the expected top-right region at several scales,
+  refine ROI boundaries, and save a versioned `CaptureProfile` (resolution, viewport, aspect,
+  killfeed ROI, calibration confidence, HUD-scale assumptions). Invalidate/recapture on
+  resolution/viewport/HUD changes; support multiple profiles (fullscreen/windowed).
+- Two image paths: **detection path** = ROI → grayscale/aggressive downscale/change stats;
+  **recognition path** = original-resolution ROI → row/icon/name crops resized only to model
+  input requirements. This preserves small 720p/1440p text detail without making recognition scan
+  huge 4K frames.
+
+#### Cheap detector, ring buffer and batching
+
+- Start cheap ROI change detection around **4 Hz (250 ms)** rather than 1–3 s; measure 2 Hz on
+  low-end machines and adapt upward on rapid changes. Use frame differencing/changed-pixel ratio,
+  row occupancy bands, row-shaped plate/border hints, icon template matches and temporal
+  consistency. Lean toward triggering: false alarms are cheap, lost kills are expensive.
+- Keep a small ring buffer of recent ROI/row snapshots to recover intermediate feed states and
+  process delayed/burst recognition; preserve candidate rows/fingerprints and previous observation
+  links before emitting normalized kill events.
+- Row segmentation returns candidate rows; new rows/name crops are batched for recognition (one
+  batch per multi-kill snapshot rather than full detection+recognition per row). Already-seen
+  unchanged rows are not re-OCR'd unless corroboration/refresh is needed.
+
+#### VPK icon extraction details
+
+- Locate candidate assets under VPK paths such as `icons/equipment/` and `hud/deathnotice/`; not
+  all icons may be plain PNGs (materials/resources/fonts/vector formats), so inspect/extract using
+  a Source 2 asset tool or local screenshot-derived template fallback. Extract/cache locally from
+  the installed game (licensing/versioning), never commit Valve assets.
+- Use multi-scale/masked/grayscale normalized correlation or lightweight icon classifier; handle
+  anti-aliasing/HUD scaling/motion; ambiguous icon matches lower confidence; icons both classify
+  weapon/modifiers and delimit name-region boundaries (preventing icon-into-name OCR leakage).
+  If programmatic segmentation fails, fall back to optional PP-OCR detector and intersect/reject
+  boxes overlapping known icon regions.
+
+#### Hardware/backend benchmark strategy
+
+- MNN supports CPU/CUDA/Vulkan/OpenCL/Metal, but backend availability/performance differs.
+  GTX 1080 is Pascal (no Tensor Cores); CUDA 13 drops Pascal, so use CUDA 12, Vulkan, OpenCL or
+  CPU as supported/tested. MNN CUDA is not default-enabled (`MNN_CUDA=ON` build + shared/runtime
+  setup); avoid one generic MNN binary assuming all machines/backends; detect capabilities and
+  expose actual active backend/device. Warm up/init models at app start (not mid-match).
+- Because short strips are light, compare CPU (1–2 threads, low priority) vs GPU async; do not let
+  OCR consume all cores or GPU continuously. Measure **game frame times / 1% lows** (e.g.
+  PresentMon/ETW/other local tooling) alongside OCR P50/P95 latency, warm/init time, CPU/GPU
+  utilisation, VRAM/RAM; a fast GPU pass that causes mid-fight stutter is worse than CPU.
+- Benchmark matrix: model tier (Small/Medium, optional detector/no detector) × backend
+  (CPU/CUDA/Vulkan/OpenCL where available) × representative machines/resolutions 720p–4K,
+  HUD scales, capture methods, single/multi/stacked killfeeds, short/long/Unicode names, weapon
+  and modifier icons, transition/partial rows. Score detection precision/recall, killer/victim/
+  weapon accuracy, character error rate, duplicate/missed event rate, and economy/inventory
+  reconstruction separately (ADR-007).
+- Build first: capture screenshots at each friend's actual settings; get viewport/ROI calibration,
+  row finding, icon matching and name-strip extraction working with **no OCR**; validate the fixed
+  layout, then add PP-OCRv6 Small recognition, optional Medium/second-stage/detector fallbacks,
+  then run backend benchmarks. Recognition only needs to keep up with new kill events, not FPS.
+
+#### Additional open questions
+
+- Does the fixed-layout/icon-template approach hold across all friends' HUD scale/aspect/theme/
+  colourblind settings, or which cases require the optional detector fallback?
+- Can we capture native/source-resolution game frames without violating the no-injection
+  boundary and without OBS WebSocket full-frame encode overhead? What is the cross-platform
+  (Windows/Linux Wayland/X11) capture path?
+- How well does image-cache matching recognize repeated player names under side/colour/highlight
+  changes, and when must OCR rerun?
+- Which PP-OCRv6 tier/model/dictionary or community Cyrillic fine-tune is required for friends'
+  names, and what synthetic/labelled dataset is needed?
+- Can RapidOCR be used only for prototyping, or is its MNN integration suitable for production
+  packaging vs native Rust/Go/process binding?
+
 ## Alternatives considered
 
 - **Everything OCR/CPU only.** Could be simplest/portable, but may be too slow on CPU-hungry
@@ -182,8 +337,15 @@ assist/death indicators, etc.) are mixed into rows and can pollute OCR name boxe
 - **One big OCR model per killfeed snapshot with no prefilter.** Wasteful when no killfeed/
   scoreboard is visible and harder to keep responsive; keep cheap gate + resident detector +
   decoupled recognizer.
-- **Hardcode blue=own/red=enemy.** Rejected: settings/themes/colorblind modes and half swaps make
-  color mapping contextual; use calibrated color samples as evidence.
+- **Hardcode blue=own/red=enemy or colour=friend/enemy.** Rejected: killfeed colour maps to
+  CT/T side, settings/themes/colorblind/Player Color modes and half swaps change appearance;
+  derive friend/enemy from local GSI side plus calibrated colour observations.
+- **Always run a neural text detector in the hot path.** Rejected as default: fixed HUD layout +
+  row/icon segmentation handles killfeed structure more cheaply; keep detector as optional
+  comparison/fallback.
+- **Ship one generic MNN binary / assume CUDA 13 works on Pascal.** Rejected: backend support,
+  GPU architecture (GTX 1080 lacks Tensor Cores; CUDA 13 drops Pascal) and build flags differ;
+  detect capabilities, benchmark, expose active backend, fallback gracefully.
 - **Commit extracted CS2 icon assets/templates to the repo.** Rejected for licensing/
   redistribution and game-update staleness; extract locally from installed VPKs, cache versioned.
 - **Let icon templates/recognition replace detector boxes entirely.** Rejected: unknown icons/new

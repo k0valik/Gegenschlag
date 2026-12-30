@@ -29,7 +29,7 @@ reach the economy engine without corrupting the deterministic economy ledger.
 | [EXTENSIBLE-005](EXTENSIBLE-005-kill-evidence-to-round-facts-and-economy.md) | What kill evidence proves about weapons, deaths, saves and carry-over for economy projections |
 | [EXTENSIBLE-006](EXTENSIBLE-006-scoreboard-capture-and-shared-intake.md) | Opportunistic scoreboard capture, column/tab/sort-aware parsing, cumulative-stat reinforcement, dimmed-row caveats, and shared intake |
 | [EXTENSIBLE-007](EXTENSIBLE-007-unknowns-cross-checks-and-demo-calibration.md) | Unknown vs survived states, independent counter cross-checks, confidence calibration, and demo ground-truth validation |
-| [EXTENSIBLE-008](EXTENSIBLE-008-ocr-runtime-preprocessing-and-icon-templates.md) | MNN runtime/model residency and GPU vs CPU, resolution-independent ROI normalization, cheap prefilter, icon templates and color/team inference |
+| [EXTENSIBLE-008](EXTENSIBLE-008-ocr-runtime-preprocessing-and-icon-templates.md) | MNN/PP-OCRv6 runtime/model tiers and GPU vs CPU, fixed-layout recognition-only pipeline, viewport/ROI calibration, VPK icon templates, colour/side inference and benchmark plan |
 
 ## Related notes
 
