@@ -973,11 +973,7 @@ fn resample_rgb_bilinear(src: &[u8], sw: usize, sh: usize, dw: usize, dh: usize)
     out
 }
 
-fn build_bilinear_weights(
-    src_len: usize,
-    dst_len: usize,
-    scale: f64,
-) -> Vec<Vec<(usize, i64)>> {
+fn build_bilinear_weights(src_len: usize, dst_len: usize, scale: f64) -> Vec<Vec<(usize, i64)>> {
     let filterscale = scale.max(1.0);
     let support = filterscale;
     let mut result = Vec::with_capacity(dst_len);
@@ -2319,8 +2315,8 @@ mod tests {
         assert_eq!(
             out,
             vec![
-                36, 53, 70, 94, 111, 128, 152, 169, 186, 102, 119, 136, 160, 177, 194, 218,
-                144, 161
+                36, 53, 70, 94, 111, 128, 152, 169, 186, 102, 119, 136, 160, 177, 194, 218, 144,
+                161
             ]
         );
 
@@ -2337,8 +2333,8 @@ mod tests {
         assert_eq!(
             out2,
             vec![
-                57, 74, 91, 115, 132, 149, 176, 174, 169, 149, 164, 76, 140, 157, 169, 167,
-                184, 144, 135, 95, 104, 91, 103, 104
+                57, 74, 91, 115, 132, 149, 176, 174, 169, 149, 164, 76, 140, 157, 169, 167, 184,
+                144, 135, 95, 104, 91, 103, 104
             ]
         );
 
