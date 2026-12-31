@@ -274,6 +274,7 @@ Then sequentially/parallel:
 - Stage 4 validation agent depends on Stages 1–3 and Track C.
 
 Give subagents strict constraints:
+- every subagent brief should name the relevant ADRs (`docs/adr/EXTENSIBLE-00x-...`) so it has the why/guardrails (e.g. roles/economy, unknown states, local-only/versioning, preprocessing/trace); ask it to re-check them before finalizing
 - raw captures/demos/eval outputs stay local/gitignored
 - committed tests/fixtures use synthetic/redacted data
 - each stage must expose a CLI/script and metrics report; no UI integration until validated
