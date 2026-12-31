@@ -18,9 +18,19 @@ use gegenschlag_engine::core::vision::icon_extract::{
 use gegenschlag_engine::core::vision::killfeed::{
     extract_killfeed, KillfeedConfig, KillfeedExtraction,
 };
+use gegenschlag_engine::core::vision::killfeed_detector::{
+    attach_roi_origin, detect_frame_image as detect_killfeed_frame, DetectorConfig, DetectorImage,
+    DetectorPixelFormat, ALGO_VERSION as DETECTOR_ALGO_VERSION,
+    DEFAULT_CHANGE_THRESHOLD as KILLFEED_DEFAULT_CHANGE_THRESHOLD,
+    DEFAULT_PRESENCE_THRESHOLD as KILLFEED_DEFAULT_PRESENCE_THRESHOLD,
+};
 use gegenschlag_engine::core::vision::killfeed_ocr::{
     parse_raw_ocr_cache_entry, KillfeedOcrPlanner, KillfeedOcrPlannerConfig, RawOcrCacheEntry,
     RawOcrCacheKey, RowStripInput, SeedClusterInput, ROLE_SEMANTICS,
+};
+use gegenschlag_engine::core::vision::killfeed_pipeline::{
+    process_frame as process_killfeed_stage1_2, PipelineConfig as KillfeedPipelineConfig,
+    ALGO_VERSION as PIPELINE_ALGO_VERSION, STAGE_BOUNDARY as PIPELINE_STAGE_BOUNDARY,
 };
 use gegenschlag_engine::core::vision::killfeed_segment::{
     RgbImage as SegmentRgbImage, SegmentConfig, SegmentRect, SegmentRowOutput, SegmentSession,
@@ -60,8 +70,10 @@ commands:\n\
   roi --width N --height N [--layout <profile>]\n\
   icon-check --manifest <path>\n\
   scoreboard-detect --input <path|-> --width N --height N [options]\n\
+  killfeed-detect --input <path|-> --width N --height N [options]\n\
   killfeed-ocr-plan --input <path|-> --width N --height N --plan <path|-> [options]\n\
   killfeed-segment --input <path|-> --plan <path|-> [options]\n\
+  killfeed-stage1-2 --input <path|-> --plan <path|-> [options]\n\
   icon-extract --game-dir <path> --cache-dir <path> [--max-icons N]\n\
   icon-cache-ensure --game-dir <path> --cache-root <path> [--force]\n\
 segment options:\n\
@@ -94,6 +106,21 @@ scoreboard-detect output schemaVersion=1:\n\
    roiOrigin:{{x,y}},presenceThreshold}}, detection:<ScoreboardImageDetection>, runtimeMs}}\n\
   Raw bytes are width*height*channels, row-major, origin top-left, no padding.\n\
   Expected byte length is validated; mismatches exit non-zero with an error.\n\
+killfeed-detect options (offline raw-pixel Stage 1A prepass eval seam; no image decoder):\n\
+  --input <path|->                raw row-major pixel bytes (file or stdin)\n\
+  --width N --height N            exact ROI dimensions (both > 0)\n\
+  --format rgb8|gray8             raw pixel layout (default rgb8; rgb8=3 B/px, gray8=1 B/px)\n\
+  --roi-origin X,Y                source-frame ROI origin for rectSource mapping (default 0,0)\n\
+  --presence-threshold F          presence score threshold 0..1 (default 0.35)\n\
+  --change-threshold F            change score threshold 0..1 (default 0.25)\n\
+  --pretty | --compact            output formatting (pretty default)\n\
+  --output <path>                 write JSON to file instead of stdout\n\
+killfeed-detect output schemaVersion=1:\n\
+  {{schemaVersion, algoVersion, tool, input:{{width,height,format,bytes,roiOrigin,\n\
+   presenceThreshold,changeThreshold}}, detection:<KillfeedFrameDetection>, runtimeMs}}\n\
+  Rows carry ROI-local rectLocal and source-frame rectSource; signatures/fingerprints,\n\
+  slotScores, features, quality, presence score/confidence/level. Pure prepass only\n\
+  (no OCR/icons/network/files): high-recall gate with conservative low-confidence rows.\n\
 killfeed-ocr-plan options (offline raw-pixel + JSON eval seam; no image decoder):\n\
   --input <path|->                raw row-major pixel bytes (file or stdin)\n\
   --width N --height N            exact source image dimensions (both > 0)\n\
@@ -124,6 +151,19 @@ killfeed-segment options (offline raw-pixel + JSON eval seam; no image decoder):
   {{schemaVersion,algoVersion,stageBoundary,tool,input,rowKeys,semantics,rows,runtimeMs}}\n\
   with row-local rectRow plus mapped rectRoi/rectSource when plan row rect metadata\n\
   is supplied; roles/icons/assistMarkers stay separate, unknown/ambiguous preserved.\n\
+killfeed-stage1-2 options (combined Stage 1A prepass -> Stage 2 row segmentation):\n\
+  --input <path|->                raw concatenated buffers (templates gray8 + ROI pixels)\n\
+  --plan <path|->                 JSON plan (input schema killfeed-stage1-2-input-v1)\n\
+  --pretty | --compact            output formatting (pretty default)\n\
+  --output <path>                 write JSON to file instead of stdout\n\
+  Plan JSON: {{schema,schemaVersion,roiOrigin:{{x,y}},config?{{detector?,segment?}},\n\
+    templates:[same SegmentTemplate fields + width/height/offset/length],\n\
+    roi:{{width,height,format:rgb8|gray8,offset,length?}}}}\n\
+  Raw offsets index --input; ROI bytes are width*height*channels at roi.offset.\n\
+  Output schemaVersion=1 envelope: {{schemaVersion,algoVersion,stageBoundary,tool,input,\n\
+    semantics,detection,slotScores,rows,runtimeMs}}. Stage 1 row bands are cropped and\n\
+  passed to Stage 2 with row-local rectRow mapped to rectRoi/rectSource; semantics\n\
+  match killfeed-segment (assister != killer, no economy/reward inference, icons optional).\n\
 icon-extract options (local-only VPK -> gitignored icon cache/output; no network):\n\
   --game-dir <path>               CS2 game directory containing csgo/pak01_dir.vpk\n\
   --cache-dir <path>              output cache directory (manifest.json + PNGs)\n\
@@ -169,6 +209,7 @@ struct Args {
     input_kind: Option<String>,
     roi_origin: Option<(i64, i64)>,
     presence_threshold: Option<f64>,
+    change_threshold: Option<f64>,
     plan: Option<String>,
     game_dir: Option<String>,
     max_icons: Option<usize>,
@@ -317,6 +358,10 @@ fn parse_args(argv: &[String]) -> Args {
             }
             "--presence-threshold" => {
                 a.presence_threshold = Some(parse_f64(&next(i)));
+                i += 2;
+            }
+            "--change-threshold" => {
+                a.change_threshold = Some(parse_f64(&next(i)));
                 i += 2;
             }
             "--plan" => {
@@ -1191,6 +1236,82 @@ fn killfeed_plan_schema_check(plan: &Value) -> Result<(), String> {
     Ok(())
 }
 
+fn handle_killfeed_detect(args: &Args) -> Result<Value, String> {
+    let input = args
+        .input
+        .as_deref()
+        .ok_or_else(|| "killfeed-detect requires --input <path|->".to_string())?;
+    let width = args
+        .width
+        .ok_or_else(|| "killfeed-detect requires --width N".to_string())?;
+    let height = args
+        .height
+        .ok_or_else(|| "killfeed-detect requires --height N".to_string())?;
+    if width == 0 || height == 0 {
+        return Err(format!(
+            "invalid image dimensions {width}x{height}: width and height must be non-zero"
+        ));
+    }
+    let format_name = args.format.as_deref().unwrap_or("rgb8");
+    let format = match format_name {
+        "rgb8" => DetectorPixelFormat::Rgb8,
+        "gray8" => DetectorPixelFormat::Gray8,
+        other => {
+            return Err(format!(
+                "invalid pixel format {other:?}: expected rgb8 or gray8"
+            ))
+        }
+    };
+    let config = DetectorConfig {
+        presence_threshold: args
+            .presence_threshold
+            .unwrap_or(KILLFEED_DEFAULT_PRESENCE_THRESHOLD),
+        change_threshold: args
+            .change_threshold
+            .unwrap_or(KILLFEED_DEFAULT_CHANGE_THRESHOLD),
+    };
+    config.validate().map_err(|e| e.to_string())?;
+    let raw_origin = args.roi_origin.unwrap_or((0, 0));
+    let origin_x = i32::try_from(raw_origin.0)
+        .map_err(|_| format!("invalid --roi-origin x {}: out of i32 range", raw_origin.0))?;
+    let origin_y = i32::try_from(raw_origin.1)
+        .map_err(|_| format!("invalid --roi-origin y {}: out of i32 range", raw_origin.1))?;
+    let pixels = read_bytes(input)?;
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(format.channels()))
+        .ok_or_else(|| format!("invalid image dimensions {width}x{height}: byte size overflow"))?;
+    if pixels.len() != expected {
+        return Err(format!(
+            "invalid image bytes for {width}x{height} {format_name}: require {expected} bytes, got {}",
+            pixels.len()
+        ));
+    }
+    let image =
+        DetectorImage::new(width, height, format, pixels.clone()).map_err(|e| e.to_string())?;
+    let started = std::time::Instant::now();
+    let mut detection = detect_killfeed_frame(&image, &config).map_err(|e| e.to_string())?;
+    attach_roi_origin(&mut detection, (origin_x, origin_y));
+    let runtime_ms = (started.elapsed().as_secs_f64() * 10_000.0).round_ties_even() / 10.0;
+    let detection_value = serde_json::to_value(&detection).map_err(|e| e.to_string())?;
+    Ok(json!({
+        "schemaVersion": 1,
+        "algoVersion": DETECTOR_ALGO_VERSION,
+        "tool": "crates/engine/src/bin/gegenschlag-vision.rs killfeed-detect",
+        "input": {
+            "width": width,
+            "height": height,
+            "format": format_name,
+            "bytes": pixels.len(),
+            "roiOrigin": {"x": origin_x, "y": origin_y},
+            "presenceThreshold": config.presence_threshold,
+            "changeThreshold": config.change_threshold
+        },
+        "detection": detection_value,
+        "runtimeMs": runtime_ms
+    }))
+}
+
 fn handle_killfeed_ocr_plan(args: &Args) -> Result<Value, String> {
     let started = std::time::Instant::now();
     let input = args
@@ -1682,6 +1803,52 @@ fn apply_segment_row_metadata(out: &mut SegmentRowOutput, row: &SegmentPlanRow) 
     out.quality.row_quality = row.quality.clone();
 }
 
+fn build_segment_templates(
+    raw: &[u8],
+    plan_templates: &[SegmentPlanTemplate],
+) -> Result<Vec<SegmentTemplate>, String> {
+    let mut templates = Vec::with_capacity(plan_templates.len());
+    for (idx, pt) in plan_templates.iter().enumerate() {
+        let expected_len = (pt.width as usize)
+            .checked_mul(pt.height as usize)
+            .ok_or_else(|| format!("plan templates[{idx}]: dimension overflow"))?;
+        if pt.width == 0 || pt.height == 0 {
+            return Err(format!(
+                "plan templates[{idx}]: width and height must be non-zero"
+            ));
+        }
+        let length = pt.length.unwrap_or(expected_len);
+        if length != expected_len {
+            return Err(format!(
+                "plan templates[{idx}]: length {length} != {expected_len} for {}x{} gray8",
+                pt.width, pt.height
+            ));
+        }
+        let bytes = segment_slice(raw, pt.offset, length, &format!("plan templates[{idx}]"))?;
+        let gray = GrayImage::new(pt.width, pt.height, bytes.to_vec())
+            .map_err(|e| format!("plan templates[{idx}]: {e}"))?;
+        let template = SegmentTemplate {
+            raw_icon_id: pt.raw_icon_id.clone(),
+            canonical_weapon_id: pt.canonical_weapon_id.clone(),
+            icon_class: pt.icon_class.clone(),
+            semantic_group: pt.semantic_group.clone(),
+            modifier_flags: pt.modifier_flags.clone(),
+            is_knife: pt.is_knife,
+            is_weapon: pt.is_weapon,
+            is_modifier: pt.is_modifier,
+            is_environment: pt.is_environment,
+            is_assist_marker: pt.is_assist_marker,
+            meaning: pt.meaning.clone(),
+            gray,
+        };
+        template
+            .validate()
+            .map_err(|e| format!("plan templates[{idx}]: {e}"))?;
+        templates.push(template);
+    }
+    Ok(templates)
+}
+
 fn handle_killfeed_segment(args: &Args) -> Result<Value, String> {
     let started = std::time::Instant::now();
     let input = args
@@ -1730,45 +1897,7 @@ fn handle_killfeed_segment(args: &Args) -> Result<Value, String> {
     base_config.validate().map_err(|e| e.to_string())?;
 
     let raw = read_bytes(input)?;
-    let mut templates = Vec::with_capacity(plan.templates.len());
-    for (idx, pt) in plan.templates.iter().enumerate() {
-        let expected_len = (pt.width as usize)
-            .checked_mul(pt.height as usize)
-            .ok_or_else(|| format!("plan templates[{idx}]: dimension overflow"))?;
-        if pt.width == 0 || pt.height == 0 {
-            return Err(format!(
-                "plan templates[{idx}]: width and height must be non-zero"
-            ));
-        }
-        let length = pt.length.unwrap_or(expected_len);
-        if length != expected_len {
-            return Err(format!(
-                "plan templates[{idx}]: length {length} != {expected_len} for {}x{} gray8",
-                pt.width, pt.height
-            ));
-        }
-        let bytes = segment_slice(&raw, pt.offset, length, &format!("plan templates[{idx}]"))?;
-        let gray = GrayImage::new(pt.width, pt.height, bytes.to_vec())
-            .map_err(|e| format!("plan templates[{idx}]: {e}"))?;
-        let template = SegmentTemplate {
-            raw_icon_id: pt.raw_icon_id.clone(),
-            canonical_weapon_id: pt.canonical_weapon_id.clone(),
-            icon_class: pt.icon_class.clone(),
-            semantic_group: pt.semantic_group.clone(),
-            modifier_flags: pt.modifier_flags.clone(),
-            is_knife: pt.is_knife,
-            is_weapon: pt.is_weapon,
-            is_modifier: pt.is_modifier,
-            is_environment: pt.is_environment,
-            is_assist_marker: pt.is_assist_marker,
-            meaning: pt.meaning.clone(),
-            gray,
-        };
-        template
-            .validate()
-            .map_err(|e| format!("plan templates[{idx}]: {e}"))?;
-        templates.push(template);
-    }
+    let templates = build_segment_templates(&raw, &plan.templates)?;
 
     let mut images = Vec::with_capacity(plan.rows.len());
     let mut row_keys = Vec::with_capacity(plan.rows.len());
@@ -1835,6 +1964,177 @@ fn handle_killfeed_segment(args: &Args) -> Result<Value, String> {
     }))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CombinedPlan {
+    #[serde(default)]
+    config: Option<CombinedPlanConfig>,
+    #[serde(default)]
+    roi_origin: Option<CombinedPlanPoint>,
+    templates: Vec<SegmentPlanTemplate>,
+    roi: CombinedPlanRoi,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CombinedPlanConfig {
+    #[serde(default)]
+    detector: Option<Value>,
+    #[serde(default)]
+    segment: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CombinedPlanPoint {
+    x: i32,
+    y: i32,
+}
+
+fn default_combined_rgb8() -> String {
+    "rgb8".to_string()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CombinedPlanRoi {
+    width: u32,
+    height: u32,
+    #[serde(default = "default_combined_rgb8")]
+    format: String,
+    offset: usize,
+    #[serde(default)]
+    length: Option<usize>,
+}
+
+fn handle_killfeed_stage1_2(args: &Args) -> Result<Value, String> {
+    let started = std::time::Instant::now();
+    let input = args
+        .input
+        .as_deref()
+        .ok_or_else(|| "killfeed-stage1-2 requires --input <path|->".to_string())?;
+    let plan_path = args
+        .plan
+        .as_deref()
+        .ok_or_else(|| "killfeed-stage1-2 requires --plan <path|->".to_string())?;
+    if input == "-" && plan_path == "-" {
+        return Err("--input and --plan cannot both read from stdin".to_string());
+    }
+    let plan_text = read_text(plan_path)?;
+    let plan: Value = serde_json::from_str(&plan_text)
+        .map_err(|e| format!("invalid killfeed stage1-2 plan JSON: {e}"))?;
+    let obj = plan
+        .as_object()
+        .ok_or_else(|| "killfeed stage1-2 plan must be a JSON object".to_string())?;
+    if let Some(schema) = obj.get("schema") {
+        if schema.as_str() != Some("killfeed-stage1-2-input-v1") {
+            return Err(format!(
+                "unsupported killfeed stage1-2 plan schema: {schema} (expected killfeed-stage1-2-input-v1)"
+            ));
+        }
+    }
+    if let Some(version) = obj.get("schemaVersion") {
+        if version.as_u64() != Some(1) {
+            return Err(format!(
+                "unsupported killfeed stage1-2 plan schemaVersion: {version} (expected 1)"
+            ));
+        }
+    }
+    let plan: CombinedPlan =
+        serde_json::from_value(plan).map_err(|e| format!("invalid killfeed stage1-2 plan: {e}"))?;
+
+    let mut config = KillfeedPipelineConfig::default();
+    if let Some(cfg) = &plan.config {
+        if let Some(detector_cfg) = &cfg.detector {
+            if !detector_cfg.is_object() {
+                return Err("plan config.detector must be a JSON object".to_string());
+            }
+            let mut merged =
+                serde_json::to_value(DetectorConfig::default()).map_err(|e| e.to_string())?;
+            merge_json(&mut merged, detector_cfg);
+            config.detector = serde_json::from_value(merged)
+                .map_err(|e| format!("invalid detector config: {e}"))?;
+        }
+        if let Some(segment_cfg) = &cfg.segment {
+            if !segment_cfg.is_object() {
+                return Err("plan config.segment must be a JSON object".to_string());
+            }
+            let mut merged =
+                serde_json::to_value(SegmentConfig::default()).map_err(|e| e.to_string())?;
+            merge_json(&mut merged, segment_cfg);
+            config.segment = serde_json::from_value(merged)
+                .map_err(|e| format!("invalid segment config: {e}"))?;
+        }
+    }
+    config.validate().map_err(|e| e.to_string())?;
+
+    let raw = read_bytes(input)?;
+    let templates = build_segment_templates(&raw, &plan.templates)?;
+
+    let format_name = plan.roi.format.as_str();
+    let (format, channels) = match format_name {
+        "rgb8" => (DetectorPixelFormat::Rgb8, 3usize),
+        "gray8" => (DetectorPixelFormat::Gray8, 1usize),
+        other => {
+            return Err(format!(
+                "invalid ROI pixel format {other:?}: expected rgb8 or gray8"
+            ))
+        }
+    };
+    if plan.roi.width == 0 || plan.roi.height == 0 {
+        return Err(format!(
+            "invalid ROI dimensions {}x{}: width and height must be non-zero",
+            plan.roi.width, plan.roi.height
+        ));
+    }
+    let expected_len = (plan.roi.width as usize)
+        .checked_mul(plan.roi.height as usize)
+        .and_then(|n| n.checked_mul(channels))
+        .ok_or_else(|| {
+            format!(
+                "invalid ROI dimensions {}x{}: byte size overflow",
+                plan.roi.width, plan.roi.height
+            )
+        })?;
+    let length = plan.roi.length.unwrap_or(expected_len);
+    if length != expected_len {
+        return Err(format!(
+            "plan roi: length {length} != {expected_len} for {}x{} {format_name}",
+            plan.roi.width, plan.roi.height
+        ));
+    }
+    let roi_bytes = segment_slice(&raw, plan.roi.offset, length, "plan roi")?;
+    let image = DetectorImage::new(plan.roi.width, plan.roi.height, format, roi_bytes.to_vec())
+        .map_err(|e| format!("plan roi: {e}"))?;
+    let origin = plan.roi_origin.unwrap_or(CombinedPlanPoint { x: 0, y: 0 });
+    let frame = process_killfeed_stage1_2(&image, &templates, (origin.x, origin.y), &config)
+        .map_err(|e| e.to_string())?;
+    let runtime_ms = (started.elapsed().as_secs_f64() * 10_000.0).round_ties_even() / 10.0;
+    Ok(json!({
+        "schemaVersion": 1,
+        "algoVersion": PIPELINE_ALGO_VERSION,
+        "stageBoundary": PIPELINE_STAGE_BOUNDARY,
+        "tool": "crates/engine/src/bin/gegenschlag-vision.rs killfeed-stage1-2",
+        "input": {
+            "schema": "killfeed-stage1-2-input-v1",
+            "format": format_name,
+            "bytes": raw.len(),
+            "roiBytes": roi_bytes.len(),
+            "width": plan.roi.width,
+            "height": plan.roi.height,
+            "roiOrigin": {"x": origin.x, "y": origin.y},
+            "templates": templates.len(),
+            "planSha256": sha256_hex(plan_text.as_bytes()),
+            "pixelsSha256": sha256_hex(&raw)
+        },
+        "semantics": frame.semantics,
+        "detection": frame.detection,
+        "slotScores": frame.slot_scores,
+        "rows": frame.rows,
+        "runtimeMs": runtime_ms
+    }))
+}
+
 fn main() {
     let argv: Vec<String> = env::args().skip(1).collect();
     if argv.is_empty() {
@@ -1852,8 +2152,10 @@ fn main() {
         "roi" => handle_roi(&args),
         "icon-check" => handle_icon_check(&args),
         "scoreboard-detect" => handle_scoreboard_detect(&args),
+        "killfeed-detect" => handle_killfeed_detect(&args),
         "killfeed-ocr-plan" => handle_killfeed_ocr_plan(&args),
         "killfeed-segment" => handle_killfeed_segment(&args),
+        "killfeed-stage1-2" => handle_killfeed_stage1_2(&args),
         "icon-extract" => handle_icon_extract(&args),
         "icon-cache-ensure" => handle_icon_cache_ensure(&args),
         other => Err(format!("unknown command: {other}")),

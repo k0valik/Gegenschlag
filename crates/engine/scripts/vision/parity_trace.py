@@ -5,22 +5,28 @@ Opt-in local debug/eval tooling only (never hot-path logging). It records
 versioned stage envelopes with content hashes and explicit local-only /
 retention flags for the stages implemented now:
 
-  - `scoreboard_detect`    (gegenschlag-vision scoreboard-detect)
-  - `killfeed_segmentation` (gegenschlag-vision killfeed-segment)
+  - `scoreboard_detect`     (gegenschlag-vision scoreboard-detect)
+  - `killfeed_frame_detect` (gegenschlag-vision killfeed-detect, Stage 1A)
+  - `killfeed_stage1_2`     (gegenschlag-vision killfeed-stage1-2, combined)
+  - `killfeed_segmentation` (gegenschlag-vision killfeed-segment, Stage 2)
   - `killfeed_ocr_preprocess` (gegenschlag-vision killfeed-ocr-plan)
 
 Future stages are registered as explicit extension points so captured trace
 bundles can describe a full match pipeline later:
-  killfeed_frame_detect (20), killfeed_segmentation (30),
+  killfeed_segmentation (30), killfeed_ocr_preprocess (40),
   killfeed_ocr_raw (50, cached-OCR hook now), normalize_identity (60),
   economy_projection (70).
 
 Bundle layout (all local-only, under ignored eval/debug paths):
   manifest.json                 schema gegenschlag-pipeline-trace-v1
   stages/10-scoreboard_detect.json
+  stages/20-killfeed_frame_detect.json
+  stages/25-killfeed_stage1_2.json
   stages/30-killfeed_segmentation.json
   stages/40-killfeed_ocr_preprocess.json
   inputs/10-scoreboard_detect.rgb   (only when raw storage is opted in)
+  inputs/20-killfeed_frame_detect.rgb
+  inputs/25-killfeed_stage1_2.bin (concatenated gray templates + ROI pixels)
   inputs/30-killfeed_segmentation.bin (concatenated gray templates + RGB strips)
   inputs/40-killfeed_ocr_preprocess.rgb
 
@@ -63,6 +69,8 @@ from PIL import Image
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
+import killfeed_detect_parity as kdp  # noqa: E402
+import killfeed_detector as kd  # noqa: E402
 import killfeed_parity as kp  # noqa: E402
 import rust_parity as rp  # noqa: E402
 
@@ -83,8 +91,16 @@ STAGE_REGISTRY: dict[str, dict[str, Any]] = {
     "killfeed_frame_detect": {
         "order": 20,
         "branch": "killfeed",
-        "implemented": False,
-        "extension": "killfeed ROI presence/change/row-band detection",
+        "implemented": True,
+        "algoVersion": "killfeed-detector-v1",
+        "extension": "Stage 1A killfeed ROI presence/row-band detection",
+    },
+    "killfeed_stage1_2": {
+        "order": 25,
+        "branch": "killfeed",
+        "implemented": True,
+        "algoVersion": "killfeed-stage1-prepass+stage2-segmentation-v1",
+        "extension": "Combined Stage 1A prepass -> Stage 2 row segmentation",
     },
     "killfeed_segmentation": {
         "order": 30,
@@ -360,6 +376,26 @@ def _segment_result_from_envelope(env: dict) -> dict:
     }
 
 
+def _frame_detect_result_from_envelope(env: dict) -> dict:
+    return {
+        "algoVersion": env.get("algoVersion"),
+        "input": env.get("input"),
+        "detection": env.get("detection"),
+    }
+
+
+def _combined_result_from_envelope(env: dict) -> dict:
+    return {
+        "algoVersion": env.get("algoVersion"),
+        "stageBoundary": env.get("stageBoundary"),
+        "semantics": env.get("semantics"),
+        "input": env.get("input"),
+        "detection": env.get("detection"),
+        "slotScores": env.get("slotScores"),
+        "rows": env.get("rows"),
+    }
+
+
 def _compare_cached_ocr_evidence(recorded_result: dict, replay_result: dict) -> list[str]:
     issues: list[str] = []
     rec_raw = (recorded_result.get("plan") or {}).get("rawRecords") or []
@@ -468,6 +504,10 @@ def replay_trace_bundle(
             continue
         if stage == "scoreboard_detect":
             entries.append(_replay_scoreboard_stage(bundle_dir, envelopes[stage], bin_path))
+        elif stage == "killfeed_frame_detect":
+            entries.append(_replay_frame_detect_stage(bundle_dir, envelopes[stage], bin_path))
+        elif stage == "killfeed_stage1_2":
+            entries.append(_replay_combined_stage(bundle_dir, envelopes[stage], bin_path))
         elif stage == "killfeed_segmentation":
             entries.append(_replay_segmentation_stage(bundle_dir, envelopes[stage], bin_path))
         elif stage == "killfeed_ocr_preprocess":
@@ -591,6 +631,105 @@ def _replay_segmentation_stage(bundle_dir: Path, envelope: dict, bin_path: Path)
     }
 
 
+def _replay_frame_detect_stage(bundle_dir: Path, envelope: dict, bin_path: Path) -> dict:
+    stage = "killfeed_frame_detect"
+    manifest, _, _ = load_trace_bundle(bundle_dir)
+    raw_path = _raw_path_for(bundle_dir, manifest, stage)
+    if raw_path is None or not raw_path.is_file():
+        return {
+            "stage": stage,
+            "status": "missing_raw_input",
+            "note": "trace bundle did not store raw ROI pixels; cannot re-run detector",
+        }
+    input_meta = envelope.get("input") or {}
+    raw = raw_path.read_bytes()
+    fmt = input_meta.get("format", "rgb8")
+    origin_meta = input_meta.get("roiOrigin") or {}
+    try:
+        env, elapsed = kdp.invoke_rust_detect(
+            bin_path,
+            raw,
+            int(input_meta["width"]),
+            int(input_meta["height"]),
+            fmt=fmt,
+            roi_origin=(int(origin_meta.get("x", 0)), int(origin_meta.get("y", 0))),
+            presence_threshold=float(input_meta.get("presenceThreshold", kd.DEFAULT_PRESENCE_THRESHOLD)),
+            change_threshold=float(input_meta.get("changeThreshold", kd.DEFAULT_CHANGE_THRESHOLD)),
+        )
+    except Exception as exc:  # noqa: BLE001
+        return {"stage": stage, "status": "error", "note": str(exc)}
+    result = _frame_detect_result_from_envelope(env)
+    recorded = envelope.get("result") or {}
+    got_sha = canonical_sha256(result)
+    rec_sha = canonical_sha256(recorded)
+    ok = got_sha == rec_sha
+    return {
+        "stage": stage,
+        "status": "pass" if ok else "mismatch",
+        "mode": "rerun",
+        "recordedOutputSha256": rec_sha,
+        "replayedOutputSha256": got_sha,
+        "runtimeMs": round(elapsed, 4),
+    }
+
+
+def _invoke_combined_cli(bin_path: Path, raw: bytes, plan: dict) -> tuple[dict, float]:
+    plan_text = json.dumps(plan, sort_keys=True, separators=(",", ":"))
+    with tempfile.TemporaryDirectory(prefix="ggsc-trace-comb-") as td:
+        plan_path = Path(td) / "plan.json"
+        plan_path.write_text(plan_text, encoding="utf-8")
+        cmd = [
+            str(bin_path),
+            "killfeed-stage1-2",
+            "--input", "-",
+            "--plan", str(plan_path),
+            "--compact",
+        ]
+        started = time.perf_counter()
+        proc = subprocess.run(cmd, input=raw, capture_output=True, check=False)
+        elapsed = (time.perf_counter() - started) * 1000.0
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"Rust killfeed-stage1-2 failed ({proc.returncode}): "
+                f"{proc.stderr.decode('utf-8', errors='replace').strip()}"
+            )
+        return json.loads(proc.stdout.decode("utf-8")), elapsed
+
+
+def _replay_combined_stage(bundle_dir: Path, envelope: dict, bin_path: Path) -> dict:
+    stage = "killfeed_stage1_2"
+    manifest, _, _ = load_trace_bundle(bundle_dir)
+    raw_path = _raw_path_for(bundle_dir, manifest, stage)
+    if raw_path is None or not raw_path.is_file():
+        return {
+            "stage": stage,
+            "status": "missing_raw_input",
+            "note": "trace bundle did not store raw template/ROI buffers; cannot re-run combined stage",
+        }
+    input_meta = envelope.get("input") or {}
+    plan = input_meta.get("plan")
+    if not isinstance(plan, dict):
+        return {"stage": stage, "status": "error", "note": "trace stage missing stored plan"}
+    raw = raw_path.read_bytes()
+    try:
+        env, elapsed = _invoke_combined_cli(bin_path, raw, plan)
+    except Exception as exc:  # noqa: BLE001
+        return {"stage": stage, "status": "error", "note": str(exc)}
+    result = _combined_result_from_envelope(env)
+    recorded = envelope.get("result") or {}
+    got_sha = canonical_sha256(result)
+    rec_sha = canonical_sha256(recorded)
+    ok = got_sha == rec_sha
+    return {
+        "stage": stage,
+        "status": "pass" if ok else "mismatch",
+        "mode": "rerun",
+        "recordedOutputSha256": rec_sha,
+        "replayedOutputSha256": got_sha,
+        "runtimeMs": round(elapsed, 4),
+    }
+
+
 def _replay_killfeed_stage(
     bundle_dir: Path,
     envelope: dict,
@@ -701,6 +840,95 @@ def write_demo_bundle(bundle_dir: Path, bin_path: Path) -> dict:
         raw_extension=".rgb",
     )
 
+    # Stage 1A: synthetic killfeed ROI presence/row-band detection.
+    kf_im = kd._synthetic_background(409, 184, "neutral", rng_seed=7)
+    kd._draw_synthetic_row(kf_im, 0, seed=1)
+    kf_raw = kf_im.convert("RGB").tobytes()
+    kf_origin = (871, 37)
+    kf_env, kf_detect_ms = kdp.invoke_rust_detect(
+        bin_path, kf_raw, 409, 184, fmt="rgb8", roi_origin=kf_origin
+    )
+    kf_result = _frame_detect_result_from_envelope(kf_env)
+    kf_input = {
+        "width": 409,
+        "height": 184,
+        "format": "rgb8",
+        "roiOrigin": {"x": kf_origin[0], "y": kf_origin[1]},
+        "presenceThreshold": kd.DEFAULT_PRESENCE_THRESHOLD,
+        "changeThreshold": kd.DEFAULT_CHANGE_THRESHOLD,
+    }
+    write_trace_stage(
+        bundle_dir,
+        "killfeed_frame_detect",
+        algo_version=kf_env.get("algoVersion", "killfeed-detector-v1"),
+        tool=kf_env.get("tool", "gegenschlag-vision killfeed-detect"),
+        input_meta=kf_input,
+        result=kf_result,
+        runtime_ms=kf_detect_ms,
+        raw_input=kf_raw,
+        raw_extension=".rgb",
+    )
+
+    # Combined Stage 1A -> Stage 2 on synthetic ROI + synthetic gray template.
+    comb_tpl_w, comb_tpl_h = 10, 8
+    comb_tpl = bytes((110 + (i % comb_tpl_w) * 10 + (i // comb_tpl_w) * 4) for i in range(comb_tpl_w * comb_tpl_h))
+    comb_raw = comb_tpl + kf_raw
+    comb_plan = {
+        "schema": "killfeed-stage1-2-input-v1",
+        "schemaVersion": 1,
+        "roiOrigin": {"x": kf_origin[0], "y": kf_origin[1]},
+        "config": {
+            "detector": {
+                "presenceThreshold": kd.DEFAULT_PRESENCE_THRESHOLD,
+                "changeThreshold": kd.DEFAULT_CHANGE_THRESHOLD,
+            },
+            "segment": {"expectedIconHeight": 10.0},
+        },
+        "templates": [{
+            "rawIconId": "trace_synthetic_icon",
+            "canonicalWeaponId": "trace_synthetic_icon",
+            "iconClass": "weapon",
+            "semanticGroup": "rifle",
+            "modifierFlags": [],
+            "isKnife": False,
+            "isWeapon": True,
+            "isModifier": False,
+            "isEnvironment": False,
+            "isAssistMarker": False,
+            "meaning": "synthetic trace icon",
+            "width": comb_tpl_w,
+            "height": comb_tpl_h,
+            "offset": 0,
+            "length": len(comb_tpl),
+        }],
+        "roi": {
+            "width": 409,
+            "height": 184,
+            "format": "rgb8",
+            "offset": len(comb_tpl),
+            "length": len(kf_raw),
+        },
+    }
+    comb_env, comb_ms = _invoke_combined_cli(bin_path, comb_raw, comb_plan)
+    comb_result = _combined_result_from_envelope(comb_env)
+    comb_input = {
+        "schema": "killfeed-stage1-2-input-v1",
+        "plan": comb_plan,
+    }
+    write_trace_stage(
+        bundle_dir,
+        "killfeed_stage1_2",
+        algo_version=comb_env.get(
+            "algoVersion", "killfeed-stage1-prepass+stage2-segmentation-v1"
+        ),
+        tool=comb_env.get("tool", "gegenschlag-vision killfeed-stage1-2"),
+        input_meta=comb_input,
+        result=comb_result,
+        runtime_ms=comb_ms,
+        raw_input=comb_raw,
+        raw_extension=".bin",
+    )
+
     # Stage 2: synthetic killfeed row segmentation (raw template + strip blob).
     with tempfile.TemporaryDirectory(prefix="ggsc-trace-seg-") as td_str:
         seg_manifest, seg_rows = kp.synthetic_segment_rust_fixture(Path(td_str) / "seg")
@@ -807,27 +1035,46 @@ def run_self_test(bin_path: Path) -> int:
         check(
             "implemented stages recorded",
             set(envelopes)
-            == {"scoreboard_detect", "killfeed_segmentation", "killfeed_ocr_preprocess"},
+            == {
+                "scoreboard_detect",
+                "killfeed_frame_detect",
+                "killfeed_stage1_2",
+                "killfeed_segmentation",
+                "killfeed_ocr_preprocess",
+            },
             str(list(envelopes)),
         )
         check(
             "extension points include future killfeed/parser/economy stages",
             {p["stage"] for p in manifest.get("extensionPoints", [])}
             >= {
-                "killfeed_frame_detect",
                 "killfeed_ocr_raw",
                 "normalize_identity",
                 "economy_projection",
-            },
+            }
+            and "killfeed_frame_detect" not in {p["stage"] for p in manifest.get("extensionPoints", [])},
             str(manifest.get("extensionPoints")),
+        )
+        check(
+            "Stage 1A + combined trace results carry detection/rows semantics",
+            (envelopes["killfeed_frame_detect"].get("result") or {}).get("detection", {}).get("presence") is True
+            and isinstance((envelopes["killfeed_stage1_2"].get("result") or {}).get("rows"), list)
+            and ((envelopes["killfeed_stage1_2"].get("result") or {}).get("semantics") or {}).get("assisterIsNotKiller") is True,
+            "stage1/combined result check",
         )
         replay = replay_trace_bundle(bundle, bin_path)
         check(
-            "full replay reruns scoreboard + segmentation + killfeed planning",
+            "full replay reruns scoreboard + frame detect + combined + segmentation + planning",
             replay["ok"]
             and all(e["status"] == "pass" for e in replay["stages"])
             and {e["stage"] for e in replay["stages"]}
-            == {"scoreboard_detect", "killfeed_segmentation", "killfeed_ocr_preprocess"},
+            == {
+                "scoreboard_detect",
+                "killfeed_frame_detect",
+                "killfeed_stage1_2",
+                "killfeed_segmentation",
+                "killfeed_ocr_preprocess",
+            },
             str(replay),
         )
         replay_seg = replay_trace_bundle(
@@ -868,8 +1115,23 @@ def run_self_test(bin_path: Path) -> int:
             cached_kf["ok"] and cached_kf["stages"][0]["status"] == "pass",
             str(cached_kf),
         )
-        ext = replay_trace_bundle(
+        replay_stage1 = replay_trace_bundle(
             bundle, bin_path, from_stage="killfeed_frame_detect"
+        )
+        check(
+            "--replay-from-stage killfeed_frame_detect reruns Stage 1A through OCR planning",
+            replay_stage1["ok"]
+            and [e["stage"] for e in replay_stage1["stages"]]
+            == [
+                "killfeed_frame_detect",
+                "killfeed_stage1_2",
+                "killfeed_segmentation",
+                "killfeed_ocr_preprocess",
+            ],
+            str(replay_stage1),
+        )
+        ext = replay_trace_bundle(
+            bundle, bin_path, from_stage="normalize_identity"
         )
         check(
             "future extension stage reports pending_extension",

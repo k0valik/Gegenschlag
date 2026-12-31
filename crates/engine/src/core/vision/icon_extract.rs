@@ -515,6 +515,177 @@ pub fn encode_png(width: u32, height: u32, rgba: bool, pixels: &[u8]) -> Vec<u8>
     out
 }
 
+/// Decoded 8-bit PNG produced by the stored-deflate encoder (gray or RGBA).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecodedStoredPng {
+    /// Image width.
+    pub width: u32,
+    /// Image height.
+    pub height: u32,
+    /// True for RGBA (`colorType=6`), false for grayscale (`colorType=0`).
+    pub rgba: bool,
+    /// Row-major decoded pixels (`width*height*channels`).
+    pub pixels: Vec<u8>,
+}
+
+/// Decode a valid 8-bit gray/RGBA PNG using stored (uncompressed) deflate
+/// blocks, as emitted by [`encode_png`]. This is intentionally a narrow
+/// dependency-free decoder for the local Rust icon cache, not a general PNG
+/// decoder: compressed deflate (Pillow output), other color types, nonzero
+/// row filters and interlacing are rejected with an explicit error.
+pub fn decode_stored_png(png: &[u8]) -> Result<DecodedStoredPng, IconExtractError> {
+    const SIG: &[u8; 8] = &[137, 80, 78, 71, 13, 10, 26, 10];
+    if png.len() < 8 || &png[..8] != SIG {
+        return Err(IconExtractError::Invalid(
+            "invalid PNG signature".to_string(),
+        ));
+    }
+    let mut pos = 8usize;
+    let mut width = 0u32;
+    let mut height = 0u32;
+    let mut color = 0u8;
+    let mut seen_ihdr = false;
+    let mut seen_iend = false;
+    let mut idat = Vec::new();
+    while pos < png.len() {
+        if pos + 12 > png.len() {
+            return Err(IconExtractError::Invalid("truncated PNG chunk".to_string()));
+        }
+        let len = u32::from_be_bytes(png[pos..pos + 4].try_into().unwrap()) as usize;
+        if pos + 12 + len > png.len() {
+            return Err(IconExtractError::Invalid(
+                "truncated PNG chunk data".to_string(),
+            ));
+        }
+        let kind = &png[pos + 4..pos + 8];
+        let data = &png[pos + 8..pos + 8 + len];
+        let crc = u32::from_be_bytes(png[pos + 8 + len..pos + 12 + len].try_into().unwrap());
+        let mut check = Vec::with_capacity(4 + len);
+        check.extend_from_slice(kind);
+        check.extend_from_slice(data);
+        if crc != crc32(&check) {
+            return Err(IconExtractError::Invalid(
+                "PNG chunk CRC mismatch".to_string(),
+            ));
+        }
+        match kind {
+            b"IHDR" => {
+                if len != 13 || seen_ihdr {
+                    return Err(IconExtractError::Invalid("invalid PNG IHDR".to_string()));
+                }
+                seen_ihdr = true;
+                width = u32::from_be_bytes(data[0..4].try_into().unwrap());
+                height = u32::from_be_bytes(data[4..8].try_into().unwrap());
+                let depth = data[8];
+                color = data[9];
+                let compression = data[10];
+                let filter = data[11];
+                let interlace = data[12];
+                if width == 0 || height == 0 {
+                    return Err(IconExtractError::Invalid("zero PNG dimensions".to_string()));
+                }
+                if depth != 8
+                    || !(color == 0 || color == 6)
+                    || compression != 0
+                    || filter != 0
+                    || interlace != 0
+                {
+                    return Err(IconExtractError::Invalid(format!(
+                        "unsupported PNG format (depth={depth}, color={color}, interlace={interlace})"
+                    )));
+                }
+            }
+            b"IDAT" => idat.extend_from_slice(data),
+            b"IEND" => {
+                seen_iend = true;
+                break;
+            }
+            _ => {}
+        }
+        pos += 12 + len;
+    }
+    if !seen_ihdr || !seen_iend || idat.len() < 6 {
+        return Err(IconExtractError::Invalid(
+            "PNG missing IHDR/IDAT/IEND".to_string(),
+        ));
+    }
+    if idat[0] != 0x78 || idat[1] != 0x01 {
+        return Err(IconExtractError::Invalid(
+            "unsupported zlib header (stored 0x78 0x01 expected)".to_string(),
+        ));
+    }
+    let mut raw = Vec::new();
+    let mut p = 2usize;
+    let mut final_block = false;
+    while !final_block {
+        if p + 5 > idat.len() {
+            return Err(IconExtractError::Invalid(
+                "truncated deflate block".to_string(),
+            ));
+        }
+        let hdr = idat[p];
+        let btype = (hdr >> 1) & 0x03;
+        if btype != 0 {
+            return Err(IconExtractError::Invalid(format!(
+                "unsupported deflate block type {btype} (stored only)"
+            )));
+        }
+        let len = u16::from_le_bytes([idat[p + 1], idat[p + 2]]) as usize;
+        let nlen = u16::from_le_bytes([idat[p + 3], idat[p + 4]]);
+        if nlen != !(len as u16) {
+            return Err(IconExtractError::Invalid(
+                "invalid stored deflate length".to_string(),
+            ));
+        }
+        p += 5;
+        if p + len > idat.len() {
+            return Err(IconExtractError::Invalid(
+                "truncated stored deflate data".to_string(),
+            ));
+        }
+        raw.extend_from_slice(&idat[p..p + len]);
+        p += len;
+        final_block = hdr & 1 == 1;
+    }
+    if p + 4 > idat.len() {
+        return Err(IconExtractError::Invalid(
+            "missing zlib adler32".to_string(),
+        ));
+    }
+    let expected_adler = u32::from_be_bytes(idat[p..p + 4].try_into().unwrap());
+    if adler32(&raw) != expected_adler {
+        return Err(IconExtractError::Invalid(
+            "PNG zlib adler32 mismatch".to_string(),
+        ));
+    }
+    let channels = if color == 6 { 4usize } else { 1usize };
+    let row_bytes = width as usize * channels;
+    let expected_raw = height as usize * (row_bytes + 1);
+    if raw.len() != expected_raw {
+        return Err(IconExtractError::Invalid(format!(
+            "PNG raw size {} != expected {expected_raw}",
+            raw.len()
+        )));
+    }
+    let mut pixels = Vec::with_capacity(row_bytes * height as usize);
+    for y in 0..height as usize {
+        let base = y * (row_bytes + 1);
+        if raw[base] != 0 {
+            return Err(IconExtractError::Invalid(format!(
+                "unsupported PNG row filter {}",
+                raw[base]
+            )));
+        }
+        pixels.extend_from_slice(&raw[base + 1..base + 1 + row_bytes]);
+    }
+    Ok(DecodedStoredPng {
+        width,
+        height,
+        rgba: color == 6,
+        pixels,
+    })
+}
+
 // --- manifest/cache structs ---------------------------------------------------
 
 /// One RGBA scale variant file record.
@@ -1360,7 +1531,7 @@ mod tests {
     }
 
     // Minimal decoder for our own stored-deflate PNG output (test-only).
-    fn decode_stored_png(png: &[u8]) -> (u32, u32, u8, Vec<u8>) {
+    fn decode_stored_png_test(png: &[u8]) -> (u32, u32, u8, Vec<u8>) {
         assert_eq!(&png[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
         let mut pos = 8;
         let mut width = 0u32;
@@ -1457,6 +1628,27 @@ mod tests {
     }
 
     #[test]
+    fn public_stored_png_decoder_roundtrips_and_rejects_bad_inputs() {
+        let gray = vec![0u8, 1, 2, 250, 251, 252];
+        let png = encode_png(3, 2, false, &gray);
+        let decoded = decode_stored_png(&png).unwrap();
+        assert_eq!((decoded.width, decoded.height, decoded.rgba), (3, 2, false));
+        assert_eq!(decoded.pixels, gray);
+        let rgba = vec![1u8, 2, 3, 4, 5, 6, 7, 8];
+        let png_rgba = encode_png(2, 1, true, &rgba);
+        let decoded_rgba = decode_stored_png(&png_rgba).unwrap();
+        assert!(decoded_rgba.rgba);
+        assert_eq!(decoded_rgba.pixels, rgba);
+        assert!(decode_stored_png(b"not-png").is_err());
+        let mut bad_crc = png.clone();
+        let last = bad_crc.len() - 1;
+        bad_crc[last] ^= 1;
+        assert!(decode_stored_png(&bad_crc).is_err());
+        assert!(decode_stored_png(&png[..20]).is_err());
+        assert!(decode_stored_png(&[]).is_err());
+    }
+
+    #[test]
     fn png_encoder_roundtrips_gray_and_rgba() {
         for rgba in [false, true] {
             let (w, h) = (3u32, 2u32);
@@ -1469,7 +1661,7 @@ mod tests {
                 vec![10, 20, 30, 40, 50, 60]
             };
             let png = encode_png(w, h, rgba, &pixels);
-            let (dw, dh, color, decoded) = decode_stored_png(&png);
+            let (dw, dh, color, decoded) = decode_stored_png_test(&png);
             assert_eq!((dw, dh), (w, h));
             assert_eq!(color, if rgba { 6 } else { 0 });
             assert_eq!(decoded, pixels);
@@ -1575,16 +1767,19 @@ mod tests {
             });
         }
         // PNG files decode back to expected RGBA/gray dimensions.
-        let (w, h, color, _px) = decode_stored_png(&fs::read(output.join(&ak.rgba_file)).unwrap());
+        let (w, h, color, _px) =
+            decode_stored_png_test(&fs::read(output.join(&ak.rgba_file)).unwrap());
         assert_eq!((w, h, color), (ak.width, ak.height, 6));
-        let (gw, gh, gcolor, gray) = decode_stored_png(&fs::read(output.join(&ak.file)).unwrap());
+        let (gw, gh, gcolor, gray) =
+            decode_stored_png_test(&fs::read(output.join(&ak.file)).unwrap());
         assert_eq!((gw, gh, gcolor), (ak.width, ak.height, 0));
         assert_eq!(gray.len(), (ak.width * ak.height) as usize);
         let (aw, ah, acolor, _alpha) =
-            decode_stored_png(&fs::read(output.join(&ak.alpha_file)).unwrap());
+            decode_stored_png_test(&fs::read(output.join(&ak.alpha_file)).unwrap());
         assert_eq!((aw, ah, acolor), (ak.width, ak.height, 0));
         let scale = &ak.scale_variants[0];
-        let (sw, sh, scolor, _) = decode_stored_png(&fs::read(output.join(&scale.file)).unwrap());
+        let (sw, sh, scolor, _) =
+            decode_stored_png_test(&fs::read(output.join(&scale.file)).unwrap());
         assert_eq!((sw, sh, scolor), (scale.width, scale.height, 6));
         // Manifest is valid for `icon-check` schema too.
         validate_icon_manifest(&manifest.to_template_manifest()).unwrap();
