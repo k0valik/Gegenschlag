@@ -18,8 +18,12 @@ Typical local use (from repo root, on the validation laptop):
         --ground-truth eval/vision/ground-truth \
         --out eval/vision/scoreboard-scan
 
-    # reuse previously produced probe JSON (pure parser iteration)
-    python3 crates/engine/scripts/vision/scoreboard_scan.py --reuse-ocr
+    # default tier is medium (preferred accuracy); tiny|small|medium selectable
+    python3 crates/engine/scripts/vision/scoreboard_scan.py --tier medium --reuse-ocr
+    python3 crates/engine/scripts/vision/scoreboard_scan.py --tier small --reuse-ocr
+
+    # compare existing per-tier outputs without re-running OCR
+    python3 crates/engine/scripts/vision/scoreboard_scan.py --compare small,medium
 
     # single image smoke
     python3 crates/engine/scripts/vision/scoreboard_scan.py \
@@ -222,26 +226,27 @@ def run_probe(
     timeout_s: float,
     reuse: bool,
 ) -> dict[str, Any]:
-    det = models_dir / f"PP-OCRv6_{tier}_det.mnn"
-    rec = models_dir / f"PP-OCRv6_{tier}_rec.mnn"
-    charset = models_dir / f"ppocr_keys_v6_{tier}.txt"
-    for p in (det, rec, charset):
-        if not p.is_file():
-            return {"error": f"missing model/charset: {p}", "wallMs": 0.0}
     raw_path.parent.mkdir(parents=True, exist_ok=True)
     if reuse and raw_path.is_file():
         try:
             raw = json.loads(raw_path.read_text())
         except Exception as exc:  # noqa: BLE001
             return {"error": f"invalid reused OCR JSON: {exc}", "wallMs": 0.0}
+        elapsed_ms = raw.get("total_elapsed_ms") or 0.0
         return {
             "error": None,
-            "wallMs": 0.0,
+            "wallMs": float(elapsed_ms),
             "reused": True,
             "probeElapsedMs": raw.get("total_elapsed_ms"),
             "resultCount": raw.get("result_count", len(raw.get("results") or raw.get("tokens") or [])),
             "peakRssKb": (raw.get("proc_stats_after") or {}).get("peak_rss_kb"),
         }
+    det = models_dir / f"PP-OCRv6_{tier}_det.mnn"
+    rec = models_dir / f"PP-OCRv6_{tier}_rec.mnn"
+    charset = models_dir / f"ppocr_keys_v6_{tier}.txt"
+    for p in (det, rec, charset):
+        if not p.is_file():
+            return {"error": f"missing model/charset: {p}", "wallMs": 0.0}
     cmd = [
         str(probe_bin),
         str(det),
@@ -845,6 +850,9 @@ def self_test() -> None:
     assert t["warnings"]["money column missing"] == 1
     assert t["byLabel"]["positive"]["detected"] == 1
     assert t["byLabel"]["negative"]["detected"] == 0
+    # Default tier decision: medium preferred, all three tiers remain selectable.
+    assert parse_args(["--self-test"]).tier == "medium"
+    assert set(TIERS) == {"tiny", "small", "medium"}
     print("self-test ok")
 
 
@@ -1251,7 +1259,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("--probe-bin", default=str(DEFAULT_PROBE))
     ap.add_argument("--models-dir", default=str(DEFAULT_MODELS))
     ap.add_argument("--cli-bin", default=None, help="gegenschlag-vision binary (default auto release/debug)")
-    ap.add_argument("--tier", default="small", choices=TIERS)
+    ap.add_argument("--tier", default="medium", choices=TIERS, help="OCR model tier (default: medium; tiny|small|medium selectable)")
     ap.add_argument("--threads", type=int, default=2)
     ap.add_argument("--min-conf", type=float, default=0.15)
     ap.add_argument("--parser-min-token-conf", type=float, default=None, help="optional --min-token-conf passed to CLI (default: parser 0.30)")

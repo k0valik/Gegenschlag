@@ -369,6 +369,105 @@ fn scoreboard_1440p_equipment_and_ocr_variants_fixture() {
 }
 
 #[test]
+fn scoreboard_edge_alias_geometry_and_missing_name_fixture() {
+    let value = run(&[
+        "segment",
+        "--kind",
+        "scoreboard",
+        "--ocr",
+        fixture("fixtures/vision/tokens/scoreboard_edge_aliases_tokens.json").as_str(),
+        "--roster",
+        fixture("fixtures/vision/tokens/scoreboard_roster.json").as_str(),
+        "--compact",
+    ]);
+    let sb = &value["scoreboard"];
+    assert_eq!(sb["detection"]["detected"], true, "{sb:#}");
+    assert_eq!(sb["header"]["mode"], "Competitive");
+    assert_eq!(sb["header"]["rawMode"], "Competitivo");
+    assert_eq!(sb["header"]["map"], "Inferno");
+    assert_eq!(sb["header"]["rawMap"], "Inturno");
+    assert_eq!(
+        sb["header"]["halfWins"]["labels"],
+        serde_json::json!(["1st", "2nd"])
+    );
+    assert_eq!(sb["header"]["halfWins"]["top"], serde_json::json!([7, 6]));
+    assert_eq!(
+        sb["header"]["halfWins"]["bottom"],
+        serde_json::json!([5, 3])
+    );
+    let raw_columns: Vec<&str> = sb["header"]["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    for raw in ["Maney", "Kils", "Deaths", "Assists", "HS%", "OMG"] {
+        assert!(raw_columns.contains(&raw), "{raw_columns:?}");
+    }
+    let warnings: Vec<&str> = sb["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    for needle in [
+        "Competitivo",
+        "Inturno",
+        "'Maney'",
+        "'Kils'",
+        "'OMG'",
+        "'lst'",
+    ] {
+        assert!(
+            warnings.iter().any(|w| w.contains(needle)),
+            "missing {needle} in {warnings:?}"
+        );
+    }
+    let teams = sb["teams"].as_array().unwrap();
+    assert_eq!(teams.len(), 2);
+    assert_eq!(teams[0]["name"], "team_ALPHA");
+    assert_eq!(teams[0]["rawName"], "tearn_ALPHA");
+    assert!(warnings
+        .iter()
+        .any(|w| w.contains("team name alias 'tearn_ALPHA'")));
+    assert_eq!(teams[0]["score"], 13);
+    assert_eq!(teams[1]["score"], 8);
+    let rows: Vec<&Value> = teams
+        .iter()
+        .flat_map(|t| t["players"].as_array().unwrap().iter())
+        .collect();
+    assert_eq!(rows.len(), 10, "{:#}", sb["warnings"]);
+    assert_eq!(rows[0]["nameText"], "alpha_one");
+    assert_eq!(rows[0]["identity"]["key"], "76561198000000201");
+    assert_eq!(rows[3]["nameText"], "delta_4");
+    assert_eq!(rows[4]["nameText"], "echo_five");
+    assert_eq!(rows[5]["nameText"], "foxtrot_six");
+    assert_eq!(rows[6]["nameText"], "玩家一号");
+    assert_eq!(rows[6]["identity"]["status"], "unknown");
+    assert!(!rows[6]["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w.as_str().unwrap().contains("name token missing")));
+    assert!(rows[9]["nameText"].is_null());
+    assert!(rows[9]["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w.as_str().unwrap().contains("name token missing")));
+    for row in &rows {
+        if let Some(name) = row["nameText"].as_str() {
+            assert!(
+                !name.contains("COUNTER") && !name.contains("TERRORISTS") && !name.contains("user"),
+                "contaminated name: {name}"
+            );
+        }
+    }
+    let observations = value["observations"].as_array().unwrap();
+    assert_eq!(observations.len(), 9);
+}
+
+#[test]
 fn bridge_killfeed_and_scoreboard_match_core_and_economy_schema() {
     use gegenschlag_engine::core::economy_estimation::adapt_vision_batch;
     use gegenschlag_engine::core::vision::{ObservationBatch, VisionValidationLimits};

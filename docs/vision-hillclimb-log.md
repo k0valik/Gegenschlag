@@ -292,8 +292,10 @@ characters during decoding. To add Cyrillic you need either:
 For our region's names (European, Japanese/Chinese weeb names, Russian/Ukrainian, l33t/ASCII
 drawings/Unicode), the practical plan is:
 
-1. **Start with PP-OCRv6 small**, selectable tier via config/probe; keep medium optional.
-   Validation says small is the sane default and medium is much slower with mixed gains.
+1. **Use PP-OCRv6 medium as the preferred default tier** (tiny/small/medium remain selectable
+   via config/probe). The Stage 3 scoreboard scan found medium fixed small's raw name/numeric
+   OCR errors with no net regressions, at ~4.1x probe latency and ~2.6x peak RSS on the old
+   laptop; keep small as the fallback if a latency budget requires it.
 2. **Use name-image clustering as the primary identity mechanism**, so OCR runs mostly once
    per new visual name rather than every frame.
 3. Build a real name-crop/name-string dataset from linked demo rosters + captured crops:

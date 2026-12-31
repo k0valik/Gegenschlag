@@ -1113,9 +1113,9 @@ mod tests {
         let models = tmp.path().join("models");
         fs::create_dir_all(&models).unwrap();
         for name in [
-            "PP-OCRv6_small_det.mnn",
-            "PP-OCRv6_small_rec.mnn",
-            "ppocr_keys_v6_small.txt",
+            "PP-OCRv6_medium_det.mnn",
+            "PP-OCRv6_medium_rec.mnn",
+            "ppocr_keys_v6_medium.txt",
         ] {
             fs::write(models.join(name), b"stub").unwrap();
         }

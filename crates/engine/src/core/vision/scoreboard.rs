@@ -10,6 +10,15 @@ use super::ocr::{group_rows, normalize_ocr_text, OcrToken, RowGroup, RowGroupCon
 use crate::core::identity::{IdentityResolution, IdentityResolver};
 use serde::{Deserialize, Serialize};
 
+/// Half-width of the dominant roster-name horizontal band (normalized ROI u).
+const NAME_BAND_HALF_WIDTH: f32 = 0.11;
+/// Left scoreboard column (team score / half-win history) upper bound.
+const LEFT_COLUMN_U_MAX: f32 = 0.25;
+/// Maximum horizontal distance of a big team score from the left-column anchor.
+const TEAM_SCORE_ANCHOR_TOLERANCE: f32 = 0.06;
+/// Big team score digits must be clearly taller than normal row text.
+const TEAM_SCORE_HEIGHT_RATIO: f32 = 1.45;
+
 /// Detection/parsing configuration.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -127,9 +136,15 @@ pub struct ScoreboardHeader {
     /// Game mode (e.g. `Competitive`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// Raw OCR mode text when an alias/fuzzy match normalized it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_mode: Option<String>,
     /// Map name as read (e.g. `Dust II`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub map: Option<String>,
+    /// Raw OCR map text when an alias/fuzzy match normalized it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_map: Option<String>,
     /// Round timer text (`13:04`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timer: Option<String>,
@@ -202,6 +217,9 @@ pub struct ScoreboardTeam {
     /// Team name (e.g. `team_R3ZLOO`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Raw OCR team label when an alias/OCR-variant normalized it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_name: Option<String>,
     /// Team round score (big digit on the left).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub score: Option<i32>,
@@ -349,7 +367,8 @@ pub fn extract_scoreboard_with_resolver(
     // Discover column anchors from header tokens.
     let mut columns = config.fallback_columns.clone();
     let mut header = ScoreboardHeader::default();
-    discover_columns_and_header(&norm_tokens, &mut columns, &mut header);
+    discover_columns_and_header(&norm_tokens, &mut columns, &mut header, &mut warnings);
+    let name_band = estimate_name_band(&norm_tokens, &columns);
 
     // Group rows in ROI-local pixel space for stable adaptive tolerance.
     let local_roi_tokens: Vec<OcrToken> = usable
@@ -378,8 +397,8 @@ pub fn extract_scoreboard_with_resolver(
 
     // Team label/score/aux metadata.
     let team_names = collect_team_names(&norm_tokens);
-    collect_header_metadata(&norm_tokens, &mut header);
-    header.half_wins = collect_half_wins(&norm_tokens);
+    collect_header_metadata(&norm_tokens, &mut header, &mut warnings);
+    header.half_wins = collect_half_wins(&norm_tokens, &mut warnings);
 
     // Identify player rows.
     let mut player_rows: Vec<ParsedRow> = Vec::new();
@@ -391,6 +410,7 @@ pub fn extract_scoreboard_with_resolver(
             &usable,
             &roi,
             &columns,
+            name_band,
             resolver,
             &mut warnings,
         ) {
@@ -426,6 +446,7 @@ pub fn extract_scoreboard_with_resolver(
             band_bottom,
             &team_names,
             &norm_tokens,
+            &mut warnings,
         );
     }
     if config.infer_sides_from_layout {
@@ -497,7 +518,7 @@ struct ParsedRow {
 }
 
 struct TeamNameToken {
-    text: String,
+    raw: String,
     v: f32,
 }
 
@@ -506,10 +527,13 @@ fn detect_scoreboard(tokens: &[NormToken<'_>], config: &ScoreboardConfig) -> Sco
     let mut evidence = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     let keywords: &[(&str, &[&str])] = &[
-        ("money", &["money", "monay"]),
-        ("kills", &["kills", "kill", "klls"]),
-        ("deaths", &["deaths", "death", "deatha"]),
-        ("assists", &["assists", "assist", "asslsts"]),
+        ("money", &["money", "monay", "maney", "m0ney"]),
+        (
+            "kills",
+            &["kills", "kill", "klls", "kils", "kiils", "kilis"],
+        ),
+        ("deaths", &["deaths", "death", "deatha", "deatl1s"]),
+        ("assists", &["assists", "assist", "asslsts", "assits"]),
         ("hs%", &["hs%", "hs", "h5%", "hs96", "hs9"]),
         ("dmg", &["dmg", "omg", "dmq"]),
         ("alive", &["alive", "alive:"]),
@@ -543,10 +567,30 @@ fn detect_scoreboard(tokens: &[NormToken<'_>], config: &ScoreboardConfig) -> Sco
     }
 }
 
+fn canonical_column_label(raw: &str) -> Option<(&'static str, &'static str)> {
+    let lower = normalize_ocr_text(raw).to_ascii_lowercase();
+    let trimmed = lower.trim_matches('.');
+    match trimmed {
+        "money" | "monay" | "maney" | "m0ney" => Some(("money", "Money")),
+        "kills" | "kill" | "klls" | "kils" | "kiils" | "kilis" | "k1lls" => {
+            Some(("kills", "Kills"))
+        }
+        "deaths" | "death" | "deatha" | "deatl1s" => Some(("deaths", "Deaths")),
+        "assists" | "assist" | "asslsts" | "assits" => Some(("assists", "Assists")),
+        "hs%" | "hs" | "h5%" | "hs96" | "hs9" => Some(("hs", "HS%")),
+        "dmg" | "omg" | "dmq" => Some(("dmg", "DMG")),
+        "equip" | "equipment" | "equipvalue" | "equipmentvalue" | "gear" => {
+            Some(("equipment", "Equipment"))
+        }
+        _ => None,
+    }
+}
+
 fn discover_columns_and_header(
     tokens: &[NormToken<'_>],
     columns: &mut ScoreboardColumns,
     header: &mut ScoreboardHeader,
+    warnings: &mut Vec<String>,
 ) {
     let mut found_money = None;
     let mut found_kills = None;
@@ -557,35 +601,29 @@ fn discover_columns_and_header(
     let mut found_equipment = None;
     let mut header_words = Vec::new();
     for token in tokens {
-        let lower = normalize_ocr_text(&token.token.text).to_ascii_lowercase();
         // Header column labels live in the upper half of the overlay.
-        let is_header_zone = token.v < 0.35;
-        if is_header_zone {
-            if matches!(lower.as_str(), "money" | "monay") {
-                found_money = Some(token.u);
-                header_words.push(token.token.normalized_text());
-            } else if matches!(lower.as_str(), "kills" | "kill" | "klls") {
-                found_kills = Some(token.u);
-                header_words.push(token.token.normalized_text());
-            } else if matches!(lower.as_str(), "deaths" | "death" | "deatha") {
-                found_deaths = Some(token.u);
-                header_words.push(token.token.normalized_text());
-            } else if matches!(lower.as_str(), "assists" | "assist" | "asslsts") {
-                found_assists = Some(token.u);
-                header_words.push(token.token.normalized_text());
-            } else if matches!(lower.as_str(), "hs%" | "hs" | "h5%" | "hs96" | "hs9") {
-                found_hs = Some(token.u);
-                header_words.push(token.token.normalized_text());
-            } else if matches!(lower.as_str(), "dmg" | "omg" | "dmq") {
-                found_dmg = Some(token.u);
-                header_words.push(token.token.normalized_text());
-            } else if matches!(
-                lower.as_str(),
-                "equip" | "equipment" | "equipvalue" | "equipmentvalue" | "gear"
-            ) {
-                found_equipment = Some(token.u);
-                header_words.push(token.token.normalized_text());
-            }
+        if token.v >= 0.35 {
+            continue;
+        }
+        let raw = token.token.normalized_text();
+        let Some((kind, canonical)) = canonical_column_label(&raw) else {
+            continue;
+        };
+        match kind {
+            "money" => found_money = Some(token.u),
+            "kills" => found_kills = Some(token.u),
+            "deaths" => found_deaths = Some(token.u),
+            "assists" => found_assists = Some(token.u),
+            "hs" => found_hs = Some(token.u),
+            "dmg" => found_dmg = Some(token.u),
+            "equipment" => found_equipment = Some(token.u),
+            _ => {}
+        }
+        header_words.push(raw.clone());
+        if raw.to_ascii_lowercase() != canonical.to_ascii_lowercase() {
+            warnings.push(format!(
+                "header column alias '{raw}' normalized to '{canonical}'"
+            ));
         }
     }
     if let Some(u) = found_money {
@@ -656,7 +694,76 @@ fn discover_columns_and_header(
     header.columns.dedup();
 }
 
-fn collect_header_metadata(tokens: &[NormToken<'_>], header: &mut ScoreboardHeader) {
+fn compact_alnum(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+fn split_header_words(raw: &str) -> Vec<String> {
+    raw.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_lowercase())
+        .collect()
+}
+
+fn levenshtein_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0usize; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        cur[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            cur[j + 1] = (prev[j + 1] + 1).min(cur[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
+/// Conservative OCR-confusable fuzzy match for short header words (map/mode).
+fn fuzzy_label_match(word: &str, target: &str) -> Option<usize> {
+    let len = target.chars().count();
+    let allowed = if len >= 6 {
+        2
+    } else if len >= 4 {
+        1
+    } else {
+        0
+    };
+    let dist = levenshtein_distance(word, target);
+    (dist <= allowed).then_some(dist)
+}
+
+const HEADER_MODES: [(&str, &[&str]); 4] = [
+    ("Competitive", &["competitive", "premier"]),
+    ("Wingman", &["wingman"]),
+    ("Casual", &["casual"]),
+    ("Deathmatch", &["deathmatch"]),
+];
+
+const HEADER_MAPS: [(&str, &[&str]); 11] = [
+    ("Dust II", &["dust ii", "dust2"]),
+    ("Mirage", &["mirage"]),
+    ("Inferno", &["inferno"]),
+    ("Nuke", &["nuke"]),
+    ("Overpass", &["overpass"]),
+    ("Ancient", &["ancient"]),
+    ("Anubis", &["anubis"]),
+    ("Train", &["train"]),
+    ("Cache", &["cache"]),
+    ("Office", &["office"]),
+    ("Italy", &["italy"]),
+];
+
+fn collect_header_metadata(
+    tokens: &[NormToken<'_>],
+    header: &mut ScoreboardHeader,
+    warnings: &mut Vec<String>,
+) {
     let mut top_tokens: Vec<&NormToken<'_>> = tokens.iter().filter(|t| t.v < 0.22).collect();
     top_tokens.sort_by(|a, b| a.token.bbox.x.total_cmp(&b.token.bbox.x));
     let top_text = top_tokens
@@ -665,31 +772,127 @@ fn collect_header_metadata(tokens: &[NormToken<'_>], header: &mut ScoreboardHead
         .collect::<Vec<_>>()
         .join(" ");
     let lower = top_text.to_ascii_lowercase();
-    let mode_aliases: [(&str, &[&str]); 4] = [
-        ("Competitive", &["competitive", "premier"]),
-        ("Wingman", &["wingman"]),
-        ("Casual", &["casual"]),
-        ("Deathmatch", &["deathmatch"]),
-    ];
-    for (mode, aliases) in mode_aliases {
-        if aliases.iter().any(|a| lower.contains(a)) {
-            header.mode = Some(mode.to_string());
-            break;
+    // Mode: exact alias containment first, then conservative fuzzy match for
+    // OCR-confusable words (e.g. `Competitivo`).
+    'mode: for (mode, aliases) in HEADER_MODES {
+        for alias in aliases {
+            if lower.contains(alias) {
+                header.mode = Some(mode.to_string());
+                let canonical_lower = mode.to_ascii_lowercase();
+                if !lower.contains(&canonical_lower) {
+                    if let Some(raw) = top_tokens.iter().find_map(|t| {
+                        let raw = t.token.normalized_text();
+                        aliases
+                            .iter()
+                            .any(|a| raw.to_ascii_lowercase().contains(a))
+                            .then_some(raw)
+                    }) {
+                        warnings.push(format!("header mode alias '{raw}' normalized to '{mode}'"));
+                        header.raw_mode = Some(raw);
+                    }
+                }
+                break 'mode;
+            }
         }
     }
-    for map in [
-        "Dust II", "Dust2", "Mirage", "Inferno", "Nuke", "Overpass", "Ancient", "Anubis", "Train",
-        "Cache", "Office", "Italy",
-    ] {
-        if lower.contains(&map.to_ascii_lowercase()) {
-            header.map = Some(if map == "Dust2" {
-                "Dust II".to_string()
-            } else {
-                map.to_string()
-            });
-            break;
+    if header.mode.is_none() {
+        let mut best: Option<(usize, usize, &str, String)> = None;
+        for token in &top_tokens {
+            let raw = token.token.normalized_text();
+            for word in split_header_words(&raw) {
+                for (canonical, alias) in HEADER_MODES {
+                    let target = compact_alnum(alias[0]);
+                    if let Some(dist) = fuzzy_label_match(&word, &target) {
+                        let key = (dist, usize::MAX - target.len());
+                        if best.as_ref().map(|b| key < (b.0, b.1)).unwrap_or(true) {
+                            best = Some((dist, usize::MAX - target.len(), canonical, raw.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((_, _, canonical, raw)) = best {
+            header.mode = Some(canonical.to_string());
+            if raw.to_ascii_lowercase() != canonical.to_ascii_lowercase() {
+                warnings.push(format!(
+                    "header mode OCR variant '{raw}' normalized to '{canonical}'"
+                ));
+                header.raw_mode = Some(raw);
+            }
         }
     }
+    // Map: exact header substring first, then fuzzy match to known map names.
+    let mut raw_map: Option<String> = None;
+    'maps: for (map, aliases) in HEADER_MAPS {
+        for alias in aliases {
+            if lower.contains(alias) {
+                header.map = Some(map.to_string());
+                let canonical_lower = map.to_ascii_lowercase();
+                if !lower.contains(&canonical_lower) {
+                    if let Some(raw) = top_tokens.iter().find_map(|t| {
+                        let raw = t.token.normalized_text();
+                        raw.to_ascii_lowercase().contains(alias).then_some(raw)
+                    }) {
+                        warnings.push(format!("header map alias '{raw}' normalized to '{map}'"));
+                        raw_map = Some(raw);
+                    }
+                }
+                break 'maps;
+            }
+        }
+    }
+    if header.map.is_none() {
+        let mode_prefixes = ["competitive", "premier", "wingman", "casual", "deathmatch"];
+        let mut best: Option<(usize, usize, &str, String)> = None;
+        for token in &top_tokens {
+            let raw = token.token.normalized_text();
+            let raw_lower = raw.to_ascii_lowercase();
+            let mut words = split_header_words(&raw);
+            for word in words.clone() {
+                for prefix in mode_prefixes {
+                    if let Some(rest) = word.strip_prefix(prefix) {
+                        if !rest.is_empty() {
+                            words.push(rest.to_string());
+                        }
+                    }
+                }
+            }
+            for prefix in mode_prefixes {
+                if let Some(rest) = raw_lower.strip_prefix(prefix) {
+                    if !rest.is_empty() {
+                        words.push(rest.to_string());
+                    }
+                }
+            }
+            for word in words {
+                let word = compact_alnum(&word);
+                if word.is_empty() {
+                    continue;
+                }
+                for (map, aliases) in HEADER_MAPS {
+                    for alias in aliases {
+                        let target = compact_alnum(alias);
+                        if let Some(dist) = fuzzy_label_match(&word, &target) {
+                            let key = (dist, usize::MAX - target.len());
+                            if best.as_ref().map(|b| key < (b.0, b.1)).unwrap_or(true) {
+                                best = Some((dist, usize::MAX - target.len(), map, raw.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((_, _, canonical, raw)) = best {
+            header.map = Some(canonical.to_string());
+            if raw.to_ascii_lowercase() != canonical.to_ascii_lowercase() {
+                warnings.push(format!(
+                    "header map OCR variant '{raw}' normalized to '{canonical}'"
+                ));
+                raw_map = Some(raw);
+            }
+        }
+    }
+    header.raw_map = raw_map;
     // Timer: prefer top-right token matching mm:ss.
     for token in tokens {
         let text = token.token.normalized_text();
@@ -731,7 +934,10 @@ fn parse_small_non_negative_int(text: &str, max: i32) -> Option<i32> {
     (0..=max).contains(&value).then_some(value)
 }
 
-fn collect_half_wins(tokens: &[NormToken<'_>]) -> Option<ScoreboardHalfWins> {
+fn collect_half_wins(
+    tokens: &[NormToken<'_>],
+    warnings: &mut Vec<String>,
+) -> Option<ScoreboardHalfWins> {
     // Half labels are small left-column tokens (`1st`, `2nd`, ...); OCR may
     // read `1st` as `lst`/`Ist`.
     let mut labels: Vec<(f32, f32, String)> = Vec::new();
@@ -747,7 +953,12 @@ fn collect_half_wins(tokens: &[NormToken<'_>]) -> Option<ScoreboardHalfWins> {
             _ => None,
         };
         if let Some(label) = normalized {
-            if token.u < 0.18 {
+            if token.u < LEFT_COLUMN_U_MAX {
+                if lower != label {
+                    warnings.push(format!(
+                        "half-win label alias '{text}' normalized to '{label}'"
+                    ));
+                }
                 labels.push((token.u, token.v, label.to_string()));
             }
         }
@@ -761,7 +972,7 @@ fn collect_half_wins(tokens: &[NormToken<'_>]) -> Option<ScoreboardHalfWins> {
     let label_v_max = labels.iter().map(|l| l.1).fold(f32::NEG_INFINITY, f32::max);
     let parse_line = |v_lo: f32, v_hi: f32, target: &mut Vec<Option<i32>>| {
         for token in tokens {
-            if token.u >= 0.18 || token.v < v_lo || token.v > v_hi {
+            if token.u >= LEFT_COLUMN_U_MAX || token.v < v_lo || token.v > v_hi {
                 continue;
             }
             let Some(value) = parse_small_non_negative_int(&token.token.text, 99) else {
@@ -801,12 +1012,15 @@ fn collect_team_names(tokens: &[NormToken<'_>]) -> Vec<TeamNameToken> {
     for token in tokens {
         let text = token.token.normalized_text();
         let lower = text.to_ascii_lowercase();
-        if lower.contains("team") && token.u < 0.4 && !lower.contains("loss bonus") {
-            // Exclude headers that merely mention team? Scoreboard uses
-            // `team_<name>` tokens.
-            if lower.starts_with("team") || lower.contains("team_") {
-                names.push(TeamNameToken { text, v: token.v });
-            }
+        let is_team_label =
+            lower.starts_with("team") || lower.contains("team_") || lower.starts_with("tearn_");
+        if is_team_label && token.u < 0.4 && !lower.contains("loss bonus") {
+            // Scoreboard uses `team_<name>` tokens (OCR may misread `team` as
+            // `tearn`); alias normalization happens in assign_team_metadata.
+            names.push(TeamNameToken {
+                raw: clean_team_name(&text),
+                v: token.v,
+            });
         }
     }
     names.sort_by(|a, b| a.v.total_cmp(&b.v));
@@ -850,6 +1064,88 @@ fn team_partition_midpoint(
     0.5
 }
 
+fn is_name_meta_lower(lower: &str) -> bool {
+    lower.starts_with("alive")
+        || lower.contains("team_")
+        || lower.starts_with("team")
+        || lower.starts_with("tearn")
+        || lower.contains("loss bonus")
+        || matches!(
+            lower,
+            "1st" | "lst" | "ist" | "2nd" | "3rd" | "3th" | "4th" | "5th"
+        )
+}
+
+/// Estimate the dominant roster-name horizontal band from alpha-weighted token
+/// positions. Team labels and background chat sit left of this band; header
+/// labels sit above it. Returns `None` when there is too little text evidence.
+fn estimate_name_band(tokens: &[NormToken<'_>], columns: &ScoreboardColumns) -> Option<(f32, f32)> {
+    let limit = (columns.money.min(0.575) - 0.055).max(0.05);
+    let mut points: Vec<(f32, usize)> = Vec::new();
+    for token in tokens {
+        if token.v < 0.24 || token.u > limit {
+            continue;
+        }
+        let text = normalize_ocr_text(&token.token.text);
+        if !is_name_like(&text) {
+            continue;
+        }
+        let lower = text.to_ascii_lowercase();
+        if is_name_meta_lower(&lower) || canonical_column_label(&text).is_some() {
+            continue;
+        }
+        let alpha = text.chars().filter(|c| c.is_alphabetic()).count();
+        if alpha >= 2 {
+            points.push((token.u, alpha));
+        }
+    }
+    let total_weight: usize = points.iter().map(|(_, w)| *w).sum();
+    if points.is_empty() || total_weight < 6 {
+        return None;
+    }
+    points.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let half_weight = total_weight / 2;
+    let mut cumulative = 0usize;
+    let mut median = points.last().map(|p| p.0).unwrap_or(0.5);
+    for (u, weight) in points {
+        cumulative += weight;
+        if cumulative > half_weight {
+            median = u;
+            break;
+        }
+    }
+    let lo = (median - NAME_BAND_HALF_WIDTH).max(0.0);
+    let hi = (median + NAME_BAND_HALF_WIDTH).min(1.0);
+    Some((lo, hi))
+}
+
+/// Anchor for the left score/team-label column from half-win ordinal labels
+/// (or `team_` labels as fallback). Used to keep big team-score detection off
+/// stray left-edge HUD/background tokens.
+fn left_column_anchor(tokens: &[NormToken<'_>], team_names: &[TeamNameToken]) -> Option<f32> {
+    let mut positions: Vec<f32> = Vec::new();
+    for token in tokens {
+        if token.u >= LEFT_COLUMN_U_MAX {
+            continue;
+        }
+        let lower = token.token.normalized_text().to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "1st" | "lst" | "ist" | "2nd" | "3rd" | "3th" | "4th" | "5th"
+        ) || lower.starts_with("team")
+        {
+            positions.push(token.u);
+        }
+    }
+    let _ = team_names;
+    if positions.is_empty() {
+        return None;
+    }
+    let lo = positions.iter().copied().fold(f32::INFINITY, f32::min);
+    let hi = positions.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    Some((lo + hi) / 2.0)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn parse_player_row(
     group: &RowGroup,
@@ -858,6 +1154,7 @@ fn parse_player_row(
     original_tokens: &[&OcrToken],
     roi: &super::layout::PixelRect,
     columns: &ScoreboardColumns,
+    name_band: Option<(f32, f32)>,
     resolver: Option<&IdentityResolver>,
     warnings: &mut Vec<String>,
 ) -> Option<ParsedRow> {
@@ -1003,7 +1300,9 @@ fn parse_player_row(
         .unwrap_or(columns.money);
     let name_column_limit = (money_u.min(columns.money) - 0.055).max(0.05);
 
-    // Collect name-side tokens left of the money/name boundary.
+    // Collect name-side tokens left of the money/name boundary, restricted to
+    // the dominant roster-name horizontal band when layout evidence exists.
+    let mut ignored_name_tokens: Vec<String> = Vec::new();
     for (i, (_, token)) in tokens.iter().enumerate() {
         if Some(i) == money_token_idx || Some(i) == equip_token_idx {
             continue;
@@ -1012,24 +1311,38 @@ fn parse_player_row(
         let u = token_u(token);
         if u < name_column_limit {
             let lower = text.to_ascii_lowercase();
-            let is_meta = lower.starts_with("alive")
-                || lower.contains("team_")
-                || lower.starts_with("team")
-                || lower.contains("loss bonus");
+            let is_meta = is_name_meta_lower(&lower);
             if !is_meta && is_name_like(&text) && text.chars().count() >= 2 {
-                name_tokens.push(text);
+                let in_band = name_band.map(|(lo, hi)| u >= lo && u <= hi).unwrap_or(true);
+                if in_band {
+                    name_tokens.push(text);
+                } else if text.chars().count() <= 48 {
+                    ignored_name_tokens.push(text);
+                }
             }
         }
     }
     let name_text = clean_scoreboard_name(&name_tokens.join(" "));
     if name_text.is_none() {
-        warnings.push(format!("row v={mean_v:.2}: skipped (no player name token)"));
-        return None;
+        let looks_like_player_row = money_token_idx.is_some() || numeric_count >= 4;
+        if !looks_like_player_row {
+            // Auxiliary numeric bands (e.g. half-win numbers) are not player
+            // rows; keep the explicit skip warning only when numeric evidence
+            // suggests a candidate row, and stay silent for headers/labels.
+            if numeric_count >= 2 {
+                warnings.push(format!("row v={mean_v:.2}: skipped (no player name token)"));
+            }
+            return None;
+        }
+        // Preserve stat rows whose name cell produced no usable OCR text
+        // (e.g. exotic/non-Latin names dropped by OCR) with an explicit warning.
     }
     if money_token_idx.is_none() && numeric_count < 4 {
         return None;
     }
-    if has_alive_or_team && money_token_idx.is_none() {
+    // Team metadata tokens (`Alive: x/5`) can share a row band with the first
+    // or last player row; only reject metadata rows without stat evidence.
+    if has_alive_or_team && money_token_idx.is_none() && numeric_count < 4 {
         return None;
     }
     // Assign numeric fields to columns by nearest anchor, resolving collisions
@@ -1147,7 +1460,18 @@ fn parse_player_row(
     }
     if name_text.is_none() {
         confidence *= 0.8;
-        row_warnings.push("name not parsed".to_string());
+        row_warnings
+            .push("name token missing (OCR gap; possibly non-Latin/exotic name)".to_string());
+    }
+    if !ignored_name_tokens.is_empty() {
+        let mut sample: Vec<String> = ignored_name_tokens.into_iter().take(3).collect();
+        if sample.len() > 3 {
+            sample.truncate(3);
+        }
+        row_warnings.push(format!(
+            "ignored name-band outlier tokens: {}",
+            sample.join(", ")
+        ));
     }
     if fields_found < expected_fields {
         row_warnings.push(format!(
@@ -1161,9 +1485,22 @@ fn parse_player_row(
     );
     let _ = original_tokens;
     let identity = resolver.and_then(|r| {
-        name_text
-            .as_deref()
-            .map(|name| r.resolve_with_tag_fallback(name, None))
+        let name = name_text.as_deref()?;
+        let primary = r.resolve_with_tag_fallback(name, None);
+        if primary.is_resolved() {
+            return Some(primary);
+        }
+        // If the joined raw name is still unresolved (e.g. a non-name tag/icon
+        // token sits inside the name band next to the real name), try each
+        // preserved name token and accept only if exactly one resolves.
+        let mut resolved_tokens = name_tokens.iter().filter_map(|token| {
+            let res = r.resolve_with_tag_fallback(token, None);
+            res.is_resolved().then_some(res)
+        });
+        match (resolved_tokens.next(), resolved_tokens.next()) {
+            (Some(single), None) => Some(single),
+            _ => Some(primary),
+        }
     });
     Some(ParsedRow {
         row_v: mean_v,
@@ -1205,6 +1542,7 @@ fn assign_team_metadata(
     band_bottom: f32,
     team_names: &[TeamNameToken],
     tokens: &[NormToken<'_>],
+    warnings: &mut Vec<String>,
 ) {
     // Team name: closest label within band.
     if let Some(name) = team_names
@@ -1212,12 +1550,21 @@ fn assign_team_metadata(
         .find(|n| n.v >= band_top && n.v <= band_bottom)
         .or_else(|| team_names.get(team_idx))
     {
-        team.name = Some(clean_team_name(&name.text));
+        let (canonical, changed) = canonical_team_name(&name.raw);
+        if changed {
+            team.raw_name = Some(name.raw.clone());
+            warnings.push(format!(
+                "team name alias '{}' normalized to '{}'",
+                name.raw, canonical
+            ));
+        }
+        team.name = Some(canonical);
     }
-    // Score: largest-height integer token in left area of band. Team score
-    // digits are visibly larger than roster/half-win numbers; require the
-    // token height to stand out from the median so half-win digits near the
-    // boundary are not mistaken for the team score.
+    // Score: largest-height integer token aligned with the left score/team
+    // column (anchored by half-win/team labels). Requiring both alignment and
+    // a clearly larger glyph height rejects stray left-edge HUD/background
+    // tokens while accepting the real big round-score digits.
+    let left_anchor = left_column_anchor(tokens, team_names);
     let mut heights: Vec<f32> = tokens.iter().map(|t| t.token.bbox.h).collect();
     heights.sort_by(|a, b| a.total_cmp(b));
     let median_height = heights
@@ -1225,7 +1572,7 @@ fn assign_team_metadata(
         .copied()
         .unwrap_or(12.0)
         .max(1.0);
-    let score_height_floor = (median_height * 1.15).max(median_height + 3.0);
+    let score_height_floor = (median_height * TEAM_SCORE_HEIGHT_RATIO).max(median_height + 5.0);
     let mut score_best: Option<(f32, i32)> = None;
     let mut alive: Option<(u32, u32)> = None;
     for token in tokens {
@@ -1238,7 +1585,11 @@ fn assign_team_metadata(
             alive = Some((a, total));
             continue;
         }
-        if token.u < 0.15 {
+        let in_score_column = match left_anchor {
+            Some(anchor) => (token.u - anchor).abs() <= TEAM_SCORE_ANCHOR_TOLERANCE,
+            None => token.u < 0.15,
+        };
+        if in_score_column {
             if let Ok(value) = text.trim_matches('|').parse::<i32>() {
                 if (0..=99).contains(&value) {
                     let height = token.token.bbox.h;
@@ -1262,6 +1613,32 @@ fn clean_team_name(raw: &str) -> String {
     normalize_ocr_text(raw)
         .trim_matches(|c: char| c == ':' || c == '|' || c.is_whitespace())
         .to_string()
+}
+
+/// Canonicalize obvious team-label OCR variants and standard side labels.
+/// Returns `(canonical, changed)` so callers can preserve the raw OCR text and
+/// emit an explicit alias warning.
+fn canonical_team_name(raw: &str) -> (String, bool) {
+    let cleaned = clean_team_name(raw);
+    let lower = cleaned.to_ascii_lowercase();
+    if let Some(rest) = cleaned.strip_prefix("tearn_") {
+        if !rest.is_empty() {
+            return (format!("team_{rest}"), true);
+        }
+    }
+    if let Some(rest) = cleaned.strip_prefix("team ") {
+        if !rest.trim().is_empty() {
+            return (format!("team_{}", rest.trim()), true);
+        }
+    }
+    match lower.as_str() {
+        "counter-terrorists" | "counter terrorists" | "counterterrorists" | "ct" => (
+            "Counter-Terrorists".to_string(),
+            lower != "counter-terrorists",
+        ),
+        "terrorists" | "terrorist" | "t" => ("Terrorists".to_string(), lower != "terrorists"),
+        _ => (cleaned, false),
+    }
 }
 
 fn clean_scoreboard_name(raw: &str) -> Option<String> {
@@ -1519,6 +1896,15 @@ mod tests {
         OcrToken::new(text, 0.92, OcrBbox::new(x, y, w, h))
     }
 
+    /// Synthetic token positioned in normalized scoreboard-ROI coordinates
+    /// (u,v) for the default 1366x768 profile ROI (x=220,y=185,w=930,h=390).
+    /// Coordinates use redacted, synthetic text only.
+    fn roi_tok(text: &str, u: f32, v: f32, w: f32, h: f32) -> OcrToken {
+        let cx = 220.0 + u * 930.0;
+        let cy = 185.0 + v * 390.0;
+        tok(text, cx - w / 2.0, cy - h / 2.0, w, h)
+    }
+
     /// Build a synthetic 1366x768 scoreboard OCR token set matching the
     /// normalized layout of the committed fixtures (without copying names).
     fn synthetic_scoreboard_tokens() -> Vec<OcrToken> {
@@ -1711,8 +2097,8 @@ mod tests {
     #[test]
     fn scoreboard_occlusion_missing_columns_are_reported() {
         let mut tokens = synthetic_scoreboard_tokens();
-        // Drop bottom team rows to simulate partial occlusion.
-        tokens.retain(|t| !(t.bbox.y > 420.0 && t.text.starts_with("beta_")));
+        // Drop the entire bottom team block to simulate partial occlusion.
+        tokens.retain(|t| t.bbox.y <= 420.0);
         let out = extract_scoreboard(
             &tokens,
             1366,
@@ -1911,5 +2297,247 @@ mod tests {
         assert!(out.detection.detected, "{:?}", out.detection);
         assert_eq!(out.player_row_count(), 2, "{:#?}", out.teams);
         assert_eq!(out.header.map.as_deref(), Some("Dust II"));
+    }
+
+    fn edge_capture_tokens() -> Vec<OcrToken> {
+        let mut tokens = Vec::new();
+        tokens.push(roi_tok("Competitive | Dust II", 0.25, 0.06, 150.0, 12.0));
+        tokens.push(roi_tok("13:04", 0.80, 0.06, 40.0, 12.0));
+        for (text, u) in [
+            ("Kills", 0.616),
+            ("Deaths", 0.655),
+            ("Assists", 0.693),
+            ("HS%", 0.736),
+            ("DMG", 0.780),
+        ] {
+            tokens.push(roi_tok(text, u, 0.22, 36.0, 11.0));
+        }
+        // Real big scores aligned with the left score column + a stray
+        // left-edge token that must not become a team score.
+        tokens.push(roi_tok("13", 0.175, 0.31, 50.0, 26.0));
+        tokens.push(roi_tok("8", 0.177, 0.80, 34.0, 24.0));
+        tokens.push(roi_tok("82", 0.083, 0.86, 24.0, 16.0));
+        // Half-win labels and per-half values.
+        for (text, u, v) in [
+            ("1st", 0.162, 0.585),
+            ("2nd", 0.192, 0.585),
+            ("7", 0.162, 0.535),
+            ("6", 0.192, 0.535),
+            ("5", 0.162, 0.635),
+            ("3", 0.192, 0.635),
+        ] {
+            tokens.push(roi_tok(text, u, v, 22.0, 12.0));
+        }
+        let top_v = [0.27, 0.32, 0.37, 0.42, 0.47];
+        let bottom_v = [0.76, 0.81, 0.86, 0.91, 0.96];
+        let top_names = ["red_one", "red_two", "red_three", "red_four", "red_five"];
+        let bottom_names = ["blue_one", "玩家一号", "blue_three", "blue_four"];
+        for (i, v) in top_v.iter().enumerate() {
+            let name = top_names[i];
+            tokens.push(roi_tok(name, 0.33, *v, 70.0, 12.0));
+            for (j, (val, u)) in [
+                (format!("{}", 10 + i), 0.616f32),
+                (format!("{}", 5 + i), 0.655),
+                ("1".to_string(), 0.693),
+                ("50%".to_string(), 0.736),
+                (format!("{}", 800 + i as i32 * 10), 0.780),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let _ = j;
+                tokens.push(roi_tok(val, *u, *v, 24.0, 12.0));
+            }
+        }
+        // Bottom team: one non-Latin name, one row with missing OCR name
+        // token, and background/team-label tokens aligned with rows.
+        for (i, v) in bottom_v.iter().enumerate() {
+            if i != 4 {
+                let name = bottom_names[i];
+                tokens.push(roi_tok(name, 0.33, *v, 70.0, 12.0));
+            }
+            for (val, u) in [
+                (format!("{}", 8 + i), 0.616f32),
+                (format!("{}", 4 + i), 0.655),
+                ("2".to_string(), 0.693),
+                ("40%".to_string(), 0.736),
+                (format!("{}", 600 + i as i32 * 10), 0.780),
+            ] {
+                tokens.push(roi_tok(&val, u, *v, 24.0, 12.0));
+            }
+        }
+        tokens.push(roi_tok("COUNTER-", 0.175, top_v[3], 45.0, 12.0));
+        tokens.push(roi_tok("TERRORISTS", 0.177, top_v[4], 55.0, 12.0));
+        tokens.push(roi_tok("d by user.)", 0.03, bottom_v[0], 50.0, 12.0));
+        tokens
+    }
+
+    #[test]
+    fn edge_capture_rejects_stray_score_separates_labels_and_preserves_missing_names() {
+        let tokens = edge_capture_tokens();
+        let mut resolver = crate::core::identity::IdentityResolver::new();
+        resolver.add_gsi_profile("76561198000000901", "red_one", None);
+        let out = extract_scoreboard_with_resolver(
+            &tokens,
+            1366,
+            768,
+            &RoiProfile::cs2_default(),
+            &ScoreboardConfig::default(),
+            Some(&resolver),
+        );
+        assert!(out.detection.detected, "{:?}", out.detection);
+        assert_eq!(out.header.map.as_deref(), Some("Dust II"));
+        assert!(out.header.raw_map.is_none());
+        assert!(out.warnings.iter().all(|w| !w.contains("normalized to")));
+        assert_eq!(out.teams[0].score, Some(13), "{:#?}", out.teams);
+        assert_eq!(out.teams[1].score, Some(8), "{:#?}", out.teams);
+        assert!(!out.teams.iter().any(|t| t.score == Some(82)));
+        let hw = out.header.half_wins.as_ref().unwrap();
+        assert_eq!(hw.labels, vec!["1st", "2nd"]);
+        assert_eq!(hw.top, vec![Some(7), Some(6)]);
+        assert_eq!(hw.bottom, vec![Some(5), Some(3)]);
+        assert!(out
+            .warnings
+            .iter()
+            .all(|w| !w.contains("differs from round-history")));
+        assert_eq!(out.player_row_count(), 10, "{:#?}", out.warnings);
+        let top = &out.teams[0].players;
+        let bottom = &out.teams[1].players;
+        assert_eq!(top.len(), 5);
+        assert_eq!(bottom.len(), 5);
+        assert_eq!(top[3].name_text.as_deref(), Some("red_four"));
+        assert_eq!(top[4].name_text.as_deref(), Some("red_five"));
+        assert!(top[3].warnings.iter().any(|w| w.contains("COUNTER-")));
+        assert!(top[4].warnings.iter().any(|w| w.contains("TERRORISTS")));
+        assert_eq!(bottom[0].name_text.as_deref(), Some("blue_one"));
+        assert!(bottom[0].warnings.iter().any(|w| w.contains("d by user.)")));
+        assert_eq!(bottom[1].name_text.as_deref(), Some("玩家一号"));
+        let non_latin_identity = bottom[1].identity.as_ref().expect("identity result");
+        assert_eq!(
+            non_latin_identity.status,
+            crate::core::identity::ResolutionStatus::Unknown
+        );
+        assert!(bottom[4].name_text.is_none());
+        assert!(bottom[4]
+            .warnings
+            .iter()
+            .any(|w| w.contains("name token missing")));
+        assert_eq!(bottom[4].kills, Some(12));
+        // Contamination never leaked into raw name text.
+        assert!(out.teams.iter().flat_map(|t| t.players.iter()).all(|r| {
+            r.name_text
+                .as_deref()
+                .map(|n| !n.contains("COUNTER") && !n.contains("TERRORISTS") && !n.contains("user"))
+                .unwrap_or(true)
+        }));
+    }
+
+    #[test]
+    fn header_map_mode_and_column_aliases_are_canonicalized_with_warnings() {
+        let mut tokens = Vec::new();
+        tokens.push(roi_tok("Competitivo", 0.20, 0.06, 80.0, 12.0));
+        tokens.push(roi_tok("Inturno", 0.34, 0.06, 60.0, 12.0));
+        tokens.push(roi_tok("13:04", 0.80, 0.06, 40.0, 12.0));
+        for (text, u) in [
+            ("Maney", 0.575),
+            ("Kils", 0.616),
+            ("Deaths", 0.655),
+            ("Assists", 0.693),
+            ("HS%", 0.736),
+            ("OMG", 0.780),
+        ] {
+            tokens.push(roi_tok(text, u, 0.22, 36.0, 11.0));
+        }
+        // Half labels with OCR alias `lst` + values.
+        for (text, u, v) in [
+            ("lst", 0.162, 0.585),
+            ("2nd", 0.192, 0.585),
+            ("3", 0.162, 0.535),
+            ("1", 0.192, 0.535),
+        ] {
+            tokens.push(roi_tok(text, u, v, 22.0, 12.0));
+        }
+        tokens.push(roi_tok("synthetic_one", 0.33, 0.32, 75.0, 12.0));
+        tokens.push(roi_tok("tearn_ALPHA", 0.05, 0.28, 80.0, 12.0));
+        for (text, u) in [
+            ("9", 0.616),
+            ("4", 0.655),
+            ("2", 0.693),
+            ("50%", 0.736),
+            ("321", 0.780),
+        ] {
+            tokens.push(roi_tok(text, u, 0.32, 24.0, 12.0));
+        }
+        let out = extract_scoreboard(
+            &tokens,
+            1366,
+            768,
+            &RoiProfile::cs2_default(),
+            &ScoreboardConfig::default(),
+        );
+        assert!(out.detection.detected, "{:?}", out.detection);
+        assert_eq!(out.header.mode.as_deref(), Some("Competitive"));
+        assert_eq!(out.header.raw_mode.as_deref(), Some("Competitivo"));
+        assert_eq!(out.header.map.as_deref(), Some("Inferno"));
+        assert_eq!(out.header.raw_map.as_deref(), Some("Inturno"));
+        assert_eq!(out.teams[0].name.as_deref(), Some("team_ALPHA"));
+        assert_eq!(out.teams[0].raw_name.as_deref(), Some("tearn_ALPHA"));
+        assert!(out
+            .warnings
+            .iter()
+            .any(|w| w.contains("team name alias 'tearn_ALPHA'") && w.contains("team_ALPHA")));
+        assert_eq!(
+            canonical_team_name("counterterrorists"),
+            ("Counter-Terrorists".to_string(), true)
+        );
+        assert_eq!(
+            canonical_team_name("Terrorists"),
+            ("Terrorists".to_string(), false)
+        );
+        assert!(out
+            .warnings
+            .iter()
+            .any(|w| w.contains("Competitivo") && w.contains("Competitive")));
+        assert!(out
+            .warnings
+            .iter()
+            .any(|w| w.contains("Inturno") && w.contains("Inferno")));
+        assert!(out
+            .warnings
+            .iter()
+            .any(|w| w.contains("header column alias 'Maney'") && w.contains("Money")));
+        assert!(out
+            .warnings
+            .iter()
+            .any(|w| w.contains("header column alias 'Kils'") && w.contains("Kills")));
+        assert!(out
+            .warnings
+            .iter()
+            .any(|w| w.contains("header column alias 'OMG'") && w.contains("DMG")));
+        assert!(out
+            .warnings
+            .iter()
+            .any(|w| w.contains("half-win label alias 'lst'") && w.contains("1st")));
+        // Raw header labels stay preserved; canonical columns drive parsing.
+        for raw in ["Maney", "Kils", "Deaths", "Assists", "HS%", "OMG"] {
+            assert!(
+                out.header.columns.iter().any(|c| c == raw),
+                "{:?}",
+                out.header.columns
+            );
+        }
+        assert!((out.columns.money - 0.575).abs() < 0.02);
+        assert!((out.columns.kills - 0.616).abs() < 0.02);
+        assert!((out.columns.dmg - 0.780).abs() < 0.02);
+        let hw = out.header.half_wins.as_ref().unwrap();
+        assert_eq!(hw.labels, vec!["1st", "2nd"]);
+        assert_eq!(hw.top, vec![Some(3), Some(1)]);
+        let row = &out.teams[0].players[0];
+        assert_eq!(row.name_text.as_deref(), Some("synthetic_one"));
+        assert_eq!(row.kills, Some(9));
+        assert_eq!(row.deaths, Some(4));
+        assert_eq!(row.assists, Some(2));
+        assert_eq!(row.hs_percent, Some(50.0));
+        assert_eq!(row.damage, Some(321));
     }
 }

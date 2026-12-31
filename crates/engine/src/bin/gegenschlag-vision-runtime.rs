@@ -37,7 +37,7 @@ common inputs:\n\
   --select-kinds killfeed,scoreboard       selection kind-hint filter\n\
 run/check local pipeline options:\n\
   --probe-bin <path> --vision-cli-bin <path> --models-dir <dir>\n\
-  --tier small|medium                      model tier (default small)\n\
+  --tier small|medium                      model tier (default medium)\n\
   --model-pins <MODEL_PINS.json>           verify model sizes/SHA-256\n\
   --roster <roster.json>                   conservative identity roster\n\
   --threads N --min-probe-conf F           OCR budgets (defaults 2, 0.15)\n\
@@ -249,7 +249,7 @@ fn build_config(args: &Args, enabled: bool) -> Result<VisionRuntimeConfig, Strin
         probe_executable: args.probe_bin.as_ref().map(PathBuf::from),
         vision_cli_executable: args.vision_cli_bin.as_ref().map(PathBuf::from),
         models_dir: args.models_dir.as_ref().map(PathBuf::from),
-        model_tier: args.tier.unwrap_or(ModelTier::Small),
+        model_tier: args.tier.unwrap_or_default(),
         model_pins_path: args.model_pins.as_ref().map(PathBuf::from),
         layout_profile_path: args.layout.as_ref().map(PathBuf::from),
         roster_path: args.roster.as_ref().map(PathBuf::from),

@@ -23,10 +23,10 @@ pub const VISION_BACKEND_EXTERNAL: &str = "external-probe";
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelTier {
-    /// PP-OCRv6 small (default; ~15.7 MB models).
-    #[default]
+    /// PP-OCRv6 small (lighter/faster optional tier; ~15.7 MB models).
     Small,
-    /// PP-OCRv6 medium (optional accuracy-first; ~69.5 MB models).
+    /// PP-OCRv6 medium (default; preferred accuracy; ~69.5 MB models).
+    #[default]
     Medium,
 }
 
@@ -125,7 +125,7 @@ impl Default for VisionRuntimeConfig {
             probe_executable: None,
             vision_cli_executable: None,
             models_dir: None,
-            model_tier: ModelTier::Small,
+            model_tier: ModelTier::Medium,
             model_pins_path: None,
             layout_profile_path: None,
             roster_path: None,
@@ -348,7 +348,7 @@ mod tests {
         let cfg = VisionRuntimeConfig::default();
         cfg.validate().unwrap();
         assert!(!cfg.enabled);
-        assert_eq!(cfg.model_tier, ModelTier::Small);
+        assert_eq!(cfg.model_tier, ModelTier::Medium);
         assert_eq!(cfg.filters.min_confidence, 0.5);
         assert!(cfg.probe_executable.is_none());
 
