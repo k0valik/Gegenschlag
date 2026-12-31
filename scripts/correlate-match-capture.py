@@ -9,8 +9,8 @@ more than one match. This tool:
   - selects the run matching the demo's ground truth (map + round count) when available,
     otherwise the latest complete run;
   - writes the selected raw lines unchanged to `payloads.match.ndjson`, starting from the
-    first map-bearing warmup payload (`raw.map` present; map is not None) through gameover,
-    keeping warmup/early-match startup context;
+    first map-bearing payload (`raw.map` present; map is not None) through gameover —
+    warmup/early-match if the session started there, or live round if joined mid-match;
   - updates `match-link.json` with the payload match window and OBS capture coverage,
     including manifest correlation (round/phase/frame timestamps) so late starts or
     retention-evicted early frames are explicit.
@@ -101,6 +101,7 @@ def build_match_runs(payload_lines: list[str]) -> list[dict]:
             "start_phase": state["phase"],
             "last_phase": state["phase"],
             "max_round": state["round"] or 0,
+            "start_round": state["round"] or 0,
             "had_gameover": state["phase"] == "gameover",
             "saw_live": state["phase"] == "live",
             "live_start_ms": received_ms if state["phase"] == "live" else None,
@@ -327,6 +328,7 @@ def correlate_capture(capture_dir: Path, demo_path: Path | None, gt_index: Path)
         "endPhase": selected["last_phase"],
         "liveStartAtMs": selected.get("live_start_ms"),
         "maxRound": selected["max_round"],
+        "startRound": selected["start_round"],
         "runsInRawPayloads": len(runs),
         "selectedRunIndex": selected_run_index,
     }
@@ -354,10 +356,17 @@ def correlate_capture(capture_dir: Path, demo_path: Path | None, gt_index: Path)
     if coverage:
         link["captureCoverage"] = coverage
     note_parts = ["Local-only archive under gitignored eval/ and demos/; not committed."]
+    if selected["start_phase"] == "warmup":
+        start_desc = "starts at map/warmup (map present)"
+    else:
+        start_desc = (
+            f"starts at map-present payload phase={selected['start_phase']} "
+            f"map.round={selected['start_round']} (joined mid-match)"
+        )
     note_parts.append(
         f"Match payload slice: seq {first_seq}..{last_seq} "
         f"({len(indices)}/{len(payload_lines)} raw lines) in payloads.match.ndjson; "
-        f"starts at map/warmup (map present), post-gameover waiting and map-less loading excluded."
+        f"{start_desc}, post-gameover waiting and map-less loading excluded."
     )
     if coverage:
         note_parts.append(coverage["note"] + ".")

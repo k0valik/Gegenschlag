@@ -116,9 +116,11 @@ Both `demos/` and `eval/` are gitignored; never `git add` raw match files, frame
    chronology (separating back-to-back matches and ignoring post-gameover waiting), selects the
    run matching demo ground truth (map + round count) or the latest complete run, and writes the
    selected raw lines unchanged to `payloads.match.ndjson`. **Start at the first map-bearing
-   warmup payload (`map` is not None) and keep contiguous warmup/early-match payloads through
-   gameover** — warmup gives a useful startup/calibration lead-in; map-less loading/client payloads
-   before map start are optional and not required; post-gameover waiting stays in raw only.
+   payload (`map` is not None) and keep contiguous map/warmup/early-match payloads through
+   gameover** — warmup gives a useful startup/calibration lead-in; if collection joined mid-match
+   the slice starts at the first observed live round and records that partial start. Map-less
+   loading/client payloads before map start are optional and not required; post-gameover waiting
+   stays in raw only.
    It updates `match-link.json` with:
    - `payloadsFile: "payloads.match.ndjson"` and `matchWindow` (`startSeq`/`endSeq`, 1-based
      `startLine`/`endLine`, matched vs raw line counts, excluded before/after, start/end phases,
