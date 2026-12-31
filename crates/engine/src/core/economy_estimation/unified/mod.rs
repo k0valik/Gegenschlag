@@ -14,6 +14,7 @@ pub mod coherence;
 pub mod contract;
 pub mod evidence;
 pub mod evidence_factors;
+pub mod segmentation_adapter;
 pub use assembler::{
     assemble_unified_baseline, assemble_unified_baseline_with_evidence, unknown_posture_for,
     UnifiedAssembleInput,
