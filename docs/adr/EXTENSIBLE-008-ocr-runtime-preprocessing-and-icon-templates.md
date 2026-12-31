@@ -124,6 +124,16 @@ assist/death indicators, etc.) are mixed into rows and can pollute OCR name boxe
   via a local extraction/cache step; do **not** commit Valve game assets to the repository.
   Note that game updates/UI scale/theme may change icon appearance; keep extraction versioned
   and regenerateable from the installed game.
+- Separate **raw visual template identity** from **semantic weapon/economy class** via a versioned
+  taxonomy. Tightly crop templates (alpha/mask-aware), normalize to canonical grayscale luminance +
+  alpha mask, preserve aspect ratio, and match with contrast-normalized/masked correlation or a
+  lightweight classifier across scales; record raw template id/path/hash and semantic class/flag
+  matches with confidence/ambiguity. All knife variants/skins can map to one `knife` semantic class
+  (matching between knife variants should not lower semantic confidence as a weapon conflict),
+  while different shotguns (which may differ in kill-reward semantics) must stay distinct until a
+  verified reward map groups them. Unknown/unmatched icons remain raw/unknown, and modifier/death
+  indicators (`+`, headshot, wallbang, smoke, no-scope, flashed, airborne, suicide, etc.) are
+  separate semantic flags/roles, not weapon identities.
 - Normalize/scale templates to the canonical ROI space; use cheap template matching / feature
   matching / small icon classifier to locate icon bounding boxes and classify weapon/modifier
   icons. Build a template index across expected sizes/scales/themes (or match at several scales)

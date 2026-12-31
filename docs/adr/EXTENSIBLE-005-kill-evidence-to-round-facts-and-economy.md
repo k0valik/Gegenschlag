@@ -143,6 +143,20 @@ new evidence arrives (late OCR, scoreboard snapshot, manual correction).
 - Weapon icon classes must map to game weapon names/economy values through a versioned taxonomy
   (pistol/rifle/SMG/shotgun/sniper/knife/utility/etc.); unknown/ambiguous icons stay unknown
   rather than silently mapping to a value.
+- Keep **visual template identity separate from semantic weapon/economy class**, and keep the
+  taxonomy/versioned reward mapping separate from matching code:
+  - Multiple visual icons may normalize to one semantic class when game rules make the
+    distinction irrelevant: all knife variants/skins are `knife`/`is_knife` for kill semantics
+    and knife-reward purposes, so matching should not report ambiguity between two knife variants
+    as a weapon conflict (preserve raw variant/template id separately if desired).
+  - Conversely, do not assume a broad weapon category shares one economy behavior. In
+    particular, do not blindly collapse all shotguns into one generic class: different shotguns
+    may have different kill-reward semantics (e.g. verify XM1014 vs Sawed-Off before grouping).
+    Preserve distinct weapon ids where recognizable and let a verified, versioned reward-class
+    map decide aliases/groupings. If a match is ambiguous between weapons with different reward/
+    economy semantics, keep the ambiguity and confidence warning rather than forcing one class.
+  - Icons used only for presentation (decorative/stickers) or unknown raw glyphs stay unknown;
+    do not invent a weapon/economy consequence from an unclassified glyph.
 - Kills by bomb/world/suicide/teamkill may have no normal weapon-owner economy implication; treat
   victim death separately from weapon evidence and handle teamkill penalties only if rules/evidence
   support it. Suicides/falls/environment/bomb deaths still count as victim deaths with no rewarded
