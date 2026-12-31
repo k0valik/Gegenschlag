@@ -21,7 +21,7 @@ pub mod smoothing_calibration;
 pub mod strategies;
 pub mod strategy;
 pub mod subjects;
-
+pub mod unified;
 pub use adaptive::{
     AdaptiveArmStats, AdaptiveContext, AdaptiveError, AdaptiveFeedback, AdaptivePolicy,
     AdaptivePolicyConfig, AdaptivePolicySummary, AdaptiveSelection, BehaviorOverlayAdjustment,
@@ -84,3 +84,12 @@ pub use strategies::{
 };
 pub use strategy::{StrategyDescriptor, StrategyError, StrategyKind};
 pub use subjects::{EconomyPerspective, EconomySubject, ResolvedSubject};
+pub use unified::{
+    assemble_unified_baseline, derive_posture_from_metric, derive_subject_posture,
+    unknown_posture_for, CapabilityThresholds, PostureBand, PostureLabel, PosturePolicy,
+    UnifiedAssembleInput, UnifiedAssemblerConfig, UnifiedConflict, UnifiedCoverage,
+    UnifiedDiagnostics, UnifiedEconomyEstimate, UnifiedPlayerRow, UnifiedTeamSummary,
+    UnifiedVersions, POSTURE_CANNOT_BUY, POSTURE_COULD_BUY, POSTURE_HAS_TO_FORCE, POSTURE_UNKNOWN,
+    UNIFIED_BAND_POLICY_VERSION, UNIFIED_BASELINE_METHOD, UNIFIED_CONTRACT_VERSION,
+    UNIFIED_ESTIMATOR_VERSION,
+};

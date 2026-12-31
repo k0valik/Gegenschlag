@@ -1,0 +1,26 @@
+//! Unified team + player economy estimate contract and deterministic baseline.
+//!
+//! This module is the narrow first stage toward the unified estimator in
+//! `docs/plan/15-economy-estimator-unification.md` and EXTENSIBLE-010. It
+//! defines a versioned scoreboard-like output contract (one row per player
+//! plus a coherent team summary) and a deterministic baseline assembler over
+//! existing expert outputs, rules and normalized observations. Existing
+//! estimators are left intact and remain provisional experts; no runtime,
+//! protocol, UI or vision code is changed by this module.
+
+pub mod assembler;
+pub mod band;
+pub mod coherence;
+pub mod contract;
+
+pub use assembler::{assemble_unified_baseline, unknown_posture_for, UnifiedAssembleInput};
+pub use band::{
+    derive_posture_from_metric, derive_subject_posture, CapabilityThresholds, PosturePolicy,
+};
+pub use contract::{
+    PostureBand, PostureLabel, UnifiedAssemblerConfig, UnifiedConflict, UnifiedCoverage,
+    UnifiedDiagnostics, UnifiedEconomyEstimate, UnifiedPlayerRow, UnifiedTeamSummary,
+    UnifiedVersions, POSTURE_CANNOT_BUY, POSTURE_COULD_BUY, POSTURE_HAS_TO_FORCE, POSTURE_UNKNOWN,
+    UNIFIED_BAND_POLICY_VERSION, UNIFIED_BASELINE_METHOD, UNIFIED_CONTRACT_VERSION,
+    UNIFIED_ESTIMATOR_VERSION,
+};
