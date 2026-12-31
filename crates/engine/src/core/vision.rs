@@ -3,8 +3,8 @@
 //! Runtime provider/capture/OCR/model dependencies are intentionally absent;
 //! `DisabledVisionProvider` remains the engine stub. Pure, model-independent
 //! segmentation/extraction/identity/evidence/timing/icon/name-cluster helpers
-//! live in [`layout`], [`ocr`], [`killfeed`], [`scoreboard`], [`timing`],
-//! [`icon`] and [`name_cluster`],
+//! live in [`layout`], [`ocr`], [`killfeed`], [`scoreboard`], [`scoreboard_detector`],
+//! [`timing`], [`icon`] and [`name_cluster`],
 //! and `ObservationBatch::validate` bounds future observation ingress. The
 //! offline validation CLI (`gegenschlag-vision`) consumes external OCR JSON.
 
@@ -15,6 +15,7 @@ pub mod name_cluster;
 pub mod ocr;
 pub mod runtime;
 pub mod scoreboard;
+pub mod scoreboard_detector;
 pub mod timing;
 
 use serde::{Deserialize, Serialize};
