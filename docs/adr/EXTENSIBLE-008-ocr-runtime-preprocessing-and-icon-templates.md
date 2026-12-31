@@ -124,6 +124,17 @@ assist/death indicators, etc.) are mixed into rows and can pollute OCR name boxe
   via a local extraction/cache step; do **not** commit Valve game assets to the repository.
   Note that game updates/UI scale/theme may change icon appearance; keep extraction versioned
   and regenerateable from the installed game.
+- **Preferred lifecycle for users:** locate the locally installed CS2 `game/csgo/pak01_dir.vpk` +
+  chunks (via known Steam library paths/env/config, platform-aware), read only those static game
+  files (no game-process memory/injection), extract the needed killfeed icon resources, normalize
+  them, and write a local cache under the app `userData` dependencies root keyed by game build/VPK
+  fingerprint + extractor/taxonomy version. This is a one-time/lazy preparation per game build
+  (at startup/first use or when VPK fingerprint changes), **not** per frame; matching then uses
+  the in-memory/local cached templates. Do not bundle or commit Valve assets or derived template
+  pixels. Keep the production extraction path in Rust/tooling without requiring Python; prototype
+  scripts remain offline eval references. On missing/unsupported CS2 install or extraction
+  failure, degrade gracefully with a health/status warning and keep killer/victim parsing working
+  (icons are optional evidence), rather than blocking the pipeline or downloading assets.
 - Separate **raw visual template identity** from **semantic weapon/economy class** via a versioned
   taxonomy. Tightly crop templates (alpha/mask-aware), normalize to canonical grayscale luminance +
   alpha mask, preserve aspect ratio, and match with contrast-normalized/masked correlation or a
