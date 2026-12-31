@@ -2,16 +2,17 @@
 name: save-match-captures
 description: >-
   Save a finished CS2 match's demo, GSI session, and OBS capture frames into the
-  local gitignored demos/ and eval/gsi-captures/ archive with a match-link.json.
-  Use when the user says they finished a match and asks to save the demo/GSI/OBS
-  captures locally for later evaluation.
+  local gitignored demos/ and eval/gsi-captures/ archive with a correlated
+  match-link.json (match payload window + capture coverage). Use when the user
+  says they finished a match and asks to save the demo/GSI/OBS captures locally
+  for later evaluation.
 ---
 
 # Save match demo + GSI + OBS captures
 
-Goal: archive the raw local match inputs so later eval work can point at them. **Do not run
-calibrations, OCR, OCR benchmarks, corpus cataloguing, ground-truth extraction, demo parsing,
-smoke tests, or other evaluation/testing against the fresh capture unless the user explicitly
+Goal: archive the raw local match inputs so later eval work can point at them. Ground-truth and
+corpus extraction may run after the raw archive is saved; **do not run OCR, calibrations, model
+benchmarks/evaluations, or smoke/test suites against the fresh capture unless the user explicitly
 asks for that separately.**
 
 The user usually runs the app themselves with:
@@ -32,6 +33,8 @@ and CS2 is the Steam snap install.
 - Local gitignored archive targets:
   - `demos/` — `.dem` and `.dem.info`
   - `eval/gsi-captures/<sessionId>/` — GSI files + `capture/` + `match-link.json`
+    (+ correlated `payloads.match.ndjson`)
+- Correlation helper: `scripts/correlate-match-capture.py`
 
 Both `demos/` and `eval/` are gitignored; never `git add` raw match files, frames, logs, or names.
 
@@ -56,7 +59,10 @@ Both `demos/` and `eval/` are gitignored; never `git add` raw match files, frame
    - copy the current `~/.config/Gegenschlag/gegenschlag.log` as `gegenschlag.log`
    - Snapshot while the app is idle; if source mtimes change during copy, recopy the changed small
      files and re-verify consistency. Preserve bytes/timestamps; do not transcode frames.
-5. **Write `match-link.json`** in the archived session directory, e.g.:
+   - **Do not assume `payloads.ndjson` equals one match.** GSI sessions keep logging menu/wait
+     payloads after gameover and may contain back-to-back matches/maps; archive the raw session
+     snapshot untouched, then correlate the target match window in step 8.
+5. **Write the base `match-link.json`** in the archived session directory, e.g.:
 
    ```json
    {
@@ -84,13 +90,55 @@ Both `demos/` and `eval/` are gitignored; never `git add` raw match files, frame
    - archived `meta.json` sessionId matches directory name
    - every manifest frame `filePath` exists and has matching `bytes`; report frame count/range
    - do not print token values while checking; never copy/commit secrets.
-7. **Report** what was archived: demo path/size, session ID/map/score/rounds, captured frame
-   count/range, `match-link.json` path, and explicitly state that no calibration/evaluation/tests
-   were run on the new capture.
+7. **Optional local indexing (allowed, not required right away):** after the raw archive is
+   complete you may refresh the gitignored indexes (ground truth first so correlation can match
+   map + round count; corpus extraction can follow):
+
+   ```bash
+   node scripts/vision-demo-groundtruth.js
+   python3 crates/engine/scripts/vision/corpus_catalog.py
+   ```
+
+   These only rebuild `eval/vision/ground-truth/` (demo facts/links) and `eval/vision/corpus/`
+   (frame/ROI index/contact sheets). They are allowed local prep, not calibration/evaluation.
+   Skip them if the user asked for raw-only or the machine is busy; do not run OCR, calibration
+   scripts, benchmarks, or test suites.
+
+8. **Correlate the match payloads + capture coverage** (always do this for the archive):
+
+   ```bash
+   python3 scripts/correlate-match-capture.py \
+     --capture eval/gsi-captures/<sessionId> \
+     --demo demos/<match>.dem
+   ```
+
+   The helper splits raw payloads into logical match runs by map/mode + map.phase/round
+   chronology (separating back-to-back matches and ignoring menu/wait payloads), selects the run
+   matching demo ground truth (map + round count) or the latest complete run, and writes the
+   selected raw lines unchanged to `payloads.match.ndjson`. It updates `match-link.json` with:
+   - `payloadsFile: "payloads.match.ndjson"` and `matchWindow` (`startSeq`/`endSeq`, 1-based
+     `startLine`/`endLine`, matched vs raw line counts, excluded before/after, phases/max round,
+     live start time, run count);
+   - `captureCoverage` from `capture/manifest.json` correlation (`payloadSeq`/round/phase/
+     timestamps): matched vs session frames, first/last retained frame round/phase, offset from
+     live start, and `coverMatchStart`.
+
+   **OBS captures may start late or lose early frames to retention/eviction.** Never claim a full
+   match capture when `coverMatchStart` is false or the first retained frame is mid-match; record
+   the actual round/phase span in `match-link.json`. Keep raw `payloads.ndjson` untouched as the
+   full session snapshot; match-scoped evals should use `payloads.match.ndjson`.
+
+9. **Report** what was archived: demo path/size, session ID/map/score/rounds, match payload
+   window (`seq`/line range + `payloads.match.ndjson`), captured frame count/range, capture
+   coverage caveats (`coverMatchStart`, first/last round), `match-link.json` path, and whether
+   ground-truth/corpus indexing was refreshed. Explicitly state that no OCR, calibration,
+   evaluation, or test suite was run on the new capture.
 
 ## Do not
 
-- Do not run `corpus_catalog.py`, `vision-demo-groundtruth.js`, OCR/probe scripts, scoreboard/economy
-  calibrations, demos parser validations, or smoke/test suites as part of saving.
-- Do not delete or overwrite earlier captures/demos.
+- Do not run OCR/probe scripts, scoreboard/economy calibrations, model evaluations/benchmarks,
+  demo parser validation suites, or smoke/test suites automatically as part of saving. Only the
+  optional ground-truth/corpus indexing above is allowed without asking.
+- Do not delete or overwrite earlier captures/demos, and do not rewrite raw `payloads.ndjson`
+  or capture frames when correlating; write the match slice and metadata beside them.
 - Do not commit anything under `demos/` or `eval/`.
