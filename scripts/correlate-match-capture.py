@@ -8,8 +8,9 @@ more than one match. This tool:
     map/mode + map.phase/round chronology (mirroring the engine's new-session rules);
   - selects the run matching the demo's ground truth (map + round count) when available,
     otherwise the latest complete run;
-  - writes the selected raw lines unchanged to `payloads.match.ndjson`, keeping contiguous
-    leading loading/wait + warmup context through gameover (not trimming warmup/loading);
+  - writes the selected raw lines unchanged to `payloads.match.ndjson`, starting from the
+    first map-bearing warmup payload (`raw.map` present; map is not None) through gameover,
+    keeping warmup/early-match startup context;
   - updates `match-link.json` with the payload match window and OBS capture coverage,
     including manifest correlation (round/phase/frame timestamps) so late starts or
     retention-evicted early frames are explicit.
@@ -224,19 +225,11 @@ def correlate_capture(capture_dir: Path, demo_path: Path | None, gt_index: Path)
         raise ValueError("could not select a match run")
 
     match_indices = selected["line_indices"]
-    # Keep contiguous loading/wait + warmup context immediately before the selected
-    # match, but never include an earlier match run. Post-gameover waiting stays in raw only.
+    # Start when the map exists (`raw.map` present, usually warmup) and keep contiguous
+    # match payloads through gameover. Map-less loading/client payloads are optional and
+    # not needed; post-gameover waiting stays in raw only.
     selected_run_index = runs.index(selected)
-    if selected_run_index > 0:
-        previous = runs[selected_run_index - 1]
-        leading_start = (previous["line_indices"][-1] + 1) if previous["line_indices"] else 0
-    else:
-        leading_start = 0
-    match_start = match_indices[0]
-    match_end = match_indices[-1]
-    slice_start = min(leading_start, match_start)
-    indices = list(range(slice_start, match_end + 1))
-    leading_context_count = max(0, match_start - slice_start)
+    indices = match_indices
     match_payload_path = capture_dir / "payloads.match.ndjson"
     match_payload_path.write_text(
         "\n".join(payload_lines[i] for i in indices) + ("\n" if indices else ""),
@@ -324,8 +317,6 @@ def correlate_capture(capture_dir: Path, demo_path: Path | None, gt_index: Path)
         "startReceivedAtMs": first_ms,
         "endReceivedAtMs": last_ms,
         "matchedPayloadCount": len(indices),
-        "mapPayloadCount": len(match_indices),
-        "leadingContextPayloadCount": leading_context_count,
         "rawPayloadCount": len(payload_lines),
         "rawPayloadCountAtLastCorrelation": len(payload_lines),
         "excludedBefore": indices[0] if indices else 0,
@@ -365,9 +356,8 @@ def correlate_capture(capture_dir: Path, demo_path: Path | None, gt_index: Path)
     note_parts = ["Local-only archive under gitignored eval/ and demos/; not committed."]
     note_parts.append(
         f"Match payload slice: seq {first_seq}..{last_seq} "
-        f"({len(indices)}/{len(payload_lines)} raw lines, including {leading_context_count} leading loading context "
-        f"and {len(match_indices)} map/warmup/live/gameover payloads) in payloads.match.ndjson; "
-        f"warmup retained, post-gameover waiting excluded."
+        f"({len(indices)}/{len(payload_lines)} raw lines) in payloads.match.ndjson; "
+        f"starts at map/warmup (map present), post-gameover waiting and map-less loading excluded."
     )
     if coverage:
         note_parts.append(coverage["note"] + ".")
@@ -435,7 +425,7 @@ def self_test() -> int:
     check(choose_run(runs, None)["line_indices"] == [4, 5], "no gt selects latest complete")
     loading_lines = [json.dumps({"seq": 1, "receivedAtMs": 500, "raw": {}}), lines[0]]
     loading_runs = build_match_runs(loading_lines)
-    check(loading_runs[0]["line_indices"] == [1], "leading map-less loading context is not part of map run")
+    check(loading_runs[0]["line_indices"] == [1], "map-less loading payload excluded; map warmup starts run")
     with tempfile.TemporaryDirectory() as tmp:
         cap = Path(tmp) / "cap"
         (cap / "capture").mkdir(parents=True)
