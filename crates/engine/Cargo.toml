@@ -36,6 +36,10 @@ path = "src/bin/economy_foundation_eval.rs"
 name = "economy-smoothing-eval"
 path = "src/bin/economy_smoothing_eval.rs"
 
+[[bin]]
+name = "unified-economy-eval"
+path = "src/bin/unified_economy_eval.rs"
+
 [dependencies]
 base64.workspace = true
 bytes.workspace = true

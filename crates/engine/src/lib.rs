@@ -6,5 +6,6 @@
 
 pub mod capture;
 pub mod core;
+pub mod economy_eval;
 pub mod gsi;
 pub mod vision_runtime;
