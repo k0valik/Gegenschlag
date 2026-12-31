@@ -9,13 +9,24 @@
 use gegenschlag_engine::core::identity::{
     IdentityResolution, IdentityResolver, IdentitySide, MAX_CANDIDATES,
 };
-use gegenschlag_engine::core::vision::icon::{validate_icon_manifest, IconTemplateManifest};
+use gegenschlag_engine::core::vision::icon::{
+    validate_icon_manifest, GrayImage, IconTemplateManifest,
+};
+use gegenschlag_engine::core::vision::icon_extract::{
+    ensure_icon_cache, extract_all as extract_killfeed_icons, IconManifest,
+};
 use gegenschlag_engine::core::vision::killfeed::{
     extract_killfeed, KillfeedConfig, KillfeedExtraction,
 };
 use gegenschlag_engine::core::vision::killfeed_ocr::{
     parse_raw_ocr_cache_entry, KillfeedOcrPlanner, KillfeedOcrPlannerConfig, RawOcrCacheEntry,
     RawOcrCacheKey, RowStripInput, SeedClusterInput, ROLE_SEMANTICS,
+};
+use gegenschlag_engine::core::vision::killfeed_segment::{
+    RgbImage as SegmentRgbImage, SegmentConfig, SegmentRect, SegmentRowOutput, SegmentSession,
+    SegmentTemplate, ALGO_VERSION as SEGMENT_ALGO_VERSION, ASSISTER_IS_NOT_KILLER,
+    ASSISTS_PAY_KILL_REWARD, ECONOMY_INFERRED, SCHEMA_VERSION as SEGMENT_SCHEMA_VERSION,
+    STAGE_BOUNDARY as SEGMENT_STAGE_BOUNDARY,
 };
 use gegenschlag_engine::core::vision::layout::RoiProfile;
 use gegenschlag_engine::core::vision::name_cluster::NameImage;
@@ -31,6 +42,7 @@ use gegenschlag_engine::core::vision::scoreboard_detector::{
 use gegenschlag_engine::core::vision::{
     Frame, ObservationBatch, VisionObservation, VisionValidationLimits,
 };
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -49,6 +61,9 @@ commands:\n\
   icon-check --manifest <path>\n\
   scoreboard-detect --input <path|-> --width N --height N [options]\n\
   killfeed-ocr-plan --input <path|-> --width N --height N --plan <path|-> [options]\n\
+  killfeed-segment --input <path|-> --plan <path|-> [options]\n\
+  icon-extract --game-dir <path> --cache-dir <path> [--max-icons N]\n\
+  icon-cache-ensure --game-dir <path> --cache-root <path> [--force]\n\
 segment options:\n\
   --width N --height N            override frame dimensions\n\
   --ocr-offset X,Y                translate OCR boxes (crop-local OCR input)\n\
@@ -94,7 +109,32 @@ killfeed-ocr-plan options (offline raw-pixel + JSON eval seam; no image decoder)
     roleSemantics,plan:{{stripRecords,rawRecords,batchPlan,rawCacheEntries,\n\
     pendingTasks,summary}},normalizedStrips:[{{stripId,digest,info,luminanceSha256}}],\n\
     runtimeMs}}. Raw OCR text/evidence stays separate from strips; no resolution or\n\
-  economy fields are produced by this pure planning stage."
+  economy fields are produced by this pure planning stage.\n\
+killfeed-segment options (offline raw-pixel + JSON eval seam; no image decoder):\n\
+  --input <path|->                raw concatenated buffers (rows RGB8 + template gray8)\n\
+  --plan <path|->                 JSON plan (input schema killfeed-segment-input-v1)\n\
+  --pretty | --compact            output formatting (pretty default)\n\
+  --output <path>                 write JSON to file instead of stdout\n\
+  Plan JSON: {{schema,schemaVersion,config?,templates:[{{rawIconId,iconClass?,...:\n\
+    canonicalWeaponId,semanticGroup,modifierFlags,isKnife,isWeapon,isModifier,\n\
+    isEnvironment,isAssistMarker,meaning?,width,height,offset,length?}}],rows:[{{key?,\n\
+    width,height,offset,length?,expectedIconHeight?,rectLocal?,rectSource?,quality?}}]}}\n\
+  Raw byte ranges are offsets into --input; row buffers are width*height*3 RGB8,\n\
+  template buffers width*height gray8. Output schemaVersion=1 envelope:\n\
+  {{schemaVersion,algoVersion,stageBoundary,tool,input,rowKeys,semantics,rows,runtimeMs}}\n\
+  with row-local rectRow plus mapped rectRoi/rectSource when plan row rect metadata\n\
+  is supplied; roles/icons/assistMarkers stay separate, unknown/ambiguous preserved.\n\
+icon-extract options (local-only VPK -> gitignored icon cache/output; no network):\n\
+  --game-dir <path>               CS2 game directory containing csgo/pak01_dir.vpk\n\
+  --cache-dir <path>              output cache directory (manifest.json + PNGs)\n\
+  --max-icons N                   optional asset cap (eval only)\n\
+  --output <path>                 optional JSON summary output path instead of stdout\n\
+  --pretty | --compact            output formatting (pretty default)\n\
+icon-cache-ensure options (versioned local cache keyed by build/VPK/taxonomy):\n\
+  --game-dir <path>               CS2 game directory\n\
+  --cache-root <path>             cache root; keyed subdir is reused if valid\n\
+  --force                         re-extract even when cache validates\n\
+  --pretty | --compact            output formatting (pretty default)"
     );
     std::process::exit(2);
 }
@@ -130,6 +170,11 @@ struct Args {
     roi_origin: Option<(i64, i64)>,
     presence_threshold: Option<f64>,
     plan: Option<String>,
+    game_dir: Option<String>,
+    max_icons: Option<usize>,
+    cache_root: Option<String>,
+    cache_dir: Option<String>,
+    force: bool,
 }
 fn parse_args(argv: &[String]) -> Args {
     let mut a = Args {
@@ -277,6 +322,26 @@ fn parse_args(argv: &[String]) -> Args {
             "--plan" => {
                 a.plan = Some(next(i));
                 i += 2;
+            }
+            "--game-dir" => {
+                a.game_dir = Some(next(i));
+                i += 2;
+            }
+            "--max-icons" => {
+                a.max_icons = Some(parse_u64(&next(i)) as usize);
+                i += 2;
+            }
+            "--cache-root" => {
+                a.cache_root = Some(next(i));
+                i += 2;
+            }
+            "--cache-dir" => {
+                a.cache_dir = Some(next(i));
+                i += 2;
+            }
+            "--force" => {
+                a.force = true;
+                i += 1;
             }
             "--help" | "-h" => usage(),
             other => {
@@ -1408,6 +1473,368 @@ fn handle_killfeed_ocr_plan(args: &Args) -> Result<Value, String> {
     }))
 }
 
+fn icon_manifest_summary(manifest: &IconManifest) -> Result<Value, String> {
+    Ok(json!({
+        "game": manifest.game,
+        "extractor": manifest.extractor,
+        "sourceVpkHash": manifest.source_vpk_hash,
+        "templates": manifest.templates.len(),
+        "failures": manifest.failures.len(),
+        "skippedEmptyAssets": manifest.skipped_empty_assets.len(),
+        "classCounts": manifest.class_counts,
+        "knifeRawIds": manifest.knife_grouping.raw_ids.len(),
+        "shotgunRawIds": manifest.shotgun_distinction.raw_ids,
+        "cacheKey": manifest.cache_key,
+    }))
+}
+
+fn handle_icon_extract(args: &Args) -> Result<Value, String> {
+    let game_dir = args
+        .game_dir
+        .as_deref()
+        .ok_or_else(|| "icon-extract requires --game-dir <path>".to_string())?;
+    let output = args
+        .cache_dir
+        .as_deref()
+        .ok_or_else(|| "icon-extract requires --cache-dir <path>".to_string())?;
+    let started = std::time::Instant::now();
+    let manifest = extract_killfeed_icons(
+        std::path::Path::new(game_dir),
+        std::path::Path::new(output),
+        args.max_icons,
+    )
+    .map_err(|e| e.to_string())?;
+    let runtime_ms = (started.elapsed().as_secs_f64() * 10_000.0).round_ties_even() / 10.0;
+    let summary = icon_manifest_summary(&manifest)?;
+    let mut out = summary;
+    out["schemaVersion"] = json!(1);
+    out["tool"] = json!("crates/engine/src/bin/gegenschlag-vision.rs icon-extract");
+    out["output"] = json!(std::path::Path::new(output).join("manifest.json"));
+    out["runtimeMs"] = json!(runtime_ms);
+    if !manifest.failures.is_empty() {
+        out["failureDetails"] =
+            serde_json::to_value(&manifest.failures).map_err(|e| e.to_string())?;
+    }
+    Ok(out)
+}
+
+fn handle_icon_cache_ensure(args: &Args) -> Result<Value, String> {
+    let game_dir = args
+        .game_dir
+        .as_deref()
+        .ok_or_else(|| "icon-cache-ensure requires --game-dir <path>".to_string())?;
+    let cache_root = args
+        .cache_root
+        .as_deref()
+        .ok_or_else(|| "icon-cache-ensure requires --cache-root <path>".to_string())?;
+    let started = std::time::Instant::now();
+    let outcome = ensure_icon_cache(
+        std::path::Path::new(game_dir),
+        std::path::Path::new(cache_root),
+        args.force,
+    )
+    .map_err(|e| e.to_string())?;
+    let runtime_ms = (started.elapsed().as_secs_f64() * 10_000.0).round_ties_even() / 10.0;
+    let summary = icon_manifest_summary(&outcome.manifest)?;
+    Ok(json!({
+        "schemaVersion": 1,
+        "tool": "crates/engine/src/bin/gegenschlag-vision.rs icon-cache-ensure",
+        "cacheDir": outcome.cache_dir,
+        "reused": outcome.reused,
+        "key": outcome.key,
+        "manifest": summary,
+        "runtimeMs": runtime_ms,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SegmentPlan {
+    #[serde(default)]
+    config: Option<Value>,
+    templates: Vec<SegmentPlanTemplate>,
+    rows: Vec<SegmentPlanRow>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SegmentPlanTemplate {
+    raw_icon_id: String,
+    #[serde(default)]
+    canonical_weapon_id: Option<String>,
+    #[serde(default = "default_segment_icon_class")]
+    icon_class: String,
+    #[serde(default)]
+    semantic_group: Option<String>,
+    #[serde(default)]
+    modifier_flags: Vec<String>,
+    #[serde(default)]
+    is_knife: bool,
+    #[serde(default)]
+    is_weapon: bool,
+    #[serde(default)]
+    is_modifier: bool,
+    #[serde(default)]
+    is_environment: bool,
+    #[serde(default)]
+    is_assist_marker: bool,
+    #[serde(default)]
+    meaning: String,
+    width: u32,
+    height: u32,
+    offset: usize,
+    #[serde(default)]
+    length: Option<usize>,
+}
+
+fn default_segment_icon_class() -> String {
+    "unknown".to_string()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SegmentPlanRow {
+    #[serde(default)]
+    key: Option<String>,
+    width: u32,
+    height: u32,
+    offset: usize,
+    #[serde(default)]
+    length: Option<usize>,
+    #[serde(default)]
+    expected_icon_height: Option<f64>,
+    #[serde(default)]
+    rect_local: Option<SegmentRect>,
+    #[serde(default)]
+    rect_source: Option<SegmentRect>,
+    #[serde(default)]
+    quality: Option<String>,
+}
+
+fn segment_slice<'a>(
+    pixels: &'a [u8],
+    offset: usize,
+    length: usize,
+    label: &str,
+) -> Result<&'a [u8], String> {
+    let end = offset
+        .checked_add(length)
+        .ok_or_else(|| format!("{label}: range overflow"))?;
+    if end > pixels.len() {
+        return Err(format!(
+            "{label}: range {offset}..{end} exceeds raw input size {}",
+            pixels.len()
+        ));
+    }
+    Ok(&pixels[offset..end])
+}
+
+fn shift_segment_rect(rect: SegmentRect, origin: SegmentRect) -> SegmentRect {
+    SegmentRect::new(rect.x + origin.x, rect.y + origin.y, rect.w, rect.h)
+}
+
+fn fill_segment_rects(
+    rect_row: Option<SegmentRect>,
+    row: &SegmentPlanRow,
+) -> (
+    Option<SegmentRect>,
+    Option<SegmentRect>,
+    Option<SegmentRect>,
+) {
+    let Some(rect_row) = rect_row else {
+        return (None, None, None);
+    };
+    let rect_roi = row
+        .rect_local
+        .map(|origin| shift_segment_rect(rect_row, origin));
+    let rect_source = row
+        .rect_source
+        .map(|origin| shift_segment_rect(rect_row, origin));
+    (rect_roi, rect_source.clone(), rect_source)
+}
+
+fn apply_segment_row_metadata(out: &mut SegmentRowOutput, row: &SegmentPlanRow) {
+    let fill_role = |role: &mut gegenschlag_engine::core::vision::killfeed_segment::RoleBox| {
+        if role.present {
+            let (roi, src, alias) = fill_segment_rects(role.rect_row, row);
+            role.rect_roi = roi;
+            role.rect_source = src;
+            role.source_frame = alias;
+        }
+    };
+    fill_role(&mut out.roles.killer);
+    for assister in &mut out.roles.assisters {
+        fill_role(assister);
+    }
+    fill_role(&mut out.roles.victim);
+    for marker in &mut out.assist_markers {
+        let (roi, src, alias) = fill_segment_rects(Some(marker.rect_row), row);
+        marker.rect_roi = roi;
+        marker.rect_source = src;
+        marker.source_frame = alias;
+    }
+    for icon in &mut out.icons {
+        let (roi, src, alias) = fill_segment_rects(Some(icon.rect_row), row);
+        icon.rect_roi = roi;
+        icon.rect_source = src;
+        icon.source_frame = alias;
+    }
+    out.quality.row_quality = row.quality.clone();
+}
+
+fn handle_killfeed_segment(args: &Args) -> Result<Value, String> {
+    let started = std::time::Instant::now();
+    let input = args
+        .input
+        .as_deref()
+        .ok_or_else(|| "killfeed-segment requires --input <path|->".to_string())?;
+    let plan_path = args
+        .plan
+        .as_deref()
+        .ok_or_else(|| "killfeed-segment requires --plan <path|->".to_string())?;
+    if input == "-" && plan_path == "-" {
+        return Err("--input and --plan cannot both read from stdin".to_string());
+    }
+    let plan_text = read_text(plan_path)?;
+    let plan: Value = serde_json::from_str(&plan_text)
+        .map_err(|e| format!("invalid killfeed segment plan JSON: {e}"))?;
+    let obj = plan
+        .as_object()
+        .ok_or_else(|| "killfeed segment plan must be a JSON object".to_string())?;
+    if let Some(schema) = obj.get("schema") {
+        if schema.as_str() != Some("killfeed-segment-input-v1") {
+            return Err(format!(
+                "unsupported killfeed segment plan schema: {schema} (expected killfeed-segment-input-v1)"
+            ));
+        }
+    }
+    if let Some(version) = obj.get("schemaVersion") {
+        if version.as_u64() != Some(1) {
+            return Err(format!(
+                "unsupported killfeed segment plan schemaVersion: {version} (expected 1)"
+            ));
+        }
+    }
+    let plan: SegmentPlan =
+        serde_json::from_value(plan).map_err(|e| format!("invalid killfeed segment plan: {e}"))?;
+    let mut config_value =
+        serde_json::to_value(SegmentConfig::default()).map_err(|e| e.to_string())?;
+    if let Some(cfg) = &plan.config {
+        if !cfg.is_object() {
+            return Err("plan config must be a JSON object".to_string());
+        }
+        merge_json(&mut config_value, cfg);
+    }
+    let base_config: SegmentConfig = serde_json::from_value(config_value)
+        .map_err(|e| format!("invalid killfeed segment config: {e}"))?;
+    base_config.validate().map_err(|e| e.to_string())?;
+
+    let raw = read_bytes(input)?;
+    let mut templates = Vec::with_capacity(plan.templates.len());
+    for (idx, pt) in plan.templates.iter().enumerate() {
+        let expected_len = (pt.width as usize)
+            .checked_mul(pt.height as usize)
+            .ok_or_else(|| format!("plan templates[{idx}]: dimension overflow"))?;
+        if pt.width == 0 || pt.height == 0 {
+            return Err(format!(
+                "plan templates[{idx}]: width and height must be non-zero"
+            ));
+        }
+        let length = pt.length.unwrap_or(expected_len);
+        if length != expected_len {
+            return Err(format!(
+                "plan templates[{idx}]: length {length} != {expected_len} for {}x{} gray8",
+                pt.width, pt.height
+            ));
+        }
+        let bytes = segment_slice(&raw, pt.offset, length, &format!("plan templates[{idx}]"))?;
+        let gray = GrayImage::new(pt.width, pt.height, bytes.to_vec())
+            .map_err(|e| format!("plan templates[{idx}]: {e}"))?;
+        let template = SegmentTemplate {
+            raw_icon_id: pt.raw_icon_id.clone(),
+            canonical_weapon_id: pt.canonical_weapon_id.clone(),
+            icon_class: pt.icon_class.clone(),
+            semantic_group: pt.semantic_group.clone(),
+            modifier_flags: pt.modifier_flags.clone(),
+            is_knife: pt.is_knife,
+            is_weapon: pt.is_weapon,
+            is_modifier: pt.is_modifier,
+            is_environment: pt.is_environment,
+            is_assist_marker: pt.is_assist_marker,
+            meaning: pt.meaning.clone(),
+            gray,
+        };
+        template
+            .validate()
+            .map_err(|e| format!("plan templates[{idx}]: {e}"))?;
+        templates.push(template);
+    }
+
+    let mut images = Vec::with_capacity(plan.rows.len());
+    let mut row_keys = Vec::with_capacity(plan.rows.len());
+    for (idx, row) in plan.rows.iter().enumerate() {
+        let expected_len = (row.width as usize)
+            .checked_mul(row.height as usize)
+            .and_then(|n| n.checked_mul(3))
+            .ok_or_else(|| format!("plan rows[{idx}]: dimension overflow"))?;
+        if row.width == 0 || row.height == 0 {
+            return Err(format!(
+                "plan rows[{idx}]: width and height must be non-zero"
+            ));
+        }
+        let length = row.length.unwrap_or(expected_len);
+        if length != expected_len {
+            return Err(format!(
+                "plan rows[{idx}]: length {length} != {expected_len} for {}x{} rgb8",
+                row.width, row.height
+            ));
+        }
+        let bytes = segment_slice(&raw, row.offset, length, &format!("plan rows[{idx}]"))?;
+        let image = SegmentRgbImage::new(row.width, row.height, bytes.to_vec())
+            .map_err(|e| format!("plan rows[{idx}]: {e}"))?;
+        images.push(image);
+        row_keys.push(row.key.clone().unwrap_or_else(|| format!("row-{idx}")));
+    }
+
+    let mut session = SegmentSession::new(&templates).map_err(|e| e.to_string())?;
+    let mut row_outputs = Vec::with_capacity(images.len());
+    for (image, row) in images.iter().zip(plan.rows.iter()) {
+        let mut row_config = base_config.clone();
+        if let Some(height) = row.expected_icon_height {
+            row_config.expected_icon_height = height;
+        }
+        let mut out = session
+            .segment_row(image, &row_config)
+            .map_err(|e| e.to_string())?;
+        apply_segment_row_metadata(&mut out, row);
+        row_outputs.push(out);
+    }
+    let runtime_ms = (started.elapsed().as_secs_f64() * 10_000.0).round_ties_even() / 10.0;
+    Ok(json!({
+        "schemaVersion": SEGMENT_SCHEMA_VERSION,
+        "algoVersion": SEGMENT_ALGO_VERSION,
+        "stageBoundary": SEGMENT_STAGE_BOUNDARY,
+        "tool": "crates/engine/src/bin/gegenschlag-vision.rs killfeed-segment",
+        "input": {
+            "schema": "killfeed-segment-input-v1",
+            "format": "rgb8",
+            "bytes": raw.len(),
+            "templates": templates.len(),
+            "rows": images.len(),
+            "planSha256": sha256_hex(plan_text.as_bytes()),
+            "pixelsSha256": sha256_hex(&raw)
+        },
+        "rowKeys": row_keys,
+        "semantics": {
+            "assisterIsNotKiller": ASSISTER_IS_NOT_KILLER,
+            "economyInferred": ECONOMY_INFERRED,
+            "assistsPayKillReward": ASSISTS_PAY_KILL_REWARD
+        },
+        "rows": row_outputs,
+        "runtimeMs": runtime_ms
+    }))
+}
+
 fn main() {
     let argv: Vec<String> = env::args().skip(1).collect();
     if argv.is_empty() {
@@ -1426,6 +1853,9 @@ fn main() {
         "icon-check" => handle_icon_check(&args),
         "scoreboard-detect" => handle_scoreboard_detect(&args),
         "killfeed-ocr-plan" => handle_killfeed_ocr_plan(&args),
+        "killfeed-segment" => handle_killfeed_segment(&args),
+        "icon-extract" => handle_icon_extract(&args),
+        "icon-cache-ensure" => handle_icon_cache_ensure(&args),
         other => Err(format!("unknown command: {other}")),
     };
     match result {

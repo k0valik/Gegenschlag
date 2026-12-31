@@ -20,16 +20,13 @@
 //! * No OCR, no team-color/side inference, no economy/reward inference, no IO
 //!   or network in this module.
 //!
-//! Documented Python-reference differences:
-//! * Template/patch resampling uses the existing pure bilinear
-//!   [`super::icon::GrayImage::resample`] instead of Pillow LANCZOS, so image
-//!   correlation scores can differ slightly for arbitrary pixels while
-//!   geometry/role/ambiguity semantics follow the reference algorithm.
-//! * Template loading from disk/PNG is intentionally outside this pure core;
-//!   a future CLI/extractor seam supplies [`SegmentTemplate`] values from the
-//!   local gitignored manifest (same provider boundary as `vision::icon`).
+//! Template resampling mirrors Pillow's two-pass fixed-point Lanczos3
+//! pipeline via [`super::icon::GrayImage::resample_lanczos`], keeping ZNCC
+//! scores/boxes aligned with the Python diagnostic reference. Template loading
+//! from disk/PNG is intentionally outside this pure core; a CLI/extractor seam
+//! supplies [`SegmentTemplate`] values from the local gitignored manifest.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -46,15 +43,15 @@ pub const STAGE_BOUNDARY: &str = "stage2-row-content-split-no-ocr";
 pub const TOOL_NAME: &str = "crates/engine/src/core/vision/killfeed_segment.rs";
 
 /// Default minimum raw-luma ZNCC score for icon anchors.
-pub const DEFAULT_MIN_ICON_SCORE: f32 = 0.68;
+pub const DEFAULT_MIN_ICON_SCORE: f64 = 0.68;
 /// Default top-2 ambiguity margin for icon identity.
-pub const DEFAULT_MARGIN: f32 = 0.04;
+pub const DEFAULT_MARGIN: f64 = 0.04;
 /// Default relative aspect tolerance between patch and template.
-pub const DEFAULT_ASPECT_TOLERANCE: f32 = 0.40;
+pub const DEFAULT_ASPECT_TOLERANCE: f64 = 0.40;
 /// Default minimum score for pair-merged icon candidates.
-pub const DEFAULT_MERGED_MIN_SCORE: f32 = 0.78;
+pub const DEFAULT_MERGED_MIN_SCORE: f64 = 0.78;
 /// Default required gain of a pair-merged candidate over either single piece.
-pub const DEFAULT_MERGED_GAIN: f32 = 0.10;
+pub const DEFAULT_MERGED_GAIN: f64 = 0.10;
 /// Semantic guarantee: an assister is never merged into the killer.
 pub const ASSISTER_IS_NOT_KILLER: bool = true;
 /// Semantic guarantee: this stage performs no economy inference.
@@ -177,8 +174,8 @@ impl SegmentTemplate {
         Ok(())
     }
 
-    fn aspect(&self) -> f32 {
-        self.gray.width as f32 / self.gray.height.max(1) as f32
+    fn aspect(&self) -> f64 {
+        self.gray.width as f64 / self.gray.height.max(1) as f64
     }
 }
 
@@ -187,17 +184,17 @@ impl SegmentTemplate {
 #[serde(rename_all = "camelCase")]
 pub struct SegmentConfig {
     /// Expected icon height in strip pixels (derived from resolution/HUD scale).
-    pub expected_icon_height: f32,
+    pub expected_icon_height: f64,
     /// Minimum raw-luma ZNCC score for single icon anchors.
-    pub min_icon_score: f32,
+    pub min_icon_score: f64,
     /// Minimum top-2 margin before flagging ambiguity.
-    pub margin: f32,
+    pub margin: f64,
     /// Relative aspect tolerance between patch and template.
-    pub aspect_tolerance: f32,
+    pub aspect_tolerance: f64,
     /// Minimum score for pair-merged icon candidates.
-    pub merged_min_score: f32,
+    pub merged_min_score: f64,
     /// Required gain of pair-merged candidate over best single piece.
-    pub merged_gain: f32,
+    pub merged_gain: f64,
 }
 
 impl Default for SegmentConfig {
@@ -278,7 +275,7 @@ pub struct IconCandidate {
     /// Raw icon template id.
     pub raw_icon_id: String,
     /// Raw ZNCC score.
-    pub score: f32,
+    pub score: f64,
     /// Taxonomy semantic group.
     pub semantic_group: Option<String>,
     /// Whether the template is a knife variant.
@@ -305,7 +302,7 @@ pub struct RoleBox {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_frame: Option<SegmentRect>,
     /// Role confidence 0..=1.
-    pub confidence: f32,
+    pub confidence: f64,
     /// Whether the role box/decision is ambiguous.
     pub ambiguous: bool,
     /// Primary ambiguity string.
@@ -355,9 +352,9 @@ pub struct AssistMarker {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_frame: Option<SegmentRect>,
     /// Marker score.
-    pub score: f32,
+    pub score: f64,
     /// Marker confidence.
-    pub confidence: f32,
+    pub confidence: f64,
     /// Ambiguous flag (markers are currently unambiguous).
     pub ambiguous: bool,
     /// Ambiguity string.
@@ -397,13 +394,13 @@ pub struct IconEntry {
     /// Human-readable meaning.
     pub meaning: String,
     /// Raw ZNCC score.
-    pub score: f32,
+    pub score: f64,
     /// Confidence.
-    pub confidence: f32,
+    pub confidence: f64,
     /// Class-level confidence.
-    pub class_confidence: f32,
+    pub class_confidence: f64,
     /// Threshold used for acceptance.
-    pub threshold: f32,
+    pub threshold: f64,
     /// Unambiguous match flag.
     pub unambiguous: bool,
     /// Ambiguous match flag.
@@ -456,7 +453,7 @@ pub struct LayoutInfo {
     /// Number of `+` marker tokens.
     pub assist_marker_count: usize,
     /// Layout confidence.
-    pub confidence: f32,
+    pub confidence: f64,
     /// Whether anything is ambiguous.
     pub ambiguous: bool,
     /// Ambiguity flags.
@@ -472,7 +469,7 @@ pub struct QualityInfo {
     /// Optional row quality string from capture metadata (caller-filled).
     pub row_quality: Option<String>,
     /// Median text contrast.
-    pub median_contrast: f32,
+    pub median_contrast: f64,
     /// Low contrast flag.
     pub low_contrast: bool,
     /// Content left pixel.
@@ -482,7 +479,7 @@ pub struct QualityInfo {
     /// Foreground text component count.
     pub foreground_components: usize,
     /// Expected icon height used.
-    pub expected_icon_height: f32,
+    pub expected_icon_height: f64,
     /// Anchor count.
     pub icon_anchor_count: usize,
     /// Unknown icon token count.
@@ -595,7 +592,7 @@ struct Comp {
     area: usize,
     pts: Vec<(i32, i32)>,
     merged: bool,
-    merged_best_single: f32,
+    merged_best_single: f64,
 }
 
 impl Comp {
@@ -697,7 +694,7 @@ fn build_row_model(im: &RgbImage) -> RowModel {
             vec![0]
         };
         col.sort_unstable();
-        let bg = col[((col.len() as f32) * 0.25) as usize % col.len()];
+        let bg = col[((col.len() as f64) * 0.25) as usize % col.len()];
         col_bg[x] = bg;
         let rs: Vec<i32> = (y_lo..y_hi).map(|y| rgb[y * w + x].0 as i32).collect();
         let mut gs: Vec<i32> = (y_lo..y_hi).map(|y| rgb[y * w + x].1 as i32).collect();
@@ -750,11 +747,11 @@ fn build_row_model(im: &RgbImage) -> RowModel {
     }
 }
 
-fn round3(v: f32) -> f32 {
-    (v * 1000.0).round() / 1000.0
+fn round3(v: f64) -> f64 {
+    (v * 1000.0).round_ties_even() / 1000.0
 }
 
-fn ramp(v: f32, lo: f32, hi: f32) -> f32 {
+fn ramp(v: f64, lo: f64, hi: f64) -> f64 {
     if hi <= lo {
         if v >= hi {
             1.0
@@ -767,17 +764,17 @@ fn ramp(v: f32, lo: f32, hi: f32) -> f32 {
 }
 
 fn is_line_noise(comp: &Comp, w: usize) -> bool {
-    if comp.h <= 3 && comp.w >= (24.max((0.28 * w as f32) as i32)) {
+    if comp.h <= 3 && comp.w >= (24.max((0.28 * w as f64) as i32)) {
         return true;
     }
-    if comp.w >= (0.45 * w as f32) as i32 && comp.h <= 7 {
+    if comp.w >= (0.45 * w as f64) as i32 && comp.h <= 7 {
         return true;
     }
     false
 }
 
 fn touches_strip_edge(comp: &Comp, h: usize) -> bool {
-    let guard = (1.0_f32.max((h as f32 * 0.05).round())) as i32;
+    let guard = (1.0_f64.max((h as f64 * 0.05).round())) as i32;
     comp.y0 <= guard || comp.y1 >= h as i32 - 1
 }
 
@@ -801,7 +798,7 @@ fn is_glyph_comp(comp: &Comp, w: usize, max_w: usize, max_h: usize) -> bool {
     true
 }
 
-fn comp_contrast(model: &RowModel, comp: &Comp) -> f32 {
+fn comp_contrast(model: &RowModel, comp: &Comp) -> f64 {
     let mut vals = Vec::with_capacity(comp.pts.len());
     for &(x, y) in &comp.pts {
         if y < 1 || y >= model.h as i32 - 1 {
@@ -811,8 +808,8 @@ fn comp_contrast(model: &RowModel, comp: &Comp) -> f32 {
             .map(|yy| model.luma[yy * model.w + x as usize])
             .collect();
         col.sort_unstable();
-        let bg = col[(col.len() as f32 * 0.25) as usize % col.len().max(1)];
-        vals.push((model.luma[y as usize * model.w + x as usize] - bg) as f32);
+        let bg = col[(col.len() as f64 * 0.25) as usize % col.len().max(1)];
+        vals.push((model.luma[y as usize * model.w + x as usize] - bg) as f64);
     }
     vals.sort_by(|a, b| a.total_cmp(b));
     vals.get(vals.len() / 2).copied().unwrap_or(0.0)
@@ -821,7 +818,7 @@ fn comp_contrast(model: &RowModel, comp: &Comp) -> f32 {
 struct TemplateSet<'a> {
     templates: &'a [SegmentTemplate],
     by_id: HashMap<String, usize>,
-    cache: HashMap<(usize, i32, i32), Vec<f32>>,
+    cache: HashMap<(usize, i32, i32), Vec<f64>>,
 }
 
 impl<'a> TemplateSet<'a> {
@@ -838,7 +835,7 @@ impl<'a> TemplateSet<'a> {
         })
     }
 
-    fn resized_gray(&mut self, idx: usize, w: i32, h: i32) -> Vec<f32> {
+    fn resized_gray(&mut self, idx: usize, w: i32, h: i32) -> Vec<f64> {
         let key = (idx, w, h);
         if let Some(v) = self.cache.get(&key) {
             return v.clone();
@@ -846,9 +843,9 @@ impl<'a> TemplateSet<'a> {
         let t = &self.templates[idx];
         let img = t
             .gray
-            .resample(w.max(1) as u32, h.max(1) as u32)
+            .resample_lanczos(w.max(1) as u32, h.max(1) as u32)
             .unwrap_or_else(|_| t.gray.clone());
-        let data: Vec<f32> = img.pixels.iter().map(|v| *v as f32).collect();
+        let data: Vec<f64> = img.pixels.iter().map(|v| *v as f64).collect();
         self.cache.insert(key, data.clone());
         data
     }
@@ -857,8 +854,8 @@ impl<'a> TemplateSet<'a> {
         &mut self,
         model: &RowModel,
         rect: SegmentRect,
-        aspect_tol: f32,
-    ) -> Vec<(f32, String)> {
+        aspect_tol: f64,
+    ) -> Vec<(f64, String)> {
         let (x0, y0, w, h) = (rect.x, rect.y, rect.w, rect.h);
         if w < 2 || h < 2 || x0 < 0 || y0 < 0 {
             return Vec::new();
@@ -869,15 +866,15 @@ impl<'a> TemplateSet<'a> {
         let mut ps = Vec::with_capacity((w * h) as usize);
         for yy in 0..h {
             for xx in 0..w {
-                ps.push(model.luma[(y0 + yy) as usize * model.w + (x0 + xx) as usize] as f32);
+                ps.push(model.luma[(y0 + yy) as usize * model.w + (x0 + xx) as usize] as f64);
             }
         }
-        let mp = ps.iter().sum::<f32>() / ps.len() as f32;
-        let vp: f32 = ps.iter().map(|v| (v - mp) * (v - mp)).sum();
+        let mp = ps.iter().sum::<f64>() / ps.len() as f64;
+        let vp: f64 = ps.iter().map(|v| (v - mp) * (v - mp)).sum();
         if vp <= 1e-6 {
             return Vec::new();
         }
-        let patch_aspect = w as f32 / h as f32;
+        let patch_aspect = w as f64 / h as f64;
         let mut scores = Vec::new();
         for idx in 0..self.templates.len() {
             let ta = self.templates[idx].aspect();
@@ -885,12 +882,12 @@ impl<'a> TemplateSet<'a> {
                 continue;
             }
             let tv = self.resized_gray(idx, w, h);
-            let mt = tv.iter().sum::<f32>() / tv.len() as f32;
-            let vt: f32 = tv.iter().map(|v| (v - mt) * (v - mt)).sum();
+            let mt = tv.iter().sum::<f64>() / tv.len() as f64;
+            let vt: f64 = tv.iter().map(|v| (v - mt) * (v - mt)).sum();
             if vt <= 1e-6 {
                 continue;
             }
-            let cov: f32 = ps
+            let cov: f64 = ps
                 .iter()
                 .zip(tv.iter())
                 .map(|(p, t)| (p - mp) * (t - mt))
@@ -909,11 +906,11 @@ impl<'a> TemplateSet<'a> {
         &mut self,
         model: &RowModel,
         comp: &Comp,
-        aspect_tol: f32,
-    ) -> (Vec<(f32, String)>, SegmentRect) {
+        aspect_tol: f64,
+    ) -> (Vec<(f64, String)>, SegmentRect) {
         let mut best_box: Option<SegmentRect> = None;
-        let mut merged: HashMap<String, f32> = HashMap::new();
-        let mut best_top = -2.0_f32;
+        let mut merged: HashMap<String, f64> = HashMap::new();
+        let mut best_top = -2.0_f64;
         for pad in [0, 1] {
             let x0 = (comp.x0 - pad).max(0);
             let y0 = (comp.y0 - pad).max(0);
@@ -928,7 +925,7 @@ impl<'a> TemplateSet<'a> {
                 }
             }
             for (sc, tid) in &scores {
-                let e = merged.entry(tid.clone()).or_insert(f32::NEG_INFINITY);
+                let e = merged.entry(tid.clone()).or_insert(f64::NEG_INFINITY);
                 if *sc > *e {
                     *e = *sc;
                 }
@@ -937,7 +934,7 @@ impl<'a> TemplateSet<'a> {
                 best_box = Some(rect);
             }
         }
-        let mut combined: Vec<(f32, String)> = merged.into_iter().map(|(t, s)| (s, t)).collect();
+        let mut combined: Vec<(f64, String)> = merged.into_iter().map(|(t, s)| (s, t)).collect();
         combined.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         combined.truncate(5);
         let box_rect =
@@ -947,10 +944,10 @@ impl<'a> TemplateSet<'a> {
 }
 
 fn classify_icon_match(
-    scores: &[(f32, String)],
+    scores: &[(f64, String)],
     templates: &TemplateSet<'_>,
-    min_score: f32,
-    margin: f32,
+    min_score: f64,
+    margin: f64,
 ) -> Option<IconEntry> {
     let (top_score, top_id) = scores.first()?;
     let top_idx = *templates.by_id.get(top_id)?;
@@ -960,7 +957,7 @@ fn classify_icon_match(
     } else {
         0.0
     };
-    let close: Vec<(f32, String)> = scores
+    let close: Vec<(f64, String)> = scores
         .iter()
         .filter(|(_, tid)| tid != top_id)
         .cloned()
@@ -980,9 +977,9 @@ fn classify_icon_match(
                     .unwrap_or(false)
             })
             .map(|(s, _)| *s)
-            .fold(top_score.min(-1.0), f32::max);
+            .fold(top_score.min(-1.0), f64::max);
         let knife_best = knife_best.max(*top_score);
-        let nonknife: Vec<(f32, String)> = scores
+        let nonknife: Vec<(f64, String)> = scores
             .iter()
             .filter(|(_, tid)| {
                 templates
@@ -999,7 +996,7 @@ fn classify_icon_match(
         } else {
             0.0
         };
-        let knife_variants: Vec<(f32, String)> = scores
+        let knife_variants: Vec<(f64, String)> = scores
             .iter()
             .filter(|(_, tid)| {
                 tid != top_id
@@ -1102,9 +1099,9 @@ fn classify_icon_match(
 }
 
 fn unknown_icon_match(
-    scores: &[(f32, String)],
+    scores: &[(f64, String)],
     templates: &TemplateSet<'_>,
-    min_score: f32,
+    min_score: f64,
 ) -> IconEntry {
     IconEntry {
         raw_icon_id: None,
@@ -1155,7 +1152,7 @@ fn unknown_icon_match(
     }
 }
 
-fn accept_merged_match(score: f32, best_single: f32, merged_min_score: f32) -> bool {
+fn accept_merged_match(score: f64, best_single: f64, merged_min_score: f64) -> bool {
     score >= merged_min_score && score >= best_single + DEFAULT_MERGED_GAIN
 }
 
@@ -1219,17 +1216,17 @@ fn plus_run_ok(r: (i32, i32, i32, i32, i32, i32)) -> bool {
     true
 }
 
-fn detect_plus_marker(comp: &Comp, model: &RowModel) -> (bool, f32) {
+fn detect_plus_marker(comp: &Comp, model: &RowModel) -> (bool, f64) {
     let w = comp.w;
     let h = comp.h;
     if w < 3 || w > 9 || h < 3 || h > 8 {
         return (false, 0.0);
     }
-    let aspect = w as f32 / h as f32;
+    let aspect = w as f64 / h as f64;
     if !(0.65..=1.9).contains(&aspect) {
         return (false, 0.0);
     }
-    let fill = comp.area as f32 / (w * h) as f32;
+    let fill = comp.area as f64 / (w * h) as f64;
     if fill > 0.68 {
         return (false, 0.0);
     }
@@ -1249,18 +1246,18 @@ fn detect_plus_marker(comp: &Comp, model: &RowModel) -> (bool, f32) {
     let mut candidates: Vec<(i32, i32)> = Vec::new();
     if h >= 4 && w >= 4 {
         let full_rows: Vec<i32> = (0..h)
-            .filter(|r| row_cov[*r as usize] >= 3.max((0.9 * w as f32).ceil() as i32))
+            .filter(|r| row_cov[*r as usize] >= 3.max((0.9 * w as f64).ceil() as i32))
             .collect();
         let full_cols: Vec<i32> = (0..w)
-            .filter(|c| col_cov[*c as usize] >= 3.max((0.9 * h as f32).ceil() as i32))
+            .filter(|c| col_cov[*c as usize] >= 3.max((0.9 * h as f64).ceil() as i32))
             .collect();
         for &r in &full_rows {
             for &c in &full_cols {
-                let r_lo = 0.3 * (h - 1) as f32;
-                let r_hi = 0.7 * (h - 1) as f32;
-                let c_lo = 0.3 * (w - 1) as f32;
-                let c_hi = 0.7 * (w - 1) as f32;
-                if !(r_lo <= r as f32 && r as f32 <= r_hi && c_lo <= c as f32 && c as f32 <= c_hi) {
+                let r_lo = 0.3 * (h - 1) as f64;
+                let r_hi = 0.7 * (h - 1) as f64;
+                let c_lo = 0.3 * (w - 1) as f64;
+                let c_hi = 0.7 * (w - 1) as f64;
+                if !(r_lo <= r as f64 && r as f64 <= r_hi && c_lo <= c as f64 && c as f64 <= c_hi) {
                     continue;
                 }
                 if grid[r as usize][0]
@@ -1273,14 +1270,14 @@ fn detect_plus_marker(comp: &Comp, model: &RowModel) -> (bool, f32) {
             }
         }
     }
-    if candidates.is_empty() && h <= 3 && w >= 3 && w as f32 / h as f32 >= 1.2 {
+    if candidates.is_empty() && h <= 3 && w >= 3 && w as f64 / h as f64 >= 1.2 {
         let r = row_cov
             .iter()
             .enumerate()
             .max_by_key(|(idx, cov)| (**cov, std::cmp::Reverse(*idx)))
             .map(|(idx, _)| idx)
             .unwrap_or(0) as i32;
-        if row_cov[r as usize] >= 3.max((0.75 * w as f32).ceil() as i32) {
+        if row_cov[r as usize] >= 3.max((0.75 * w as f64).ceil() as i32) {
             let xs: Vec<i32> = (0..w).filter(|x| grid[r as usize][*x as usize]).collect();
             if let (Some(min_x), Some(max_x)) = (xs.iter().min(), xs.iter().max()) {
                 candidates.push((x0 + (min_x + max_x) / 2, y0 + r));
@@ -1293,10 +1290,10 @@ fn detect_plus_marker(comp: &Comp, model: &RowModel) -> (bool, f32) {
         && (0.5..=0.68).contains(&fill)
     {
         let mut found = None;
-        let y_start = y0 + (h as f32 * 0.35) as i32;
-        let y_end = y0 + (h as f32 * 0.65) as i32;
-        let x_start = x0 + (w as f32 * 0.25) as i32;
-        let x_end = x0 + (w as f32 * 0.75) as i32;
+        let y_start = y0 + (h as f64 * 0.35) as i32;
+        let y_end = y0 + (h as f64 * 0.65) as i32;
+        let x_start = x0 + (w as f64 * 0.25) as i32;
+        let x_end = x0 + (w as f64 * 0.75) as i32;
         'outer: for yy in y_start..=y_end {
             for xx in x_start..=x_end {
                 let (hs, vs, la, ra, ua, da) = plus_runs_at(model, xx, yy);
@@ -1320,7 +1317,7 @@ fn detect_plus_marker(comp: &Comp, model: &RowModel) -> (bool, f32) {
             candidates.push(pos);
         }
     }
-    let mut best = 0.0_f32;
+    let mut best = 0.0_f64;
     for (cx, cy) in candidates {
         let s1 = plus_runs_at(model, cx, cy);
         let mut best_r = if plus_run_ok(s1) { Some(s1) } else { None };
@@ -1331,7 +1328,7 @@ fn detect_plus_marker(comp: &Comp, model: &RowModel) -> (bool, f32) {
             }
         }
         if let Some(r) = best_r {
-            let score = 0.5 * ramp(r.0 as f32, 4.0, 6.0) + 0.5 * ramp(r.1 as f32, 4.0, 6.0);
+            let score = 0.5 * ramp(r.0 as f64, 4.0, 6.0) + 0.5 * ramp(r.1 as f64, 4.0, 6.0);
             best = best.max(score.min(1.0));
         }
     }
@@ -1391,9 +1388,9 @@ fn best_piece_score(
     model: &RowModel,
     tset: &mut TemplateSet<'_>,
     comp: &Comp,
-    aspect_tol: f32,
-    cache: &mut HashMap<(i32, i32, i32, i32), f32>,
-) -> f32 {
+    aspect_tol: f64,
+    cache: &mut HashMap<(i32, i32, i32, i32), f64>,
+) -> f64 {
     let key = (comp.x0, comp.y0, comp.x1, comp.y1);
     if let Some(v) = cache.get(&key) {
         return *v;
@@ -1408,7 +1405,7 @@ fn best_piece_score(
 struct Anchor {
     entry: IconEntry,
     rect: SegmentRect,
-    score: f32,
+    score: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -1461,7 +1458,47 @@ fn is_glyph_ok(
         && !is_line_noise(c, model.w)
         && c.w <= 10
         && c.h <= tall_narrow_h
-        && !(c.h >= 8 && c.area as f32 / (c.w * c.h) as f32 > 0.68)
+        && !(c.h >= 8 && c.area as f64 / (c.w * c.h) as f64 > 0.68)
+}
+
+/// Reusable template-matching session across multiple rows.
+///
+/// Keeps the resized-template cache alive between rows (same output as calling
+/// [`segment_row`] per row), which is the intended seam for runtime/CLI batch
+/// segmentation. Templates are validated once on construction.
+pub struct SegmentSession<'a> {
+    tset: TemplateSet<'a>,
+}
+
+impl<'a> SegmentSession<'a> {
+    /// Construct a session from validated caller-provided templates.
+    pub fn new(templates: &'a [SegmentTemplate]) -> Result<Self, SegmentError> {
+        Ok(Self {
+            tset: TemplateSet::new(templates)?,
+        })
+    }
+
+    /// Segment one row strip using this session's template cache.
+    pub fn segment_row(
+        &mut self,
+        im: &RgbImage,
+        config: &SegmentConfig,
+    ) -> Result<SegmentRowOutput, SegmentError> {
+        segment_row_with_tset(im, &mut self.tset, config)
+    }
+
+    /// Segment a sequence of row strips into a versioned envelope.
+    pub fn segment_rows(
+        &mut self,
+        rows: &[RgbImage],
+        config: &SegmentConfig,
+    ) -> Result<SegmentEnvelope, SegmentError> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.segment_row(row, config)?);
+        }
+        Ok(to_envelope(out))
+    }
 }
 
 /// Segment one killfeed row strip into killer/assisters/victim, separate `+`
@@ -1471,8 +1508,16 @@ pub fn segment_row(
     templates: &[SegmentTemplate],
     config: &SegmentConfig,
 ) -> Result<SegmentRowOutput, SegmentError> {
-    config.validate()?;
     let mut tset = TemplateSet::new(templates)?;
+    segment_row_with_tset(im, &mut tset, config)
+}
+
+fn segment_row_with_tset(
+    im: &RgbImage,
+    tset: &mut TemplateSet<'_>,
+    config: &SegmentConfig,
+) -> Result<SegmentRowOutput, SegmentError> {
+    config.validate()?;
     let model = build_row_model(im);
     let w = model.w;
     let h = model.h;
@@ -1503,7 +1548,7 @@ pub fn segment_row(
         .collect();
     pieces.sort_by_key(|c| c.x0);
     let merge_gap = 4.max((0.30 * exp).round() as i32);
-    let mut piece_best_cache: HashMap<(i32, i32, i32, i32), f32> = HashMap::new();
+    let mut piece_best_cache: HashMap<(i32, i32, i32, i32), f64> = HashMap::new();
     let mut cand_boxes: Vec<Comp> = Vec::new();
     let mut seen_boxes: std::collections::HashSet<(i32, i32, i32, i32)> =
         std::collections::HashSet::new();
@@ -1561,7 +1606,7 @@ pub fn segment_row(
             {
                 continue;
             }
-            let guard = (1.0_f32.max((h as f32 * 0.05).round())) as i32;
+            let guard = (1.0_f64.max((h as f64 * 0.05).round())) as i32;
             if y0 <= guard || y1 >= h as i32 - 1 {
                 continue;
             }
@@ -1573,14 +1618,14 @@ pub fn segment_row(
             pts.extend_from_slice(&b.pts);
             let single_a = best_piece_score(
                 &model,
-                &mut tset,
+                tset,
                 a,
                 config.aspect_tolerance,
                 &mut piece_best_cache,
             );
             let single_b = best_piece_score(
                 &model,
-                &mut tset,
+                tset,
                 b,
                 config.aspect_tolerance,
                 &mut piece_best_cache,
@@ -1608,7 +1653,7 @@ pub fn segment_row(
             continue;
         }
         let (scores, box_rect) = tset.match_patch_best(&model, comp, config.aspect_tolerance);
-        let Some(m) = classify_icon_match(&scores, &tset, config.min_icon_score, config.margin)
+        let Some(m) = classify_icon_match(&scores, tset, config.min_icon_score, config.margin)
         else {
             continue;
         };
@@ -1699,7 +1744,7 @@ pub fn segment_row(
         let strong: Vec<usize> = anchors
             .iter()
             .enumerate()
-            .filter(|(_, a)| a.score >= 0.70_f32.max(config.min_icon_score + 0.05))
+            .filter(|(_, a)| a.score >= 0.70_f64.max(config.min_icon_score + 0.05))
             .map(|(i, _)| i)
             .collect();
         let pool: Vec<usize> = if !strong.is_empty() {
@@ -1779,8 +1824,8 @@ pub fn segment_row(
             .cloned()
             .expect("seed icon unit exists");
         let seed = &anchors[seed_idx];
-        let seed_cy = seed.rect.y as f32 + (seed.rect.h - 1) as f32 / 2.0;
-        let band_half = 4.0_f32.max(exp * 0.38);
+        let seed_cy = seed.rect.y as f64 + (seed.rect.h - 1) as f64 / 2.0;
+        let band_half = 4.0_f64.max(exp * 0.38);
         let band_y0 = seed_cy - band_half;
         let band_y1 = seed_cy + band_half;
         let mut included: std::collections::HashSet<usize> = std::collections::HashSet::new();
@@ -1788,7 +1833,7 @@ pub fn segment_row(
         let mut left = seed_unit.x0;
         let mut right = seed_unit.x1;
         let v_overlap = |u: &Unit| {
-            let cy = (u.y0 + u.y1) as f32 / 2.0;
+            let cy = (u.y0 + u.y1) as f64 / 2.0;
             band_y0 <= cy && cy <= band_y1
         };
         loop {
@@ -1832,7 +1877,7 @@ pub fn segment_row(
         }
         content_left = left;
         content_right = right;
-        let mut text_by_id: HashMap<usize, Comp> = HashMap::new();
+        let mut text_by_id: BTreeMap<usize, Comp> = BTreeMap::new();
         for u in &units {
             if !included.contains(&u.id) {
                 continue;
@@ -1848,7 +1893,7 @@ pub fn segment_row(
             }
         }
         for (idx, c) in glyphs.iter().enumerate() {
-            let cy = (c.y0 + c.y1) as f32 / 2.0;
+            let cy = (c.y0 + c.y1) as f64 / 2.0;
             if c.x0 >= content_left && c.x1 <= content_right && band_y0 <= cy && cy <= band_y1 {
                 text_by_id.insert(idx, c.clone());
             }
@@ -1861,12 +1906,12 @@ pub fn segment_row(
             if c.x0 < content_left || c.x1 > content_right {
                 continue;
             }
-            let cy = (c.y0 + c.y1) as f32 / 2.0;
+            let cy = (c.y0 + c.y1) as f64 / 2.0;
             if !(band_y0 <= cy && cy <= band_y1) {
                 continue;
             }
             let (scores, box_rect) = tset.match_patch_best(&model, c, config.aspect_tolerance);
-            let entry = unknown_icon_match(&scores, &tset, config.min_icon_score);
+            let entry = unknown_icon_match(&scores, tset, config.min_icon_score);
             unknown_boxes.push(IconToken {
                 entry,
                 rect: box_rect,
@@ -1925,16 +1970,17 @@ pub fn segment_row(
             });
         }
         if !units.is_empty() {
-            let seed_unit = units
-                .iter()
-                .max_by(|a, b| {
-                    a.x1.cmp(&b.x1)
-                        .then_with(|| (a.y1 - a.y0).cmp(&(b.y1 - b.y0)))
-                })
-                .cloned()
-                .expect("non-empty units");
-            let seed_cy = (seed_unit.y0 + seed_unit.y1) as f32 / 2.0;
-            let band_half = 4.0_f32.max(exp * 0.38);
+            let mut seed_ref = &units[0];
+            for u in &units[1..] {
+                let u_key = (u.x1, u.y1 - u.y0);
+                let best_key = (seed_ref.x1, seed_ref.y1 - seed_ref.y0);
+                if u_key > best_key {
+                    seed_ref = u;
+                }
+            }
+            let seed_unit = seed_ref.clone();
+            let seed_cy = (seed_unit.y0 + seed_unit.y1) as f64 / 2.0;
+            let band_half = 4.0_f64.max(exp * 0.38);
             let band_y0 = seed_cy - band_half;
             let band_y1 = seed_cy + band_half;
             let mut included: std::collections::HashSet<usize> = std::collections::HashSet::new();
@@ -1942,7 +1988,7 @@ pub fn segment_row(
             let mut left = seed_unit.x0;
             let mut right = seed_unit.x1;
             let v_overlap = |u: &Unit| {
-                let cy = (u.y0 + u.y1) as f32 / 2.0;
+                let cy = (u.y0 + u.y1) as f64 / 2.0;
                 band_y0 <= cy && cy <= band_y1
             };
             loop {
@@ -2000,7 +2046,7 @@ pub fn segment_row(
                     let c = &unk_icon_comps[idx];
                     let (scores, box_rect) =
                         tset.match_patch_best(&model, c, config.aspect_tolerance);
-                    let entry = unknown_icon_match(&scores, &tset, config.min_icon_score);
+                    let entry = unknown_icon_match(&scores, tset, config.min_icon_score);
                     unknown_boxes.push(IconToken {
                         entry,
                         rect: box_rect,
@@ -2058,7 +2104,7 @@ pub fn segment_row(
             (Vec::new(), Vec::new(), Vec::new())
         };
 
-    let mut plus_markers: Vec<(usize, f32)> = Vec::new();
+    let mut plus_markers: Vec<(usize, f64)> = Vec::new();
     for &idx in &left_text_idx {
         let (ok, score) = detect_plus_marker(&text_comps[idx], &model);
         if ok {
@@ -2179,8 +2225,8 @@ pub fn segment_row(
         .iter()
         .map(|&i| &icon_boxes[i].entry)
         .collect();
-    let sep_scores: Vec<f32> = {
-        let v: Vec<f32> = sep_entries
+    let sep_scores: Vec<f64> = {
+        let v: Vec<f64> = sep_entries
             .iter()
             .filter(|m| !m.unknown)
             .map(|m| m.score)
@@ -2192,7 +2238,7 @@ pub fn segment_row(
         }
     };
     let sep_unknown = sep_entries.iter().any(|m| m.unknown);
-    let best_sep = sep_scores.iter().copied().fold(0.0_f32, f32::max);
+    let best_sep = sep_scores.iter().copied().fold(0.0_f64, f64::max);
     let sep_amb = sep_entries.iter().any(|m| m.ambiguous);
     let mut layout_conf = if !separator_idx.is_empty() {
         let mut c = 0.55 + 0.45 * ramp(best_sep, 0.45, 0.90);
@@ -2217,7 +2263,7 @@ pub fn segment_row(
         0.35
     };
 
-    let mut contrasts: Vec<f32> = text_comps
+    let mut contrasts: Vec<f64> = text_comps
         .iter()
         .map(|c| comp_contrast(&model, c))
         .collect();
@@ -2235,8 +2281,8 @@ pub fn segment_row(
         }
     }
     layout_conf = (layout_conf * contrast_factor).clamp(0.0, 1.0);
-    if layout_conf < 0.5 && layout_class != "empty_or_unsegmented" {
-        push_unique(&mut warnings, "low_layout_confidence");
+    if layout_class == "empty_or_unsegmented" {
+        layout_conf = 0.0;
     }
 
     let role_obj = |role: &str, idxs: &[usize]| -> RoleBox {
@@ -2257,7 +2303,7 @@ pub fn segment_row(
                 name_strip_file: None,
             };
         };
-        let mut c_confs: Vec<f32> = comps.iter().map(|c| comp_contrast(&model, c)).collect();
+        let mut c_confs: Vec<f64> = comps.iter().map(|c| comp_contrast(&model, c)).collect();
         c_confs.sort_by(|a, b| a.total_cmp(b));
         let c_med = if c_confs.is_empty() {
             0.0
@@ -2364,6 +2410,9 @@ pub fn segment_row(
     if text_comps.is_empty() && icon_boxes.is_empty() {
         push_unique(&mut warnings, "no_foreground_detected");
     }
+    if layout_conf < 0.5 && layout_class != "empty_or_unsegmented" {
+        push_unique(&mut warnings, "low_layout_confidence");
+    }
     let warnings_dedup = {
         let mut out = Vec::new();
         for wv in &warnings {
@@ -2432,11 +2481,8 @@ pub fn segment_rows(
     templates: &[SegmentTemplate],
     config: &SegmentConfig,
 ) -> Result<SegmentEnvelope, SegmentError> {
-    let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
-        out.push(segment_row(row, templates, config)?);
-    }
-    Ok(to_envelope(out))
+    let mut session = SegmentSession::new(templates)?;
+    session.segment_rows(rows, config)
 }
 
 #[cfg(test)]
@@ -2534,17 +2580,17 @@ mod tests {
     }
 
     fn draw_template(img: &mut RgbImage, x: i32, y: i32, h: u32, gray: &GrayImage) -> i32 {
-        let w = ((gray.width as f32 * h as f32) / gray.height as f32).round() as u32;
+        let w = ((gray.width as f64 * h as f64) / gray.height as f64).round() as u32;
         let scaled = gray.resample(w.max(2), h.max(2)).unwrap();
         for yy in 0..scaled.height {
             for xx in 0..scaled.width {
-                let a = scaled.pixels[(yy * scaled.width + xx) as usize] as f32 / 255.0;
+                let a = scaled.pixels[(yy * scaled.width + xx) as usize] as f64 / 255.0;
                 if a > 0.0 {
                     let idx = (((y as u32 + yy) * img.width + (x as u32 + xx)) * 3) as usize;
                     let bg = (
-                        img.pixels[idx] as f32,
-                        img.pixels[idx + 1] as f32,
-                        img.pixels[idx + 2] as f32,
+                        img.pixels[idx] as f64,
+                        img.pixels[idx + 1] as f64,
+                        img.pixels[idx + 2] as f64,
                     );
                     let c = (
                         (bg.0 * (1.0 - a) + 235.0 * a) as u8,
@@ -2805,6 +2851,47 @@ mod tests {
         assert!(env.semantics.assister_is_not_killer);
         assert!(!env.semantics.economy_inferred);
         assert!(!env.semantics.assists_pay_kill_reward);
+    }
+
+    #[test]
+    fn empty_row_layout_confidence_is_zero_without_low_layout_flag() {
+        let templates = rifle_row_templates();
+        let img = solid_rgb(120, 22, (46, 48, 52));
+        let out = segment_row(&img, &templates, &SegmentConfig::default()).unwrap();
+        assert_eq!(out.layout.classification, "empty_or_unsegmented");
+        assert_eq!(out.layout.confidence, 0.0);
+        assert!(!out.layout.has_killer && !out.layout.has_victim);
+        assert!(out
+            .layout
+            .warnings
+            .iter()
+            .any(|w| w == "no_foreground_detected"));
+        assert!(!out
+            .layout
+            .warnings
+            .iter()
+            .any(|w| w == "low_layout_confidence"));
+    }
+
+    #[test]
+    fn session_reuses_templates_and_matches_row_api() {
+        let templates = rifle_row_templates();
+        let mut img = solid_rgb(220, 22, (45, 48, 55));
+        let _ = draw_fake_name(&mut img, 8, 8, 4, (210, 170, 80));
+        let w_end = draw_template(&mut img, 45, 5, 12, &rifle_gray());
+        let _ = draw_fake_name(&mut img, w_end + 4, 8, 4, (110, 155, 230));
+        let cfg = SegmentConfig {
+            expected_icon_height: 12.0,
+            ..SegmentConfig::default()
+        };
+        let single = segment_row(&img, &templates, &cfg).unwrap();
+        let batch = segment_rows(&[img.clone(), img.clone()], &templates, &cfg).unwrap();
+        let mut session = SegmentSession::new(&templates).unwrap();
+        let first = session.segment_row(&img, &cfg).unwrap();
+        let second = session.segment_row(&img, &cfg).unwrap();
+        assert_eq!(single, first);
+        assert_eq!(single, second);
+        assert_eq!(batch.rows, vec![first, second]);
     }
 
     #[test]

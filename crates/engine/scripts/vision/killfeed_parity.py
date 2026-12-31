@@ -84,6 +84,7 @@ from PIL import Image, ImageDraw
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
+import killfeed_segment as ks  # noqa: E402
 import rust_parity as rp  # noqa: E402
 
 SCHEMA_VERSION = 1
@@ -91,6 +92,9 @@ TOOL_NAME = "crates/engine/scripts/vision/killfeed_parity.py"
 REPO_ROOT = rp.REPO_ROOT
 DEFAULT_SEGMENTATION = REPO_ROOT / "eval" / "vision" / "killfeed-segmentation" / "rows.jsonl"
 DEFAULT_OUTPUT = REPO_ROOT / "eval" / "vision" / "killfeed-parity"
+DEFAULT_ICON_MANIFEST = (
+    REPO_ROOT / "eval" / "vision" / "icons" / "cs2-2000955" / "manifest.json"
+)
 SEG_ALGO_VERSION = "killfeed-segmentation-v1"
 OCR_PLAN_ALGO_VERSION = "killfeed-ocr-plan-v1"
 SEG_CONTRACT_SCHEMA = "killfeed-segment-contract-v1"
@@ -758,6 +762,876 @@ def evaluate_segmentation_stage(
         },
         "failures": failures,
     }
+
+
+# ---------------------------------------------------------------------------
+# Stage 2 Rust segmentation parity (raw RGB strips + gray templates)
+
+SEGMENT_PLAN_SCHEMA = "killfeed-segment-input-v1"
+SEGMENT_STAGE_BOUNDARY = "stage2-row-content-split-no-ocr"
+SEGMENT_RUST_FIELDS = ("layout", "roles", "assistMarkers", "icons", "quality", "debug")
+SEGMENT_NUMERIC_KEYS = {
+    "score",
+    "confidence",
+    "classConfidence",
+    "threshold",
+    "medianContrast",
+    "expectedIconHeight",
+}
+SEGMENT_NUMERIC_TOL = 0.02
+SEGMENT_FORBIDDEN_KEYS = FORBIDDEN_RECORD_KEYS | {
+    "economyClass",
+    "economyRuleVerified",
+    "economyRewardAmount",
+    "killReward",
+    "assistsPayKillReward",
+    "assistPay",
+}
+
+
+def expected_segment_icon_height(row: dict) -> float:
+    quality = row.get("quality")
+    if isinstance(quality, dict):
+        value = quality.get("expectedIconHeight")
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            return float(value)
+    top = row.get("expectedIconHeight")
+    if isinstance(top, (int, float)) and not isinstance(top, bool) and top > 0:
+        return float(top)
+    row_local = rect_dict(row.get("rowRectLocal"))
+    if row_local is not None and row_local["h"] > 0:
+        return 0.727 * float(row_local["h"])
+    source_size = row.get("sourceFrameSize")
+    if isinstance(source_size, dict) and isinstance(source_size.get("h"), (int, float)):
+        if float(source_size["h"]) > 0:
+            return 24.0 * float(source_size["h"]) / 1080.0
+    return 16.0
+
+
+def build_segment_rust_request(
+    rows: list[dict], manifest_path: Path
+) -> tuple[bytes, dict, dict]:
+    """Decode local gray templates + raw RGB row strips into a Rust plan."""
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    raw = bytearray()
+    templates_plan: list[dict] = []
+    taxonomy: dict[str, dict] = {}
+    for idx, item in enumerate(manifest.get("templates") or []):
+        if not item.get("matchInKillfeed", True):
+            continue
+        raw_id = item.get("rawIconId") or item.get("weapon")
+        if not raw_id:
+            raise RuntimeError(f"manifest templates[{idx}] missing rawIconId/weapon")
+        gray_path = manifest_path.parent / item["file"]
+        with Image.open(gray_path) as opened:
+            gray = opened.convert("L")
+            gray.load()
+            width, height = gray.size
+            gray_bytes = gray.tobytes()
+        offset = len(raw)
+        raw.extend(gray_bytes)
+        entry = {
+            "rawIconId": raw_id,
+            "canonicalWeaponId": item.get("canonicalWeaponId"),
+            "iconClass": item.get("iconClass", "unknown"),
+            "semanticGroup": item.get("semanticGroup"),
+            "modifierFlags": list(item.get("modifierFlags") or []),
+            "isKnife": bool(item.get("isKnife", False)),
+            "isWeapon": bool(item.get("isWeapon", False)),
+            "isModifier": bool(item.get("isModifier", False)),
+            "isEnvironment": bool(item.get("isEnvironment", False)),
+            "isAssistMarker": bool(item.get("isAssistMarker", False)),
+            "meaning": item.get("meaning", ""),
+            "width": width,
+            "height": height,
+            "offset": offset,
+            "length": len(gray_bytes),
+        }
+        templates_plan.append(entry)
+        taxonomy[raw_id] = {
+            "canonicalWeaponId": "knife"
+            if entry["isKnife"]
+            else entry["canonicalWeaponId"],
+            "iconClass": entry["iconClass"],
+            "semanticGroup": entry["semanticGroup"],
+            "modifierFlags": entry["modifierFlags"],
+            "isKnife": entry["isKnife"],
+            "isWeapon": entry["isWeapon"],
+            "isModifier": entry["isModifier"],
+            "isEnvironment": entry["isEnvironment"],
+            "isAssistMarker": entry["isAssistMarker"],
+            "meaning": entry["meaning"],
+        }
+
+    rows_plan: list[dict] = []
+    images: list[Image.Image] = []
+    expected_heights: list[float] = []
+    for idx, row in enumerate(rows):
+        key = segment_row_key(row)
+        strip_path = resolve_repo_path(row.get("rowStripPath"))
+        if strip_path is None or not strip_path.is_file():
+            raise RuntimeError(f"{key}: missing rowStripPath {row.get('rowStripPath')!r}")
+        with Image.open(strip_path) as opened:
+            image = opened.convert("RGB")
+            image.load()
+            width, height = image.size
+            rgb_bytes = image.tobytes()
+        offset = len(raw)
+        raw.extend(rgb_bytes)
+        expected_h = expected_segment_icon_height(row)
+        row_meta = row.get("rowMeta") if isinstance(row.get("rowMeta"), dict) else {}
+        quality_label = row_meta.get("quality")
+        row_plan: dict[str, Any] = {
+            "key": key,
+            "width": width,
+            "height": height,
+            "offset": offset,
+            "length": len(rgb_bytes),
+            "expectedIconHeight": expected_h,
+        }
+        if rect_dict(row.get("rowRectLocal")) is not None:
+            row_plan["rectLocal"] = rect_dict(row.get("rowRectLocal"))
+        if rect_dict(row.get("rowRectSource")) is not None:
+            row_plan["rectSource"] = rect_dict(row.get("rowRectSource"))
+        if quality_label is not None:
+            row_plan["quality"] = str(quality_label)
+        rows_plan.append(row_plan)
+        images.append(image)
+        expected_heights.append(expected_h)
+
+    plan = {
+        "schema": SEGMENT_PLAN_SCHEMA,
+        "schemaVersion": 1,
+        "templates": templates_plan,
+        "rows": rows_plan,
+    }
+    decoded = {
+        "images": images,
+        "expectedHeights": expected_heights,
+        "taxonomy": taxonomy,
+        "manifestPath": manifest_path,
+    }
+    return bytes(raw), plan, decoded
+
+
+def invoke_segment_rust(
+    bin_path: Path,
+    raw: bytes,
+    plan: dict,
+    *,
+    repeat: int = 1,
+) -> tuple[list[dict], list[float]]:
+    plan_text = json.dumps(plan, sort_keys=True, separators=(",", ":"))
+    plan_sha = hashlib.sha256(plan_text.encode("utf-8")).hexdigest()
+    pixels_sha = hashlib.sha256(raw).hexdigest()
+    expected_keys = [
+        str(row.get("key", f"row-{idx}")) for idx, row in enumerate(plan.get("rows") or [])
+    ]
+    envelopes: list[dict] = []
+    elapsed_list: list[float] = []
+    with tempfile.TemporaryDirectory(prefix="ggsc-kf-seg-") as td:
+        plan_path = Path(td) / "plan.json"
+        plan_path.write_text(plan_text, encoding="utf-8")
+        cmd = [
+            str(bin_path),
+            "killfeed-segment",
+            "--input",
+            "-",
+            "--plan",
+            str(plan_path),
+            "--compact",
+        ]
+        for _ in range(max(1, repeat)):
+            started = time.perf_counter()
+            result = subprocess.run(cmd, input=raw, capture_output=True, check=False)
+            elapsed_ms = (time.perf_counter() - started) * 1000.0
+            if result.returncode != 0:
+                raise RuntimeError(
+                    f"Rust killfeed-segment failed ({result.returncode}): "
+                    f"{result.stderr.decode('utf-8', errors='replace').strip()}"
+                )
+            try:
+                envelope = json.loads(result.stdout.decode("utf-8"))
+            except Exception as exc:  # noqa: BLE001
+                raise RuntimeError(f"invalid Rust killfeed-segment JSON: {exc}") from exc
+            if envelope.get("schemaVersion") != 1:
+                raise RuntimeError(
+                    f"unexpected killfeed-segment schemaVersion {envelope.get('schemaVersion')}"
+                )
+            if envelope.get("algoVersion") != SEG_ALGO_VERSION:
+                raise RuntimeError(
+                    f"unexpected killfeed-segment algoVersion {envelope.get('algoVersion')!r}"
+                )
+            if envelope.get("stageBoundary") != SEGMENT_STAGE_BOUNDARY:
+                raise RuntimeError(
+                    f"unexpected killfeed-segment stageBoundary {envelope.get('stageBoundary')!r}"
+                )
+            input_meta = envelope.get("input") or {}
+            expected_input = {
+                "schema": SEGMENT_PLAN_SCHEMA,
+                "format": "rgb8",
+                "bytes": len(raw),
+                "templates": len(plan.get("templates") or []),
+                "rows": len(plan.get("rows") or []),
+                "planSha256": plan_sha,
+                "pixelsSha256": pixels_sha,
+            }
+            for field, expected in expected_input.items():
+                if input_meta.get(field) != expected:
+                    raise RuntimeError(
+                        f"killfeed-segment input echo mismatch {field}: "
+                        f"{input_meta.get(field)!r} != {expected!r}"
+                    )
+            rows_out = envelope.get("rows")
+            if not isinstance(rows_out, list) or len(rows_out) != len(expected_keys):
+                raise RuntimeError(
+                    f"killfeed-segment row count mismatch: {len(rows_out or [])} != {len(expected_keys)}"
+                )
+            if envelope.get("rowKeys") != expected_keys:
+                raise RuntimeError(
+                    f"killfeed-segment rowKeys mismatch: {envelope.get('rowKeys')!r} != {expected_keys!r}"
+                )
+            semantics = envelope.get("semantics") or {}
+            if (
+                semantics.get("assisterIsNotKiller") is not True
+                or semantics.get("economyInferred") is not False
+                or semantics.get("assistsPayKillReward") is not False
+            ):
+                raise RuntimeError(f"killfeed-segment semantics mismatch: {semantics!r}")
+            envelopes.append(envelope)
+            elapsed_list.append(elapsed_ms)
+    return envelopes, elapsed_list
+
+
+def _segment_diff(
+    rust_value: Any,
+    py_value: Any,
+    path: str,
+    diffs: list[dict],
+    numeric_tol: float,
+) -> None:
+    if isinstance(rust_value, dict) and isinstance(py_value, dict):
+        for key in sorted(set(rust_value) | set(py_value)):
+            if key == "nameStripFile":
+                continue
+            child_path = f"{path}.{key}" if path else key
+            if key not in rust_value:
+                if py_value.get(key) is not None:
+                    diffs.append({"path": child_path, "kind": "semantic", "rust": None, "python": py_value.get(key)})
+            elif key not in py_value:
+                if rust_value.get(key) is not None:
+                    diffs.append({"path": child_path, "kind": "semantic", "rust": rust_value.get(key), "python": None})
+            else:
+                _segment_diff(rust_value[key], py_value[key], child_path, diffs, numeric_tol)
+        return
+    if isinstance(rust_value, list) and isinstance(py_value, list):
+        if len(rust_value) != len(py_value):
+            diffs.append(
+                {
+                    "path": path + ".length",
+                    "kind": "semantic",
+                    "rust": len(rust_value),
+                    "python": len(py_value),
+                }
+            )
+            return
+        for idx, (ra, pa) in enumerate(zip(rust_value, py_value)):
+            _segment_diff(ra, pa, f"{path}[{idx}]", diffs, numeric_tol)
+        return
+    if isinstance(rust_value, bool) or isinstance(py_value, bool):
+        if rust_value != py_value:
+            diffs.append({"path": path, "kind": "semantic", "rust": rust_value, "python": py_value})
+        return
+    if isinstance(rust_value, (int, float)) and isinstance(py_value, (int, float)):
+        key = path.rsplit(".", 1)[-1]
+        numeric = key in SEGMENT_NUMERIC_KEYS
+        tol = numeric_tol if numeric else 1e-6
+        if abs(float(rust_value) - float(py_value)) > tol + 1e-12:
+            diffs.append(
+                {
+                    "path": path,
+                    "kind": "numeric" if numeric else "semantic",
+                    "rust": rust_value,
+                    "python": py_value,
+                }
+            )
+        return
+    if rust_value != py_value:
+        diffs.append({"path": path, "kind": "semantic", "rust": rust_value, "python": py_value})
+
+
+def compare_segmentation_row(
+    rust_row: dict,
+    py_row: dict,
+    *,
+    numeric_tol: float = SEGMENT_NUMERIC_TOL,
+) -> list[dict]:
+    diffs: list[dict] = []
+    for field in SEGMENT_RUST_FIELDS:
+        _segment_diff(rust_row.get(field), py_row.get(field), field, diffs, numeric_tol)
+    return diffs
+
+
+def _collect_forbidden_segment_keys(value: Any, path: str = "") -> list[str]:
+    found: list[str] = []
+    if isinstance(value, dict):
+        for key, child in value.items():
+            child_path = f"{path}.{key}" if path else key
+            if key in SEGMENT_FORBIDDEN_KEYS or "reward" in key.lower():
+                found.append(child_path)
+            found.extend(_collect_forbidden_segment_keys(child, child_path))
+    elif isinstance(value, list):
+        for idx, child in enumerate(value):
+            found.extend(_collect_forbidden_segment_keys(child, f"{path}[{idx}]"))
+    return found
+
+
+def _rect_intersection_area(a: dict | None, b: dict | None) -> int:
+    if a is None or b is None:
+        return 0
+    ix0 = max(a["x"], b["x"])
+    iy0 = max(a["y"], b["y"])
+    ix1 = min(a["x"] + a["w"], b["x"] + b["w"])
+    iy1 = min(a["y"] + a["h"], b["y"] + b["h"])
+    return max(0, ix1 - ix0) * max(0, iy1 - iy0)
+
+
+def check_segment_row_invariants(
+    rust_row: dict,
+    *,
+    taxonomy: dict[str, dict],
+) -> list[str]:
+    issues: list[str] = []
+    for key_path in _collect_forbidden_segment_keys(rust_row):
+        issues.append(f"forbidden_economy_or_identity_key:{key_path}")
+    layout = rust_row.get("layout") or {}
+    roles = rust_row.get("roles") or {}
+    assisters = roles.get("assisters") or []
+    if layout.get("assistCount") != len(assisters):
+        issues.append(f"assistCount_mismatch:{layout.get('assistCount')}!={len(assisters)}")
+    boxes: list[tuple[str, dict]] = []
+    role_boxes: list[tuple[str, dict]] = []
+    for label, obj in [
+        ("killer", roles.get("killer")),
+        ("victim", roles.get("victim")),
+    ] + [(f"assister{i}", a) for i, a in enumerate(assisters)]:
+        if not isinstance(obj, dict) or not obj.get("present"):
+            continue
+        rr = rect_dict(obj.get("rectRow"))
+        if rr is not None:
+            if not rect_positive(rr):
+                issues.append(f"{label}:invalid_rectRow")
+            boxes.append((label, rr))
+            role_boxes.append((label, rr))
+    for label, rr in role_boxes:
+        for other_label, other_rr in role_boxes:
+            if label >= other_label:
+                continue
+            if _rect_intersection_area(rr, other_rr) > 0:
+                issues.append(f"role_boxes_overlap:{label}/{other_label}")
+    for idx, marker in enumerate(rust_row.get("assistMarkers") or []):
+        if marker.get("kind") != "assist_marker" or marker.get("roleMarker") != "plus":
+            issues.append(f"assistMarker[{idx}]:bad_kind")
+        if marker.get("token") != "+" or marker.get("separateFromNames") is not True:
+            issues.append(f"assistMarker[{idx}]:not_separate_plus_token")
+        rr = rect_dict(marker.get("rectRow"))
+        if rr is None or not rect_positive(rr):
+            issues.append(f"assistMarker[{idx}]:invalid_rectRow")
+        else:
+            boxes.append((f"assistMarker[{idx}]", rr))
+    for idx, icon in enumerate(rust_row.get("icons") or []):
+        rr = rect_dict(icon.get("rectRow"))
+        if rr is None or not rect_positive(rr):
+            issues.append(f"icon[{idx}]:invalid_rectRow")
+        else:
+            boxes.append((f"icon[{idx}]", rr))
+        decision = icon.get("decision")
+        if decision == "unknown_icon":
+            if icon.get("rawIconId") is not None or icon.get("canonicalWeaponId") is not None:
+                issues.append(f"icon[{idx}]:unknown_coerced_identity")
+            if icon.get("unknown") is not True or icon.get("iconClass") != "unknown":
+                issues.append(f"icon[{idx}]:unknown_flags_invalid")
+        else:
+            raw_id = icon.get("rawIconId")
+            if not isinstance(raw_id, str) or raw_id not in taxonomy:
+                issues.append(f"icon[{idx}]:unknown_rawIconId:{raw_id!r}")
+            else:
+                tax = taxonomy[raw_id]
+                if icon.get("canonicalWeaponId") != tax["canonicalWeaponId"]:
+                    issues.append(
+                        f"icon[{idx}]:canonical_mismatch:{icon.get('canonicalWeaponId')!r}!={tax['canonicalWeaponId']!r}"
+                    )
+                for field in ("iconClass", "semanticGroup", "modifierFlags", "isKnife", "isWeapon", "isModifier", "isEnvironment", "isAssistMarker", "meaning"):
+                    if icon.get(field) != tax[field]:
+                        issues.append(f"icon[{idx}]:taxonomy_{field}_mismatch")
+            if decision == "ambiguous" and not (icon.get("ambiguous") and icon.get("topCandidates")):
+                issues.append(f"icon[{idx}]:ambiguous_missing_shape")
+            if decision == "matched" and icon.get("ambiguous"):
+                issues.append(f"icon[{idx}]:matched_with_ambiguous")
+            if decision not in ICON_DECISIONS:
+                issues.append(f"icon[{idx}]:bad_decision:{decision!r}")
+        if icon.get("isKnife") and icon.get("canonicalWeaponId") != "knife":
+            issues.append(f"icon[{idx}]:knife_not_grouped")
+        # Knife raw variants share canonical knife; shotguns keep exact ids.
+        if icon.get("isKnife") and icon.get("rawIconId") != "knife" and icon.get("canonicalWeaponId") != "knife":
+            issues.append(f"icon[{idx}]:knife_variant_not_canonical")
+    for i in range(len(boxes)):
+        for j in range(i + 1, len(boxes)):
+            if _rect_intersection_area(boxes[i][1], boxes[j][1]) > 0:
+                issues.append(f"token_boxes_overlap:{boxes[i][0]}/{boxes[j][0]}")
+    return issues
+
+
+def evaluate_segmentation_rust_stage(
+    rows: list[dict],
+    manifest_path: Path,
+    bin_path: Path,
+    *,
+    repeat: int = 1,
+    contracts: dict[str, dict] | None = None,
+    contracts_issues: list[str] | None = None,
+    iou_tolerance: float = 0.5,
+    numeric_tol: float = SEGMENT_NUMERIC_TOL,
+    write_debug: bool = False,
+    output: Path | None = None,
+) -> dict:
+    issues: list[str] = []
+    warnings: list[str] = []
+    records: list[dict] = []
+    if not manifest_path.is_file():
+        return {
+            "rows": len(rows),
+            "records": [],
+            "issues": [f"icon manifest not found: {manifest_path}"],
+            "issueCount": 1,
+            "failures": [f"icon manifest not found: {manifest_path}"],
+            "metrics": {"rows": len(rows), "templates": 0},
+            "rustVsPython": {"rowsCompared": 0, "mismatchRows": 0, "semanticIssues": [], "numericIssues": []},
+            "invariants": {"issueCount": 0, "contractRows": 0, "contractIssues": []},
+            "pythonReference": {"rows": 0, "invariantFailures": [], "storedReferenceMismatchRows": 0},
+            "rust": {"requestedRuns": repeat, "runtimeMs": [], "deterministic": False},
+            "debugOverlays": 0,
+        }
+    raw, plan, decoded = build_segment_rust_request(rows, manifest_path)
+    envelopes, elapsed_list = invoke_segment_rust(bin_path, raw, plan, repeat=repeat)
+    primary_env = envelopes[0]
+    rust_rows = primary_env.get("rows") or []
+    row_keys = primary_env.get("rowKeys") or []
+    if len(rust_rows) != len(rows) or len(row_keys) != len(rows):
+        issues.append(f"row count mismatch: rust={len(rust_rows)} source={len(rows)}")
+
+    repeat_hashes: list[str] = []
+    for env in envelopes:
+        semantic_payload = {
+            key: env.get(key)
+            for key in ("algoVersion", "stageBoundary", "semantics", "rowKeys", "rows")
+        }
+        repeat_hashes.append(canonical_sha256(semantic_payload))
+    deterministic = len(set(repeat_hashes)) == 1
+    if not deterministic:
+        issues.append("repeat determinism digest mismatch")
+
+    templates = ks.TemplateSet(manifest_path)
+    taxonomy = decoded["taxonomy"]
+    py_rows: list[dict] = []
+    rust_full_rows: list[dict] = []
+    python_full_rows: list[dict] = []
+    semantic_mismatch_rows = 0
+    numeric_mismatch_rows = 0
+    stored_ref_mismatch_rows = 0
+    mismatch_samples: list[dict] = []
+    semantic_issues: list[dict] = []
+    numeric_issues: list[dict] = []
+    row_invariant_issues: dict[str, list[str]] = {}
+    debug_row_indices: set[int] = set()
+
+    for idx, (source_row, rust_row) in enumerate(zip(rows, rust_rows)):
+        key = segment_row_key(source_row)
+        row_meta = {
+            "rectLocal": rect_dict(source_row.get("rowRectLocal")),
+            "rectSource": rect_dict(source_row.get("rowRectSource")),
+            "quality": (
+                source_row.get("rowMeta", {}).get("quality")
+                if isinstance(source_row.get("rowMeta"), dict)
+                else None
+            ),
+        }
+        py_seg = ks.segment_row(
+            decoded["images"][idx],
+            templates,
+            expected_icon_h=decoded["expectedHeights"][idx],
+            row_meta=row_meta,
+        )
+        py_rows.append(py_seg)
+
+        diffs = compare_segmentation_row(rust_row, py_seg, numeric_tol=numeric_tol)
+        sem_diffs = [d for d in diffs if d.get("kind") != "numeric"]
+        num_diffs = [d for d in diffs if d.get("kind") == "numeric"]
+        if sem_diffs:
+            semantic_mismatch_rows += 1
+            semantic_issues.extend({"key": key, **d} for d in sem_diffs)
+            issues.append(f"{key}: rust/python semantic mismatch: {sem_diffs[0]['path']}")
+        if num_diffs:
+            numeric_mismatch_rows += 1
+            numeric_issues.extend({"key": key, **d} for d in num_diffs)
+
+        stored_seg = {field: source_row.get(field) for field in SEGMENT_RUST_FIELDS}
+        stored_diffs = []
+        if all(field in source_row for field in ("layout", "roles")):
+            stored_diffs = compare_segmentation_row(py_seg, stored_seg, numeric_tol=numeric_tol)
+            if stored_diffs:
+                stored_ref_mismatch_rows += 1
+                debug_row_indices.add(idx)
+
+        full = {}
+        for meta_key in (
+            "sessionId",
+            "frameId",
+            "slot",
+            "rowId",
+            "rowStripPath",
+            "roiCropPath",
+            "capturedAtMs",
+            "round",
+            "roundPhase",
+            "roiOrigin",
+            "rowStripSize",
+            "rowRectLocal",
+            "rowRectSource",
+            "sourceFrameSize",
+            "rowMeta",
+        ):
+            if meta_key in source_row:
+                full[meta_key] = copy.deepcopy(source_row[meta_key])
+        full.update(copy.deepcopy(rust_row))
+        full["tool"] = "crates/engine/src/bin/gegenschlag-vision.rs killfeed-segment"
+        full["runtimeMs"] = 0.0
+        rust_full_rows.append(full)
+
+        py_full = copy.deepcopy(full)
+        for field in SEGMENT_RUST_FIELDS:
+            py_full[field] = copy.deepcopy(py_seg.get(field))
+        python_full_rows.append(py_full)
+
+        row_issues = check_segment_row_invariants(rust_row, taxonomy=taxonomy)
+        if row_issues:
+            row_invariant_issues[key] = row_issues
+            issues.extend(f"{key}: {msg}" for msg in row_issues)
+            debug_row_indices.add(idx)
+        if sem_diffs or row_issues or stored_diffs:
+            debug_row_indices.add(idx)
+        if sem_diffs:
+            mismatch_samples.append(
+                {"key": key, "classification": (rust_row.get("layout") or {}).get("classification"), "diffs": sem_diffs[:5]}
+            )
+        records.append(
+            {
+                "key": key,
+                "sessionId": source_row.get("sessionId"),
+                "frameId": source_row.get("frameId"),
+                "slot": source_row.get("slot"),
+                "rowId": source_row.get("rowId"),
+                "classification": (rust_row.get("layout") or {}).get("classification"),
+                "presentRoles": sorted(
+                    role
+                    for role, present in (
+                        ("killer", bool((rust_row.get("roles") or {}).get("killer", {}).get("present"))),
+                        ("assister", bool((rust_row.get("roles") or {}).get("assisters"))),
+                        ("victim", bool((rust_row.get("roles") or {}).get("victim", {}).get("present"))),
+                    )
+                    if present
+                ),
+                "assisterCount": len((rust_row.get("roles") or {}).get("assisters") or []),
+                "icons": [
+                    {
+                        "rawIconId": ic.get("rawIconId"),
+                        "decision": ic.get("decision"),
+                        "ambiguous": bool(ic.get("ambiguous")),
+                        "unknown": bool(ic.get("unknown")),
+                        "score": ic.get("score"),
+                        "rectRow": rect_dict(ic.get("rectRow")),
+                    }
+                    for ic in (rust_row.get("icons") or [])
+                ],
+                "rustVsPython": {
+                    "semanticDiffs": len(sem_diffs),
+                    "numericDiffs": len(num_diffs),
+                    "sample": sem_diffs[:5],
+                },
+                "storedReferenceDiffs": len(stored_diffs),
+                "invariantIssues": row_issues,
+            }
+        )
+
+    # Invariant + contract evaluation on full Rust rows (and Python health).
+    contract_map = contracts if contracts is not None else None
+    contract_input_issues = contracts_issues or []
+    inv_result = evaluate_segmentation_stage(
+        rust_full_rows,
+        contract_map,
+        contract_input_issues,
+        None,
+        iou_tolerance=iou_tolerance,
+    )
+    py_inv_result = evaluate_segmentation_stage(
+        python_full_rows,
+        None,
+        [],
+        None,
+        iou_tolerance=iou_tolerance,
+    )
+    if inv_result.get("issues"):
+        issues.extend(f"invariant:{msg}" for msg in inv_result["issues"])
+    if inv_result.get("contractIssues"):
+        issues.extend(f"contract:{msg}" for msg in inv_result["contractIssues"])
+    if py_inv_result.get("issues"):
+        warnings.extend(f"pythonReferenceInvariant:{msg}" for msg in py_inv_result["issues"])
+    if stored_ref_mismatch_rows:
+        warnings.append(
+            f"stored segmentation rows differ from fresh Python reference in {stored_ref_mismatch_rows} row(s)"
+        )
+
+    # Metrics aligned with Python summary plus parity metrics.
+    classification_counts: dict[str, int] = {}
+    icon_counts: dict[str, int] = {}
+    role_counts = {"killer": 0, "assister": 0, "victim": 0}
+    assist_rows = 0
+    ambiguous_rows = 0
+    unknown_icon_rows = 0
+    multi_assister_rows = 0
+    for rust_row in rust_rows:
+        layout = rust_row.get("layout") or {}
+        roles = rust_row.get("roles") or {}
+        cls = layout.get("classification", "unknown")
+        classification_counts[cls] = classification_counts.get(cls, 0) + 1
+        if layout.get("ambiguous"):
+            ambiguous_rows += 1
+        if roles.get("killer", {}).get("present"):
+            role_counts["killer"] += 1
+        role_counts["assister"] += len(roles.get("assisters") or [])
+        if len(roles.get("assisters") or []) > 1:
+            multi_assister_rows += 1
+        if roles.get("assisters"):
+            assist_rows += 1
+        if roles.get("victim", {}).get("present"):
+            role_counts["victim"] += 1
+        row_unknown = False
+        for icon in rust_row.get("icons") or []:
+            icon_key = icon.get("rawIconId") or "unknown_icon"
+            icon_counts[icon_key] = icon_counts.get(icon_key, 0) + 1
+            if icon.get("unknown") or icon.get("decision") == "unknown_icon":
+                row_unknown = True
+        if row_unknown:
+            unknown_icon_rows += 1
+
+    debug_overlays = 0
+    if write_debug and output is not None and debug_row_indices:
+        debug_dir = Path(output) / "debug"
+        debug_dir.mkdir(parents=True, exist_ok=True)
+        for idx in sorted(debug_row_indices):
+            if idx >= len(decoded["images"]):
+                continue
+            key = segment_row_key(rows[idx])
+            overlay = ks.build_overlay(decoded["images"][idx], rust_rows[idx], scale=3)
+            target = debug_dir / f"{safe_filename(key)}.png"
+            overlay.save(target)
+            debug_overlays += 1
+
+    failures: list[str] = []
+    if issues:
+        failures.append(f"{len(issues)} Rust segmentation semantic/invariant issue(s)")
+    if not deterministic:
+        failures.append("Rust segmentation repeatability failed")
+
+    def _stats(values: list[float]) -> dict:
+        if not values:
+            return {"count": 0, "mean": 0.0, "min": 0.0, "max": 0.0}
+        return {
+            "count": len(values),
+            "mean": round4(statistics.mean(values)),
+            "min": round4(min(values)),
+            "max": round4(max(values)),
+        }
+
+    return {
+        "rows": len(rows),
+        "records": records,
+        "issues": issues,
+        "issueCount": len(issues),
+        "warnings": warnings,
+        "failures": failures,
+        "metrics": {
+            "rows": len(rows),
+            "templates": len(plan["templates"]),
+            "rawBytes": len(raw),
+            "classificationCounts": classification_counts,
+            "roleCounts": role_counts,
+            "iconMatchCounts": icon_counts,
+            "assistRows": assist_rows,
+            "multiAssisterRows": multi_assister_rows,
+            "ambiguousRows": ambiguous_rows,
+            "unknownIconRows": unknown_icon_rows,
+            "semanticMismatchRows": semantic_mismatch_rows,
+            "numericMismatchRows": numeric_mismatch_rows,
+            "invariantIssueCount": len(inv_result.get("issues") or []) + len(
+                [m for msgs in row_invariant_issues.values() for m in msgs]
+            ),
+            "contractRows": len(contracts) if contracts is not None else 0,
+            "contractIssueCount": len(inv_result.get("contractIssues") or []),
+            "storedReferenceMismatchRows": stored_ref_mismatch_rows,
+            "debugOverlays": debug_overlays,
+        },
+        "rustVsPython": {
+            "rowsCompared": len(rows),
+            "matchRows": len(rows) - semantic_mismatch_rows,
+            "mismatchRows": semantic_mismatch_rows,
+            "semanticIssueCount": len(semantic_issues),
+            "numericIssueCount": len(numeric_issues),
+            "numericTolerance": numeric_tol,
+            "semanticIssues": semantic_issues[:50],
+            "numericIssues": numeric_issues[:50],
+            "mismatchSamples": mismatch_samples[:20],
+            "classification": {
+                "semanticMismatchRows": semantic_mismatch_rows,
+                "numericDriftRows": numeric_mismatch_rows,
+                "storedReferenceMismatchRows": stored_ref_mismatch_rows,
+            },
+        },
+        "invariants": {
+            "issueCount": len(inv_result.get("issues") or []),
+            "issues": (inv_result.get("issues") or [])[:50],
+            "rowDomainIssueCount": sum(len(v) for v in row_invariant_issues.values()),
+            "contractRows": len(contracts) if contracts is not None else 0,
+            "contractIssues": inv_result.get("contractIssues") or [],
+        },
+        "pythonReference": {
+            "rows": len(py_rows),
+            "invariantFailures": py_inv_result.get("failures") or [],
+            "invariantIssueCount": len(py_inv_result.get("issues") or []),
+            "storedReferenceMismatchRows": stored_ref_mismatch_rows,
+        },
+        "rust": {
+            "requestedRuns": max(1, repeat),
+            "repeatDigests": repeat_hashes,
+            "deterministic": deterministic,
+            "runtimeMs": _stats([elapsed_list[0]]) if elapsed_list else _stats([]),
+            "runtimeAllRunsMs": _stats(elapsed_list),
+            "reportedRuntimeMs": _stats(
+                [float(env.get("runtimeMs", 0.0)) for env in envelopes]
+            ),
+            "planSha256": plan_sha_of_plan(plan),
+            "pixelsSha256": hashlib.sha256(raw).hexdigest(),
+        },
+        "debugOverlays": debug_overlays,
+    }
+
+
+def plan_sha_of_plan(plan: dict) -> str:
+    return hashlib.sha256(
+        json.dumps(plan, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def synthetic_segment_rust_fixture(tmpdir: Path) -> tuple[Path, list[dict]]:
+    """Create synthetic icon manifest + row strips and metadata (no raw assets)."""
+    import killfeed_segment as ks
+
+    root = tmpdir / "synthetic-icons"
+    root.mkdir(parents=True, exist_ok=True)
+    template_meta = {
+        "iconClass": "weapon",
+        "canonicalWeaponId": "ak47",
+        "semanticGroup": "rifle",
+        "modifierFlags": [],
+        "isKnife": False,
+        "isWeapon": True,
+        "isModifier": False,
+        "isEnvironment": False,
+        "isAssistMarker": False,
+        "meaning": "synthetic rifle",
+    }
+    template_entry = ks._save_synth_template(
+        root, "ak47", ks._shape_rifle, template_meta
+    )
+    manifest = {
+        "format": 1,
+        "game": "synthetic-segment-rust",
+        "extractor": "synthetic-self-test",
+        "templates": [template_entry],
+    }
+    manifest_path = root / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
+    mask_img = Image.open(root / "gray" / "ak47.png").convert("L")
+    mask_img.load()
+
+    row1 = Image.new("RGB", (340, 22), (45, 48, 55))
+    draw1 = ImageDraw.Draw(row1)
+    k_end = ks._draw_fake_name(draw1, 8, 8, 4, (210, 170, 80))
+    x = k_end + 5
+    ks._draw_plus_glyph(draw1, x, 8)
+    x += 10
+    a1_end = ks._draw_fake_name(draw1, x, 8, 4, (110, 155, 230))
+    x = a1_end + 5
+    ks._draw_plus_glyph(draw1, x, 8)
+    x += 10
+    a2_end = ks._draw_fake_name(draw1, x, 8, 4, (210, 170, 80))
+    icon_end = ks._draw_fake_icon(row1, mask_img, a2_end + 5, 5, 12)
+    ks._draw_fake_name(draw1, icon_end + 4, 8, 5, (110, 155, 230))
+    row1_path = tmpdir / "synthetic-assist-row.png"
+    row1.save(row1_path)
+
+    row2 = Image.new("RGB", (220, 22), (45, 48, 55))
+    draw2 = ImageDraw.Draw(row2)
+    k2_end = ks._draw_fake_name(draw2, 8, 8, 4, (210, 170, 80))
+    i2_end = ks._draw_fake_icon(row2, mask_img, k2_end + 5, 5, 12)
+    ks._draw_fake_name(draw2, i2_end + 4, 8, 4, (110, 155, 230))
+    row2_path = tmpdir / "synthetic-normal-row.png"
+    row2.save(row2_path)
+
+    roi_origin = {"x": 871, "y": 37}
+    source_frame = {"w": 1280, "h": 720}
+
+    def make_row(
+        path: Path,
+        image: Image.Image,
+        frame_id: int,
+        local_y: int,
+    ) -> dict:
+        width, height = image.size
+        local = {"x": 0, "y": local_y, "w": width, "h": height}
+        source = {
+            "x": local["x"] + roi_origin["x"],
+            "y": local["y"] + roi_origin["y"],
+            "w": width,
+            "h": height,
+        }
+        return {
+            "schemaVersion": 1,
+            "algoVersion": SEG_ALGO_VERSION,
+            "stageBoundary": SEGMENT_STAGE_BOUNDARY,
+            "sessionId": "synthetic",
+            "frameId": frame_id,
+            "slot": 0,
+            "rowId": 0,
+            "capturedAtMs": 1000 + frame_id,
+            "round": 1,
+            "roundPhase": "live",
+            "roiOrigin": roi_origin,
+            "roiCropPath": str(path),
+            "rowStripPath": str(path),
+            "rowStripSize": {"w": width, "h": height},
+            "rowRectLocal": local,
+            "rowRectSource": source,
+            "sourceFrameSize": source_frame,
+            "rowMeta": {"quality": "high", "confidence": 0.99, "score": 1.0},
+            "quality": {"expectedIconHeight": 12.0},
+        }
+
+    rows = [
+        make_row(row1_path, row1, 101, 10),
+        make_row(row2_path, row2, 102, 55),
+    ]
+    return manifest_path, rows
 
 
 # ---------------------------------------------------------------------------
@@ -1659,6 +2533,17 @@ def write_killfeed_report(output: Path, summary: dict, records: list[dict]) -> N
             lines.append(f"- {msg}")
     else:
         lines.append("- None")
+    if summary.get("warnings"):
+        lines += ["", "## Warnings", ""]
+        for msg in summary.get("warnings", [])[:30]:
+            lines.append(f"- {msg}")
+    for section in ("rust", "rustVsPython", "invariants", "pythonReference"):
+        section_val = summary.get(section)
+        if isinstance(section_val, dict):
+            lines += ["", f"## {section}", ""]
+            for key, value in section_val.items():
+                if isinstance(value, (int, float, str, bool)) or value is None:
+                    lines.append(f"- `{key}`: {value}")
     lines += ["", "## Notes", ""]
     for note in PARITY_NOTES:
         lines.append(f"- {note}")
@@ -1947,6 +2832,92 @@ def run_self_test(bin_path: Path) -> int:
         debug_dir = td / "debug-out"
         seg_out = evaluate_segmentation_stage(bad, None, [], None, iou_tolerance=0.5)
         # Directly test overlay from bad? Use helper from OCR plan debug via invocation below.
+        # Rust Stage 2 segmentation parity on synthetic raw strips + gray template.
+        rust_manifest, rust_rows = synthetic_segment_rust_fixture(td / "seg-rust")
+        rust_res = evaluate_segmentation_rust_stage(
+            rust_rows,
+            rust_manifest,
+            bin_path,
+            repeat=2,
+            output=td / "seg-rust-out",
+        )
+        check(
+            "Rust segmentation synthetic parity passes",
+            not rust_res["failures"]
+            and rust_res["metrics"]["semanticMismatchRows"] == 0
+            and rust_res["metrics"]["numericMismatchRows"] == 0
+            and rust_res["metrics"]["invariantIssueCount"] == 0,
+            str(rust_res["issues"][:6]) + " " + str(rust_res["failures"]),
+        )
+        check(
+            "Rust segmentation preserves multi-assister roles",
+            rust_res["metrics"]["multiAssisterRows"] >= 1
+            and rust_res["metrics"]["roleCounts"]["assister"] == 2
+            and rust_res["metrics"]["classificationCounts"].get("assisted_kill", 0) >= 1,
+            str(rust_res["metrics"]),
+        )
+        check(
+            "Rust segmentation repeat deterministic",
+            rust_res["rust"]["deterministic"]
+            and len(set(rust_res["rust"]["repeatDigests"])) == 1,
+            str(rust_res["rust"]),
+        )
+        compare_diffs = compare_segmentation_row(
+            {"layout": {"classification": "assisted_kill"}},
+            {"layout": {"classification": "normal_kill"}},
+        )
+        check(
+            "Rust segmentation comparator catches semantic mutation",
+            bool(compare_diffs) and compare_diffs[0]["kind"] == "semantic",
+            str(compare_diffs),
+        )
+        invariant_issues = check_segment_row_invariants(
+            {
+                "layout": {"assistCount": 0},
+                "roles": {},
+                "assistMarkers": [],
+                "icons": [
+                    {
+                        "rawIconId": "ak47",
+                        "canonicalWeaponId": "ak47",
+                        "iconClass": "weapon",
+                        "semanticGroup": "rifle",
+                        "modifierFlags": [],
+                        "isKnife": True,
+                        "isWeapon": True,
+                        "isModifier": False,
+                        "isEnvironment": False,
+                        "isAssistMarker": False,
+                        "meaning": "synthetic rifle",
+                        "decision": "matched",
+                        "ambiguous": False,
+                        "unknown": False,
+                        "rectRow": {"x": 1, "y": 1, "w": 4, "h": 4},
+                    }
+                ],
+                "economy": {"reward": 300},
+            },
+            taxonomy={
+                "ak47": {
+                    "canonicalWeaponId": "knife",
+                    "iconClass": "weapon",
+                    "semanticGroup": "rifle",
+                    "modifierFlags": [],
+                    "isKnife": True,
+                    "isWeapon": True,
+                    "isModifier": False,
+                    "isEnvironment": False,
+                    "isAssistMarker": False,
+                    "meaning": "synthetic rifle",
+                }
+            },
+        )
+        check(
+            "Rust segmentation invariant checker catches knife/economy violations",
+            any("forbidden_economy_or_identity_key" in i for i in invariant_issues)
+            and any("knife_not_grouped" in i for i in invariant_issues),
+            str(invariant_issues),
+        )
         # OCR plan synthetic run.
         plan_rows = [r for r in rows]
         plan_result = evaluate_ocr_plan_stage(
@@ -2030,8 +3001,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument("--self-test", action="store_true")
-    ap.add_argument("--stage", choices=["killfeed-segmentation", "killfeed-ocr-plan"], default=None)
+    ap.add_argument(
+        "--stage",
+        choices=["killfeed-segmentation", "killfeed-segmentation-rust", "killfeed-ocr-plan"],
+        default=None,
+    )
     ap.add_argument("--segmentation", type=Path, default=DEFAULT_SEGMENTATION)
+    ap.add_argument("--manifest", type=Path, default=DEFAULT_ICON_MANIFEST)
     ap.add_argument("--contract", type=Path, default=None)
     ap.add_argument("--baseline", type=Path, default=None)
     ap.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
@@ -2180,6 +3156,88 @@ def main(argv: list[str] | None = None) -> int:
             f"status={'PASS' if summary['status']['ok'] else 'FAIL'}"
         )
         for msg in summary["status"]["failures"]:
+            print(f"  FAIL: {msg}", file=sys.stderr)
+        return 0 if summary["status"]["ok"] else 1
+
+    if args.stage == "killfeed-segmentation-rust":
+        contracts = None
+        contracts_issues: list[str] = []
+        if args.contract is not None:
+            contract_rows = load_jsonl(args.contract)
+            contracts = {}
+            for idx, c in enumerate(contract_rows):
+                if c.get("schema") not in (None, SEG_CONTRACT_SCHEMA):
+                    contracts_issues.append(
+                        f"contract[{idx}] unsupported schema {c.get('schema')!r}"
+                    )
+                if c.get("schemaVersion") not in (None, 1):
+                    contracts_issues.append(
+                        f"contract[{idx}] unsupported schemaVersion"
+                    )
+                contracts[segment_row_key(c)] = c
+        result = evaluate_segmentation_rust_stage(
+            filtered,
+            args.manifest,
+            bin_path,
+            repeat=args.repeat,
+            contracts=contracts,
+            contracts_issues=contracts_issues,
+            iou_tolerance=args.iou_tolerance,
+            write_debug=args.write_debug,
+            output=args.output,
+        )
+        failures = list(result.pop("failures"))
+        warnings = result.pop("warnings", [])
+        records = result.pop("records", [])
+        seg_rust_notes = [
+            "Rust Stage 2 segmentation uses f64 arithmetic and a Pillow-compatible two-pass "
+            "Lanczos3 template resize; scores/boxes align with the fresh Python diagnostic "
+            "reference on the local 227-row corpus (rare 1-LSB fixed-point ties on arbitrary "
+            "pixels are classified as numeric drift within tolerance).",
+            "Python reference is diagnostic: semantic invariants (distinct roles/token boxes, "
+            "taxonomy/unknown/ambiguous preservation, no economy/identity keys), contracts and "
+            "repeat determinism gate status.",
+            "The Python harness decodes local row-strip RGB and gray template buffers into raw "
+            "bytes + a JSON offset plan; the Rust CLI contains no image decoder and needs no "
+            "network/new deps. Local outputs stay gitignored.",
+        ]
+        summary = {
+            "schemaVersion": SCHEMA_VERSION,
+            "tool": TOOL_NAME,
+            "stage": args.stage,
+            "generatedAtUtc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "binary": str(bin_path),
+            "manifest": str(args.manifest),
+            "selection": selection,
+            "metrics": result["metrics"],
+            "rust": result["rust"],
+            "rustVsPython": result["rustVsPython"],
+            "invariants": result["invariants"],
+            "pythonReference": result["pythonReference"],
+            "warnings": warnings,
+            "issuesList": result["issues"],
+            "issues": result["issues"],
+            "roleSemantics": {
+                "assisterIsNotKiller": True,
+                "economyInferred": False,
+                "assistsPayKillReward": False,
+                "killerAssisterVictimDistinct": True,
+                "multipleAssistersPreserved": True,
+            },
+            "parityNotes": PARITY_NOTES + seg_rust_notes,
+            "debugOverlays": result.get("debugOverlays", 0),
+            "status": {"ok": not failures, "failures": failures},
+        }
+        write_killfeed_report(args.output, summary, records)
+        print(
+            f"killfeed-segmentation-rust: rows={summary['metrics']['rows']} "
+            f"semanticMismatch={summary['metrics']['semanticMismatchRows']} "
+            f"numericDrift={summary['metrics']['numericMismatchRows']} "
+            f"invariantIssues={summary['metrics']['invariantIssueCount']} "
+            f"repeat={'PASS' if summary['rust']['deterministic'] else 'FAIL'} "
+            f"status={'PASS' if summary['status']['ok'] else 'FAIL'}"
+        )
+        for msg in failures:
             print(f"  FAIL: {msg}", file=sys.stderr)
         return 0 if summary["status"]["ok"] else 1
 

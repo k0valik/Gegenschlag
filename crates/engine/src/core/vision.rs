@@ -9,6 +9,9 @@
 //! offline validation CLI (`gegenschlag-vision`) consumes external OCR JSON.
 
 pub mod icon;
+pub mod icon_extract;
+pub mod icon_svg;
+pub mod icon_vpk;
 pub mod killfeed;
 pub mod killfeed_ocr;
 pub mod killfeed_segment;

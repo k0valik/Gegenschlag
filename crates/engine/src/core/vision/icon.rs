@@ -104,6 +104,182 @@ impl GrayImage {
             pixels: out,
         })
     }
+
+    /// Pillow-compatible separable two-pass Lanczos3 resize for 8-bit gray
+    /// images (triangle-equivalent image domain, antialiasing support scaled
+    /// for downsampling, half-up rounding after each pass). Mirrors
+    /// `PIL.Image.resize(..., Image.Resampling.LANCZOS)` used by the Python
+    /// Stage 2 reference closely enough for deterministic template scores.
+    pub fn resample_lanczos(&self, width: u32, height: u32) -> Result<Self, IconError> {
+        if width == 0 || height == 0 {
+            return Err(IconError::InvalidImage("zero target size".to_string()));
+        }
+        if self.width == 0 || self.height == 0 {
+            return Err(IconError::InvalidImage("empty source image".to_string()));
+        }
+        if self.width == width && self.height == height {
+            return Ok(self.clone());
+        }
+        let out = resample_planes_lanczos(&self.pixels, self.width, self.height, width, height, 1);
+        Ok(Self {
+            width,
+            height,
+            pixels: out,
+        })
+    }
+}
+
+/// Pillow-compatible separable two-pass Lanczos3 resampling for interleaved
+/// 8-bit planes. Mirrors Pillow's 22-bit fixed-point coefficient quantization
+/// (half-away-from-zero) and `(sum + 2^21) >> 22` pass rounding.
+pub(crate) fn resample_planes_lanczos(
+    src: &[u8],
+    sw: u32,
+    sh: u32,
+    dw: u32,
+    dh: u32,
+    channels: usize,
+) -> Vec<u8> {
+    if sw == dw && sh == dh {
+        return src.to_vec();
+    }
+    let x_weights = pillow_lanczos_weights(sw, dw);
+    let y_weights = pillow_lanczos_weights(sh, dh);
+    let sw = sw as usize;
+    let sh = sh as usize;
+    let dw = dw as usize;
+    let dh = dh as usize;
+    const HALF: i64 = 1 << 21;
+    debug_assert!(channels <= 4);
+    let mut tmp = vec![0u8; dw * sh * channels];
+    for sy in 0..sh {
+        for (dx, (xmin, weights)) in x_weights.iter().enumerate() {
+            let mut sums = [0i64; 4];
+            for (i, q) in weights.iter().enumerate() {
+                let src_idx = (sy * sw + xmin + i) * channels;
+                for c in 0..channels {
+                    sums[c] += src[src_idx + c] as i64 * q;
+                }
+            }
+            let dst_idx = (sy * dw + dx) * channels;
+            for c in 0..channels {
+                tmp[dst_idx + c] = ((sums[c] + HALF) >> 22).clamp(0, 255) as u8;
+            }
+        }
+    }
+    let mut out = vec![0u8; dw * dh * channels];
+    for (dy, (ymin, weights)) in y_weights.iter().enumerate() {
+        for dx in 0..dw {
+            let mut sums = [0i64; 4];
+            for (i, q) in weights.iter().enumerate() {
+                let src_idx = ((ymin + i) * dw + dx) * channels;
+                for c in 0..channels {
+                    sums[c] += tmp[src_idx + c] as i64 * q;
+                }
+            }
+            let dst_idx = (dy * dw + dx) * channels;
+            for c in 0..channels {
+                out[dst_idx + c] = ((sums[c] + HALF) >> 22).clamp(0, 255) as u8;
+            }
+        }
+    }
+    out
+}
+
+/// Pillow-compatible RGBA resize: premultiply RGB by alpha (`(c*a+127)/255`),
+/// resample four planes with Lanczos3, then unpremultiply with integer floor
+/// (`(c*255)/a`), matching Pillow's `Image.resize(..., LANCZOS)` RGBA path.
+pub(crate) fn resample_rgba_lanczos(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
+    if sw == dw && sh == dh {
+        return src.to_vec();
+    }
+    let mut pm = vec![0u8; src.len()];
+    for (i, px) in src.chunks_exact(4).enumerate() {
+        let a = px[3] as u32;
+        let base = i * 4;
+        for c in 0..3 {
+            pm[base + c] = ((px[c] as u32 * a + 127) / 255) as u8;
+        }
+        pm[base + 3] = px[3];
+    }
+    let res = resample_planes_lanczos(&pm, sw, sh, dw, dh, 4);
+    let mut out = vec![0u8; res.len()];
+    for (i, px) in res.chunks_exact(4).enumerate() {
+        let a = px[3];
+        let base = i * 4;
+        if a == 0 {
+            // Pillow's RGBa -> RGBA unpremultiply leaves premultiplied
+            // channels unchanged for alpha==0 (rather than forcing RGB=0).
+            out[base] = px[0];
+            out[base + 1] = px[1];
+            out[base + 2] = px[2];
+            out[base + 3] = 0;
+        } else {
+            for c in 0..3 {
+                out[base + c] = ((px[c] as u32 * 255) / a as u32).min(255) as u8;
+            }
+            out[base + 3] = a;
+        }
+    }
+    out
+}
+
+fn sinc_filter(x: f64) -> f64 {
+    if x == 0.0 {
+        1.0
+    } else {
+        let xpi = x * std::f64::consts::PI;
+        xpi.sin() / xpi
+    }
+}
+
+fn lanczos_filter(x: f64) -> f64 {
+    if (-3.0..3.0).contains(&x) {
+        sinc_filter(x) * sinc_filter(x / 3.0)
+    } else {
+        0.0
+    }
+}
+
+fn pillow_lanczos_weights(src_len: u32, dst_len: u32) -> Vec<(usize, Vec<i64>)> {
+    const ONE: f64 = (1u64 << 22) as f64;
+    let src_len = src_len as usize;
+    let dst_len = dst_len as usize;
+    let scale = src_len as f64 / dst_len as f64;
+    let filterscale = scale.max(1.0);
+    let support = 3.0 * filterscale;
+    let ss = 1.0 / filterscale;
+    let mut result = Vec::with_capacity(dst_len);
+    for xx in 0..dst_len {
+        let center = (xx as f64 + 0.5) * scale;
+        let xmin = ((center - support + 0.5) as i64).clamp(0, src_len as i64) as usize;
+        let xmax = ((center + support + 0.5) as i64).clamp(0, src_len as i64) as usize;
+        let xmax = xmax.max(xmin);
+        let mut weights = Vec::with_capacity(xmax - xmin);
+        let mut total = 0.0f64;
+        for x in xmin..xmax {
+            let w = lanczos_filter(((x as f64 - center) + 0.5) * ss);
+            weights.push(w);
+            total += w;
+        }
+        let mut quantized = Vec::with_capacity(weights.len());
+        if total != 0.0 {
+            for w in weights {
+                let normalized = w / total;
+                let v = normalized * ONE;
+                let q = if normalized >= 0.0 {
+                    (v + 0.5) as i64
+                } else {
+                    (v - 0.5) as i64
+                };
+                quantized.push(q);
+            }
+        } else {
+            quantized.resize(xmax - xmin, 0);
+        }
+        result.push((xmin, quantized));
+    }
+    result
 }
 
 /// Icon template matching configuration.
@@ -828,5 +1004,28 @@ mod tests {
         let mut bad = ok.clone();
         bad.templates[0].file = "../escape.pgm".to_string();
         assert!(validate_icon_manifest(&bad).is_err());
+    }
+
+    #[test]
+    fn pillow_lanczos_resample_matches_reference_bytes() {
+        let mut src = Vec::with_capacity(7 * 5);
+        for y in 0..5u32 {
+            for x in 0..7u32 {
+                src.push(((x * 37 + y * 53 + 11) % 256) as u8);
+            }
+        }
+        let img = GrayImage::new(7, 5, src).unwrap();
+        let out = img.resample_lanczos(4, 3).unwrap();
+        assert_eq!(out.width, 4);
+        assert_eq!(out.height, 3);
+        // Expected bytes generated with Pillow 12.1.1 Image.Resampling.LANCZOS
+        // on this synthetic grayscale pattern (no game assets).
+        assert_eq!(
+            out.pixels,
+            vec![39, 103, 197, 183, 141, 203, 100, 74, 161, 89, 74, 156]
+        );
+        let same = img.resample_lanczos(7, 5).unwrap();
+        assert_eq!(same, img);
+        assert!(img.resample_lanczos(0, 3).is_err());
     }
 }
