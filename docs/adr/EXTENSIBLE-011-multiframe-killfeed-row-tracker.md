@@ -8,6 +8,16 @@ Related: [EXTENSIBLE-002](EXTENSIBLE-002-killfeed-capture-pipeline-and-cadence.m
 [EXTENSIBLE-008](EXTENSIBLE-008-ocr-runtime-preprocessing-and-icon-templates.md),
 [EXTENSIBLE-009](EXTENSIBLE-009-killfeed-followup-event-lifecycle-economy-and-future-sources.md)
 
+## Prerequisite gate (before implementation)
+
+Do **not** start implementing this tracker on the existing 1280×720 corpus. The current capture
+corpus was downscaled by OBS (`imageWidth=1280`), and the evaluation baseline must first be fixed
+to full-resolution capture normalized to 1080p (1440p/4K downscale, 720p upscale, ultrawide scale
+preserving aspect ratio; new session at 1440p). Colorblind/theme/other resolutions are out of
+scope for now. See the BLOCKING GATE in
+[`docs/vision-hillclimb-log.md`](../../vision-hillclimb-log.md); this ADR may be refined/proposed,
+but implementation starts only after that gate exits.
+
 ## Context
 
 Killfeed rows linger on screen for several seconds (roughly 6 s, longer for involved/local-player

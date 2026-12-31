@@ -11,6 +11,38 @@ This is an **operational log**, not an ADR or schema. Architecture/edge-case rea
 raw demos, captures, crops, player identifiers and eval outputs local/gitignored; only code,
 docs, synthetic fixtures and aggregate metrics belong in git.
 
+## BLOCKING GATE — capture/evaluation resolution (must be fixed before ADR-011 or any new hillclimb stage)
+
+**Do not start ADR-011 (multi-frame row tracker) or any other new vision/OCR hillclimb work until this is fixed and re-evaluated.**
+
+- **Why the existing corpus is 1280×720:** OBS screenshots were requested with a default `imageWidth=1280`
+  (`crates/engine/src/capture/config.rs` previously `DEFAULT_IMAGE_WIDTH = 1280` / the capture UI
+  default `imageWidth: '1280'` in `src/renderer/economy-shape-capture.js`), so OBS downscaled the
+  source frame to 1280×720. The 460-frame Stage 0 corpus and all current `1280×720` metrics are
+  **downscaled capture artifacts**, not native 1080p/1440p evidence.
+- **Capture default fixed:** OBS capture now defaults to **full source/desktop resolution**
+  (`CaptureConfig.image_width = None`; UI `0` = full source), e.g. native 1440p on the owner's
+  display. Explicit scaling remains configurable (`8..=4096` px); pre-fix persisted format-0
+  `capture.json` resets its width to full source once. Remaining gate work is 1080p evaluation
+  normalization + new 1440p capture validation, not the capture default.
+- **Canonical evaluation baseline:** evaluation frames must be **1080p-equivalent** (1920×1080 for
+  16:9). Capture must start from full-resolution source frames (do not request a 1280-wide
+  screenshot); then normalize for evaluation:
+  - 1440p (2560×1440) → downscale to 1080p;
+  - 4K (3840×2160) → downscale to 1080p;
+  - 720p (1280×720) → upscale to 1080p;
+  - ultrawide → scale to 1080p-class preserving aspect ratio (no stretching; letterbox/pad as
+    needed; exact padding policy to be fixed with the implementation).
+- **New data:** the next capture session will be at **1440p**; use it to validate the full-resolution
+  capture → 1080p normalization path and rebuild the evaluation baseline. Do not mix downscaled
+  1280×720 corpus metrics with the new 1080p baseline.
+- **Explicitly out of scope for now:** colorblind modes, theme variations, and other resolutions
+  outside the normalization policy above. Do not spend hillclimb time on those until reopened.
+- **Exit condition for this gate:** full-resolution capture default/config fixed (done: full source
+  resolution = desktop size), 1080p normalization implemented and tested at 1440p/4K/720p/ultrawide,
+  new 1440p capture evaluated, and the old 1280×720 metrics clearly marked historical/legacy in
+  reports. Only then start ADR-011.
+
 ## Working rules for this hillclimb
 
 - Pre-MVP, incremental: build one stage, measure it on the local corpus/fixtures, codify the
@@ -68,10 +100,12 @@ docs, synthetic fixtures and aggregate metrics belong in git.
 
 ### Measured results (local corpus; aggregate/semantic checks, not universal truth)
 
-- **Local data:** 460 real 1280×720 frames from 2 capture sessions (inferno/nuke), 21 local demos
-  (4 linked to capture sessions), 18 synthetic GSI sessions, 227 segmented Stage 1 row strips.
-  Corpus is small/single-resolution; metrics are sanity/semantic checks, not claims of universal
-  accuracy or ground truth.
+- **Local data:** 460 real **1280×720 (legacy downscaled)** frames from 2 capture sessions
+  (inferno/nuke), 21 local demos (4 linked to capture sessions), 18 synthetic GSI sessions, 227
+  segmented Stage 1 row strips. **Do not use this as the new evaluation baseline:** it was captured
+  with OBS `imageWidth=1280` (see BLOCKING GATE above); rebuild on full-resolution 1080p-normalized
+  frames (next session is 1440p). Corpus is small/single-resolution; metrics are sanity/semantic
+  checks, not claims of universal accuracy or ground truth.
 - **Stage 1A (Python & Rust):** 460 ROI crops; presence labels TP=49 FP=0 TN=66 FN=3
   (P=1.000, R=0.942, F1=0.970; high-confidence subset 1.000/1.000); row count exact 113/118,
   ±1 118/118; 66/66 candidate representatives, 84.5% avoidance; 227/227 candidate row strips.
@@ -145,6 +179,12 @@ docs, synthetic fixtures and aggregate metrics belong in git.
 
 ### Immediate remaining work
 
+0. **BLOCKING GATE — fix capture/evaluation resolution first (before ADR-011 or any other hillclimb
+   work):** stop OBS `GetSourceScreenshot` from forcing `imageWidth=1280`; implement canonical
+   1080p evaluation normalization (1440p/4K downscale, 720p upscale, ultrawide scale preserving
+   A/R with padding), validate on the new 1440p capture session, and mark old 1280×720 metrics
+   legacy. Colorblind/theme/other resolutions are explicitly out of scope for now. See BLOCKING
+   GATE above and ADR-011 prerequisite note. Do not start ADR-011 before this exit condition.
 1. **Stage 2 real OCR validation (complete for bounded local corpus; follow-ups open):** real
    medium-tier recognition-only OCR + cache/accuracy measurement done via tracked adapter/harness;
    next: calibrate name-cluster false-hit/ambiguity thresholds, broader corpus/language coverage,
@@ -192,7 +232,9 @@ Tool: `crates/engine/scripts/vision/corpus_catalog.py` (stdlib + Pillow, no OCR/
 Local outputs: `eval/vision/corpus/` (gitignored, ~205 MB).
 
 - 460 frames from 2 sessions (`b04244` inferno 160 frames, `e03e87` nuke 300 frames), all
-  1280×720 JPEG, with capture/GSI correlation metadata and match-link/demo IDs.
+  1280×720 JPEG, with capture/GSI correlation metadata and match-link/demo IDs. **Legacy
+  downscaled corpus** — caused by OBS capture default `imageWidth=1280` (see BLOCKING GATE); do
+  not use for the new 1080p baseline.
 - Exact normalized killfeed/scoreboard ROI crops at source resolution: 460 killfeed + 460
   scoreboard PNGs (1280×720 killfeed box `871,37,409,184`; scoreboard `206,173,872,367`).
 - Activity grouping: 427 groups/representatives (10 static groups covering 43 frames, 417
@@ -625,10 +667,11 @@ thin composition roots for these stage dumps once OCR is available.
   JSONL/debug trees; only explicit opt-in local bounded debug/eval outputs.
 - **Security/provenance follow-ups before distribution:** upstream model URLs/notices, model
   conversion policy, MNN prebuilt cache/license files (see vetting report); no hidden network.
-- **Corpus coverage:** current pixel corpus is 2 sessions / 460 frames at 1280×720 only; add
-  another capture session for resolution/HUD/colorblind/name-script/scoreboard-tab coverage when
-  worthwhile; keep demo links/ground truth local for semantic validation (small-corpus sanity,
-  not universal empirical truth).
+- **Corpus coverage:** current pixel corpus is 2 sessions / 460 frames at 1280×720 only and is a
+  legacy downscaled capture artifact (BLOCKING GATE). Rebuild evaluation on full-resolution
+  capture normalized to 1080p (next session is 1440p); colorblind modes, themes and other
+  resolutions are explicitly out of scope for now. Keep demo links/ground truth local for
+  semantic validation (small-corpus sanity, not universal empirical truth).
 - **Optional later ideas (not first):** small learned expert/reranker/decider model after unified
   estimator + clean causal dataset; keep deterministic rules/legal candidate constraints and
   local-only/no hidden network.
@@ -655,6 +698,17 @@ thin composition roots for these stage dumps once OCR is available.
   0.298->0.173), OCR calls 29->30 / reduction 94.42%->94.23%, ambiguous linked strips 212->247
   (deliberately left unresolved rather than force-merged). Old Python prototype still contains
   skip-ambiguous behavior; it is prototype/reference only, not the Rust contract.
+- 2026-12-31: **Capture default fixed:** OBS capture now defaults to full source resolution
+  (current desktop size, e.g. 1440p; `imageWidth: null`/UI `0`) with explicit `8..=4096` scaling
+  still configurable; old persisted format-0 capture configs reset to full source. BLOCKING GATE
+  remains for 1080p evaluation normalization/new 1440p session before ADR-011.
+- 2026-12-31: **BLOCKING GATE recorded:** existing 460-frame corpus is 1280×720 because OBS
+  `GetSourceScreenshot` defaulted to `imageWidth=1280` (`DEFAULT_IMAGE_WIDTH` in
+  `capture/config.rs`, UI default `1280`), downscaling source captures. New evaluation baseline
+  must be full-resolution OBS capture normalized to 1080p (1440p/4K downscale, 720p upscale,
+  ultrawide scale preserving aspect ratio); next capture session is 1440p. Colorblind/theme and
+  other resolutions are out of scope. Do not start ADR-011 or new hillclimb stages until capture
+  default + 1080p normalization + re-evaluation are done.
 - 2026-12-31: major vision/OCR/economy implementation push recorded — Stage 1A Python+Rust
   verified (`24ac222`, `3a13096`), Stage 2 icon extraction/segmentation Python+Rust
   (`fb6dfa0`, `44387d6`, `4a6dccb`), Stage 2B OCR planner/harness (`dde6854`, `b1e64d3`), Stage 3
