@@ -16,7 +16,12 @@ Pipeline:
 
 Input schema (`schema`: `killfeed-segmentation-v1`, `schemaVersion`: 1), one
 JSON object per line (all boxes in image pixels unless `coordinateSpace:
-"frame"` with `imageOrigin`=[x,y]):
+"frame"` with `imageOrigin`=[x,y]).  Direct Stage 2 `killfeed-segmentation-v1`
+rows (with `algoVersion`, `roles.killer/victim`, `roles.assisters[]`,
+`rectRoi`, `capturedAtMs`, `nameStripFile`, `unknownFlags`) are auto-adapted by
+`killfeed_ocr_adapter.py`; the optional `roles.assisters` vector is preserved
+as distinct `assister`, `assister2`, ... strips (never collapsed/relabelled),
+and row/role ambiguity/unknown metadata is carried through strips/raw records:
 
   {
     "schema": "killfeed-segmentation-v1",
@@ -36,6 +41,7 @@ JSON object per line (all boxes in image pixels unless `coordinateSpace:
     "roles": {
       "killer":   {"box": [x0, y0, x1, y1], "confidence": 0.93, "ambiguous": false},
       "assister": {"box": [x0, y0, x1, y1], "confidence": 0.81} | null,
+      "assisters": [ {"box": [...], "assisterIndex": 0}, ... ] | optional,
       "victim":   {"box": [x0, y0, x1, y1], "confidence": 0.95}
     }
   }
@@ -299,10 +305,15 @@ def parse_role_box(raw: Any, role: str) -> dict[str, Any] | None:
         box_val = raw
     if box_val is None:
         raise InputError(f"role {role}: missing box/bbox")
-    reasons = raw.get("ambiguityReasons") or raw.get("reasons") or []
+    reasons = (
+        raw.get("ambiguityReasons")
+        or raw.get("ambiguityFlags")
+        or raw.get("reasons")
+        or []
+    )
     if not isinstance(reasons, list):
         reasons = [str(reasons)]
-    return {
+    parsed = {
         "box": parse_rect(box_val, f"role {role}"),
         "confidence": parse_number(
             raw.get("confidence", raw.get("score", raw.get("roleConfidence")))
@@ -310,6 +321,15 @@ def parse_role_box(raw: Any, role: str) -> dict[str, Any] | None:
         "ambiguous": parse_bool(raw.get("ambiguous"), False),
         "ambiguityReasons": [str(r) for r in reasons],
     }
+    if isinstance(raw.get("nameStripFile"), str) and raw["nameStripFile"]:
+        parsed["nameStripFile"] = raw["nameStripFile"]
+    for key in ("assisterIndex", "assisterCount"):
+        if isinstance(raw.get(key), int) and not isinstance(raw.get(key), bool):
+            parsed[key] = raw[key]
+    for key in ("rectRoi", "rectRow", "rectSource", "sourceFrame"):
+        if isinstance(raw.get(key), dict):
+            parsed[key] = raw[key]
+    return parsed
 
 
 def resolve_local_image(image: Any, base_dir: Path) -> Path:
@@ -328,6 +348,24 @@ def resolve_local_image(image: Any, base_dir: Path) -> Path:
     return candidate
 
 
+def ordered_role_keys(roles: dict[str, Any]) -> list[str]:
+    """Deterministic role iteration order keeping multi-assisters distinct."""
+    keys = [k for k in ("killer", "assister", "victim") if k in roles]
+    extras = sorted(
+        (
+            k
+            for k in roles
+            if k.startswith("assister") and k not in ("assister",) and k[8:].isdigit()
+        ),
+        key=lambda k: int(k[8:]),
+    )
+    out = [k for k in ("killer", "assister") if k in keys]
+    out.extend(extras)
+    if "victim" in keys:
+        out.append("victim")
+    return out
+
+
 def normalize_segmentation_row(
     raw: Any,
     index: int,
@@ -336,6 +374,15 @@ def normalize_segmentation_row(
 ) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise InputError(f"segmentation row {index}: expected JSON object")
+    try:
+        import killfeed_ocr_adapter as _ocr_adapter  # type: ignore
+    except Exception:  # pragma: no cover - adapter is alongside this script
+        _ocr_adapter = None
+    if _ocr_adapter is not None and _ocr_adapter.is_stage2_row(raw):
+        try:
+            raw = _ocr_adapter.adapt_segmentation_row(raw, index)
+        except _ocr_adapter.AdapterError as exc:
+            raise InputError(f"segmentation row {index}: {exc}") from exc
     schema = raw.get("schema")
     version = raw.get("schemaVersion", raw.get("schema_version"))
     if schema is None and version is None:
@@ -408,10 +455,48 @@ def normalize_segmentation_row(
             raise InputError(f"segmentation row {index}: missing roles object")
     if not isinstance(roles_raw, dict):
         raise InputError(f"segmentation row {index}: roles must be an object")
-    ignored_role_keys = sorted(k for k in roles_raw if k not in ROLES)
+    role_sources: list[tuple[str, Any]] = []
+    if "killer" in roles_raw:
+        role_sources.append(("killer", roles_raw.get("killer")))
+    assister_vector = roles_raw.get("assisters")
+    if isinstance(assister_vector, list):
+        valid = [a for a in assister_vector if a is not None]
+        for aidx, a_raw in enumerate(valid):
+            key = "assister" if aidx == 0 else f"assister{aidx + 1}"
+            if isinstance(a_raw, dict):
+                a_copy = dict(a_raw)
+                a_copy.setdefault("assisterIndex", aidx)
+                a_copy.setdefault("assisterCount", len(valid))
+                role_sources.append((key, a_copy))
+            else:
+                role_sources.append((key, a_raw))
+    else:
+        if "assister" in roles_raw or isinstance(roles_raw.get("assister"), list):
+            if isinstance(roles_raw.get("assister"), list):
+                valid = [a for a in roles_raw["assister"] if a is not None]
+                for aidx, a_raw in enumerate(valid):
+                    key = "assister" if aidx == 0 else f"assister{aidx + 1}"
+                    role_sources.append((key, a_raw))
+            else:
+                role_sources.append(("assister", roles_raw.get("assister")))
+    for k in sorted(
+        k
+        for k in roles_raw
+        if k.startswith("assister")
+        and k not in ("assister", "assisters")
+        and k[8:].isdigit()
+    ):
+        if all(existing != k for existing, _ in role_sources):
+            role_sources.append((k, roles_raw.get(k)))
+    if "victim" in roles_raw:
+        role_sources.append(("victim", roles_raw.get("victim")))
+    known_role_keys = {"killer", "assister", "victim", "assisters"} | {
+        k for k, _ in role_sources
+    }
+    ignored_role_keys = sorted(k for k in roles_raw if k not in known_role_keys)
     roles: dict[str, dict[str, Any] | None] = {}
-    for role in ROLES:
-        parsed = parse_role_box(roles_raw.get(role), role)
+    for role, raw_role in role_sources:
+        parsed = parse_role_box(raw_role, role)
         if parsed is not None and coordinate_space == "frame":
             ox, oy = image_origin
             b = parsed["box"]
@@ -448,6 +533,17 @@ def normalize_segmentation_row(
         "ambiguityReasons": [str(r) for r in reasons],
         "warnings": [str(w) for w in warnings],
         "roles": roles,
+        "nameStripFiles": (
+            copy.deepcopy(raw.get("nameStripFiles"))
+            if isinstance(raw.get("nameStripFiles"), dict)
+            else {}
+        ),
+        "unknownFlags": [str(f) for f in (raw.get("unknownFlags") or []) if str(f)],
+        "sourceMetadata": (
+            copy.deepcopy(raw.get("sourceMetadata"))
+            if isinstance(raw.get("sourceMetadata"), dict)
+            else None
+        ),
     }
 
 
@@ -1487,8 +1583,17 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
             "meta": {},
             "old_cid_map": {},
         }
+        state["prior_decisions"] = {}
+        state["prior_strip_payload"] = {}
         if args.reuse_ocr:
             prior_session = prior_sessions.get(sid) or {}
+            decs = prior_session.get("stripDecisions")
+            if isinstance(decs, dict):
+                state["prior_decisions"] = {
+                    str(k): copy.deepcopy(v)
+                    for k, v in decs.items()
+                    if isinstance(v, dict)
+                }
             for pentry in prior_session.get("clusters") or []:
                 if not isinstance(pentry, dict):
                     continue
@@ -1502,6 +1607,14 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
                     item_id=f"cache:{pentry.get('clusterId')}",
                     raw=raw,
                 )
+                centroid_b64 = pentry.get("centroidPatchB64")
+                if isinstance(centroid_b64, str):
+                    try:
+                        centroid_raw = base64.b64decode(centroid_b64)
+                        if len(centroid_raw) == nc.CANVAS_W * nc.CANVAS_H:
+                            cluster.centroid = [b / 255.0 for b in centroid_raw]
+                    except Exception:  # noqa: BLE001
+                        pass
                 ocr_by_key = pentry.get("ocrByKey") or {}
                 payload = ocr_by_key.get(ocr_key)
                 if payload is None and pentry.get("ocrKey") == ocr_key and pentry.get("ocrRaw"):
@@ -1522,6 +1635,16 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
                     "firstSeenTimestampMs": pentry.get("firstSeenTimestampMs"),
                     "priorSize": pentry.get("size") if isinstance(pentry.get("size"), int) else 1,
                 }
+                prior_payload = ocr_by_key.get(ocr_key)
+                if prior_payload is None and pentry.get("ocrKey") == ocr_key and isinstance(pentry.get("ocrRaw"), dict):
+                    prior_payload = pentry["ocrRaw"]
+                if isinstance(prior_payload, dict):
+                    for member_id in pentry.get("memberStripIds") or []:
+                        if isinstance(member_id, str) and member_id not in state["prior_strip_payload"]:
+                            state["prior_strip_payload"][member_id] = prior_payload
+                    rep_item_id = pentry.get("representativeItemId")
+                    if isinstance(rep_item_id, str) and rep_item_id not in state["prior_strip_payload"]:
+                        state["prior_strip_payload"][rep_item_id] = prior_payload
                 state["meta"][cluster.cluster_id] = cm
                 state["old_cid_map"][cluster.cluster_id] = pentry.get("clusterId")
         session_states[sid] = state
@@ -1543,7 +1666,11 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
     for sid in session_order:
         state = session_states[sid]
         for row in rows_by_session[sid]:
-            if row["roles"].get("assister") is not None:
+            if any(
+                row["roles"].get(k) is not None
+                for k in row["roles"]
+                if k == "assister" or (k.startswith("assister") and k[8:].isdigit())
+            ):
                 rows_with_assister += 1
             try:
                 with Image.open(row["imagePath"]) as im:
@@ -1552,7 +1679,7 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
                 raise InputError(f"failed to open image {row['imagePath']}: {exc}") from exc
             img_w, img_h = image_rgb.size
             opened_images[str(row["imagePath"])] = (img_w, img_h)
-            for role in ROLES:
+            for role in ordered_role_keys(row["roles"]):
                 role_box = row["roles"].get(role)
                 if role_box is None:
                     continue
@@ -1594,9 +1721,15 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
                     "roleConfidence": role_box["confidence"],
                     "roleAmbiguous": role_box["ambiguous"],
                     "roleAmbiguityReasons": role_box["ambiguityReasons"],
+                    "roleGroup": "assister" if role.startswith("assister") else role,
+                    "assisterIndex": role_box.get("assisterIndex"),
+                    "assisterCount": role_box.get("assisterCount"),
+                    "nameStripFile": role_box.get("nameStripFile"),
                     "rowConfidence": row["confidence"],
                     "rowAmbiguous": row["ambiguous"],
                     "rowAmbiguityReasons": row["ambiguityReasons"],
+                    "unknownFlags": list(row.get("unknownFlags") or []),
+                    "sourceMetadata": copy.deepcopy(row.get("sourceMetadata")),
                     "warnings": list(row.get("warnings") or []),
                     "lowQualitySkip": False,
                     "lowQualityReasons": [],
@@ -1688,12 +1821,36 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
                     "roleBox": original_box,
                     "normalizedDigest": (strip.get("normalized") or {}).get("digest"),
                 }
-                item = state["clusterer"].add_descriptor(
-                    descriptor,
-                    item_id=strip_id,
-                    raw=crop_meta,
-                    label=None,
+                norm_digest = (strip.get("normalized") or {}).get("digest")
+                prior_dec = state.get("prior_decisions", {}).get(strip_id)
+                prior_ambiguous = (
+                    args.reuse_ocr
+                    and isinstance(prior_dec, dict)
+                    and prior_dec.get("nameCacheStatus") == "ambiguous"
+                    and prior_dec.get("normalizedDigest") == norm_digest
                 )
+                if prior_ambiguous:
+                    candidates = state["clusterer"]._score_clusters(descriptor)
+                    item = {
+                        "status": "ambiguous",
+                        "clusterId": None,
+                        "reason": "prior_name_cache_ambiguous",
+                        "topScore": candidates[0]["score"] if candidates else None,
+                        "secondScore": candidates[1]["score"] if len(candidates) > 1 else None,
+                        "ambiguityMargin": (
+                            round(candidates[0]["score"] - candidates[1]["score"], 6)
+                            if len(candidates) > 1
+                            else None
+                        ),
+                        "topCandidates": candidates[: state["clusterer"].top_candidates],
+                    }
+                else:
+                    item = state["clusterer"].add_descriptor(
+                        descriptor,
+                        item_id=strip_id,
+                        raw=crop_meta,
+                        label=None,
+                    )
                 status = item["status"]
                 if status == "new":
                     strip["nameCacheStatus"] = "miss"
@@ -1741,6 +1898,15 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
                             "priorSize": 0,
                         }
                         state["meta"][cid] = cm
+                    if (
+                        args.reuse_ocr
+                        and isinstance(cm.get("ocrPayload"), dict) is False
+                        and cm.get("ocrPayload") is None
+                    ):
+                        prior_payload = state.get("prior_strip_payload", {}).get(strip_id)
+                        if isinstance(prior_payload, dict):
+                            cm["ocrPayload"] = copy.deepcopy(prior_payload)
+                            cm["ocrSource"] = "prior_name_cache"
                     if role not in cm["rolesSeen"]:
                         cm["rolesSeen"].append(role)
                     cm["memberStripIds"].append(strip_id)
@@ -1948,6 +2114,11 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
             "rowIndex": strip["rowIndex"],
             "timestampMs": strip["timestampMs"],
             "role": strip["role"],
+            "roleGroup": strip.get("roleGroup", strip["role"]),
+            "assisterIndex": strip.get("assisterIndex"),
+            "nameStripFile": strip.get("nameStripFile"),
+            "unknownFlags": list(strip.get("unknownFlags") or []),
+            "sourceMetadata": copy.deepcopy(strip.get("sourceMetadata")),
             "sourceImage": strip["sourceImage"],
             "sourceWidth": strip["sourceWidth"],
             "sourceHeight": strip["sourceHeight"],
@@ -2024,7 +2195,9 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
             },
             "roleSemantics": {
                 "role": strip["role"],
-                "isAssister": strip["role"] == "assister",
+                "roleGroup": "assister" if strip["role"].startswith("assister") else strip["role"],
+                "assisterIndex": strip.get("assisterIndex"),
+                "isAssister": strip["role"].startswith("assister"),
                 "assisterTreatedAsKiller": False,
                 "economyInferred": False,
                 "killRewardApplied": False,
@@ -2076,8 +2249,9 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
                 ocr_by_key[ocr_key] = payload
             roles_seen: list[str] = []
             for role in list(prior_entry.get("rolesSeen") or []) + list(cm.get("rolesSeen") or []):
-                if role in ROLES and role not in roles_seen:
-                    roles_seen.append(role)
+                role_group = "assister" if role.startswith("assister") else role
+                if role_group in ROLES and role_group not in roles_seen:
+                    roles_seen.append(role_group)
             prior_size = int(cm.get("priorSize") or 0)
             new_members = len(cm.get("memberStripIds") or [])
             size = (prior_size + new_members) if cm.get("oldClusterId") else len(cm.get("memberStripIds") or []) or cluster.size
@@ -2092,6 +2266,7 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
                     or prior_entry.get("representativeItemId"),
                     "representativeRaw": rep_raw,
                     "representativeDescriptor": cluster.representative_descriptor.to_json(include_patch=True),
+                    "centroidPatchB64": nc._b64_patch(cluster.centroid),
                     "centroidSignature": nc._signature(cluster.centroid),
                     "rolesSeen": roles_seen,
                     "firstSeenTimestampMs": cm.get("firstSeenTimestampMs")
@@ -2100,7 +2275,24 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
                     "ocrByKey": ocr_by_key,
                 }
             )
-        out_sessions[sid] = {"clusters": clusters_out}
+        decisions_out: dict[str, Any] = {}
+        prior_decisions_existing = (
+            (existing_sessions.get(sid) or {}).get("stripDecisions")
+            if isinstance(existing_sessions.get(sid), dict)
+            else None
+        )
+        if isinstance(prior_decisions_existing, dict):
+            decisions_out.update(copy.deepcopy(prior_decisions_existing))
+        for strip in all_strips:
+            if strip.get("sessionId") != sid:
+                continue
+            decisions_out[strip["stripId"]] = {
+                "normalizedDigest": (strip.get("normalized") or {}).get("digest"),
+                "nameCacheStatus": strip.get("nameCacheStatus"),
+                "clusterId": strip.get("clusterId"),
+                "reason": strip.get("clusterReason"),
+            }
+        out_sessions[sid] = {"clusters": clusters_out, "stripDecisions": decisions_out}
     name_cache_out = {
         "schema": NAME_CACHE_SCHEMA,
         "schemaVersion": SCHEMA_VERSION,
@@ -2240,9 +2432,13 @@ def compute_accuracy(
             }
         )
     overall = _accuracy_bucket(entries)
+    role_names = list(ROLES)
+    for entry in entries:
+        if entry["role"] not in role_names:
+            role_names.append(entry["role"])
     by_role = {
         role: _accuracy_bucket([e for e in entries if e["role"] == role])
-        for role in ROLES
+        for role in role_names
     }
     return {
         "provided": True,
@@ -2372,15 +2568,28 @@ def build_report(
                 }
             )
     max_cases = max(1, int(args.max_report_cases))
-    role_counts = {role: counters.get(f"role:{role}", 0) for role in ROLES}
+    observed_roles = list(ROLES)
+    for strip in all_strips:
+        if strip["role"] not in observed_roles:
+            observed_roles.append(strip["role"])
+    role_counts = {role: counters.get(f"role:{role}", 0) for role in observed_roles}
     assister_ids = {
-        s["stripId"] for s in all_strips if s["role"] == "assister"
+        s["stripId"] for s in all_strips if s["role"].startswith("assister")
     }
     killer_ids = {s["stripId"] for s in all_strips if s["role"] == "killer"}
+    multi_assister_strips = sum(
+        1 for s in all_strips if isinstance(s.get("assisterIndex"), int) and s["assisterIndex"] > 0
+    )
+    aligned_assister_strips = sum(
+        1 for s in all_strips if isinstance(s.get("assisterCount"), int) and s["assisterCount"] > 1
+    )
     role_semantics = {
         "roles": list(ROLES),
+        "observedRoles": observed_roles,
         "stripsByRole": role_counts,
         "rowsWithAssister": rows_with_assister,
+        "multiAssisterStrips": multi_assister_strips,
+        "multiAssisterVectorStrips": aligned_assister_strips,
         "assisterStripIdsOverlapKiller": len(assister_ids & killer_ids),
         "assisterIsNotKiller": True,
         "assisterTreatedAsKillerCount": len(assister_ids & killer_ids),
@@ -2389,8 +2598,9 @@ def build_report(
         "assistsPayKillReward": False,
         "note": (
             "Killer/assister/victim roles are kept as separate strips and "
-            "separate resolved identity records; no economy or kill-reward "
-            "inference is performed (assists pay no kill reward)."
+            "separate resolved identity records; extra assisters remain distinct "
+            "as assister2/assister3 strips (never collapsed or relabelled), and no "
+            "economy or kill-reward inference is performed (assists pay no kill reward)."
         ),
     }
 
@@ -2629,7 +2839,7 @@ def write_report_markdown(path: Path, report: dict[str, Any]) -> None:
             "| --- | --- | --- | --- | --- | --- | --- | --- |",
         ]
         for name, bucket in [("overall", o)] + [
-            (role, accuracy["byRole"][role]) for role in ROLES
+            (role, accuracy["byRole"][role]) for role in accuracy["byRole"]
         ]:
             lines.append(
                 f"| {name} | {bucket['count']} | {bucket['rawExactAccuracy']} | "
@@ -3195,6 +3405,144 @@ def run_self_test(out_dir: Path | None = None) -> int:
             and raw3_by_id["r1-shift:assister"]["ocr"]["source"] == "name_cache_hit"
             and raw3_by_id["r1-shift:assister"]["role"] == "assister",
             "name-cache OCR reuse retains role/raw metadata",
+        )
+
+        # Run 4: Stage 2 alias adapter + multi-assister vector preserved as distinct strips.
+        multi_entries = [
+            ("killer", "Alder7", (240, 240, 240)),
+            ("assister", "Brisk", (240, 110, 90)),
+            ("assister2", "Dune", (220, 200, 90)),
+            ("victim", "Cinder42", (90, 150, 240)),
+        ]
+        multi_img, multi_boxes = _make_synthetic_row_frame(multi_entries)
+        multi_path = images_dir / "row-multi.png"
+        multi_img.save(multi_path)
+        multi_digests = {
+            role: _normalized_digest_for_box(multi_img, multi_boxes[role], base_ns)
+            for role in ("killer", "assister", "assister2", "victim")
+        }
+        mock_multi = {
+            "schema": MOCK_SCHEMA,
+            "schemaVersion": 1,
+            "responses": {
+                multi_digests["killer"]: {"results": [{"text": "Alder7", "confidence": 0.95}]},
+                multi_digests["assister"]: {"results": [{"text": "Brisk", "confidence": 0.91}]},
+                multi_digests["assister2"]: {"results": [{"text": "Dune", "confidence": 0.89}]},
+                multi_digests["victim"]: {"results": [{"text": "Cinder42", "confidence": 0.93}]},
+            },
+        }
+        write_json(tmp / "mock-multi.json", mock_multi)
+
+        def rect_wh(box):
+            return {"x": box[0], "y": box[1], "w": box[2] - box[0], "h": box[3] - box[1]}
+
+        def stage2_role(role_name, box, strip_name):
+            return {
+                "role": role_name,
+                "present": True,
+                "confidence": 0.9,
+                "ambiguous": False,
+                "ambiguityFlags": [],
+                "rectRoi": rect_wh(box),
+                "rectRow": rect_wh(box),
+                "nameStripFile": strip_name,
+            }
+
+        stage2_row = {
+            "schemaVersion": 1,
+            "algoVersion": "killfeed-segmentation-v1",
+            "stageBoundary": "stage2-row-content-split-no-ocr",
+            "tool": "synthetic",
+            "sessionId": "sess-multi",
+            "frameId": 9,
+            "rowId": 0,
+            "slot": 0,
+            "round": 3,
+            "roundPhase": "live",
+            "capturedAtMs": 4001,
+            "roiCropPath": str(multi_path),
+            "roiOrigin": {"x": 0, "y": 0},
+            "rowRectLocal": {"x": 0, "y": 0, "w": 10, "h": 10},
+            "rowMeta": {"confidence": 0.9},
+            "layout": {
+                "classification": "assisted_kill",
+                "ambiguous": False,
+                "ambiguityFlags": [],
+                "warnings": ["icon_identity_ambiguous"],
+                "assistCount": 2,
+            },
+            "icons": [{"rawIconId": "unknown_icon", "unknown": True}],
+            "roles": {
+                "killer": stage2_role("killer", multi_boxes["killer"], "killer.png"),
+                "assisters": [
+                    stage2_role("assister", multi_boxes["assister"], "assister0.png"),
+                    stage2_role("assister", multi_boxes["assister2"], "assister1.png"),
+                ],
+                "victim": stage2_role("victim", multi_boxes["victim"], "victim.png"),
+            },
+        }
+        multi_seg_path = tmp / "segmentation-multi.jsonl"
+        write_jsonl(multi_seg_path, [stage2_row])
+        multi_out = tmp / "out-multi"
+        args4 = parse_args(
+            [
+                "--segmentation",
+                str(multi_seg_path),
+                "--out-dir",
+                str(multi_out),
+                "--tier",
+                "small",
+                "--backend",
+                "mock",
+                "--mock-ocr",
+                str(tmp / "mock-multi.json"),
+                "--roster",
+                str(tmp / "roster.json"),
+            ]
+        )
+        report4 = evaluate(args4)
+        metrics["run4MultiAssister"] = {
+            "cache": report4["cache"],
+            "roleSemantics": report4["roleSemantics"],
+        }
+        raw4 = [json.loads(l) for l in (multi_out / "ocr-raw.jsonl").read_text().splitlines() if l]
+        raw4_by_id = {r["stripId"]: r for r in raw4}
+        strips4 = [json.loads(l) for l in (multi_out / "strips.jsonl").read_text().splitlines() if l]
+        strips4_by_id = {s["stripId"]: s for s in strips4}
+        base_id = "sess-multi:frame:9:row:0"
+        check(
+            report4["roleSemantics"]["multiAssisterStrips"] == 1
+            and report4["roleSemantics"]["stripsByRole"].get("assister2") == 1
+            and report4["roleSemantics"]["assisterIsNotKiller"] is True
+            and report4["roleSemantics"]["assisterTreatedAsKillerCount"] == 0,
+            "multi-assister vector preserved as distinct assister/assister2 strips",
+        )
+        check(
+            f"{base_id}:killer" in raw4_by_id
+            and f"{base_id}:assister" in raw4_by_id
+            and f"{base_id}:assister2" in raw4_by_id
+            and f"{base_id}:victim" in raw4_by_id
+            and raw4_by_id[f"{base_id}:assister"]["rawText"] == "Brisk"
+            and raw4_by_id[f"{base_id}:assister2"]["rawText"] == "Dune"
+            and raw4_by_id[f"{base_id}:killer"]["rawText"] == "Alder7"
+            and raw4_by_id[f"{base_id}:victim"]["rawText"] == "Cinder42",
+            "all four multi-assister role strips OCR'd with distinct raw text",
+        )
+        check(
+            raw4_by_id[f"{base_id}:assister2"]["roleGroup"] == "assister"
+            and raw4_by_id[f"{base_id}:assister2"]["assisterIndex"] == 1
+            and raw4_by_id[f"{base_id}:assister2"]["nameStripFile"] == "assister1.png"
+            and raw4_by_id[f"{base_id}:assister2"]["timestampMs"] == 4001
+            and raw4_by_id[f"{base_id}:assister2"]["unknownFlags"]
+            and "icon_identity_ambiguous" in strips4_by_id[f"{base_id}:assister2"]["warnings"]
+            and "unknown_icon_present" in strips4_by_id[f"{base_id}:assister2"]["unknownFlags"],
+            "multi-assister strip keeps role metadata, nameStripFile, timestamp and unknowns",
+        )
+        check(
+            report4["roleSemantics"]["rowsWithAssister"] == 1
+            and report4["roleSemantics"]["assistsPayKillReward"] is False
+            and report4["roleSemantics"]["economyInferred"] is False,
+            "multi-assister row keeps assist semantics without economy inference",
         )
 
         # Schema validation checks.

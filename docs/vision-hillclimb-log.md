@@ -60,7 +60,7 @@ docs, synthetic fixtures and aggregate metrics belong in git.
 | Stage 2A local VPK/SVG icon extraction/normalization/cache (Python + Rust) | **Done & verified** | `fb6dfa0`, `44387d6`, `4a6dccb` |
 | Stage 2A role/icon segmentation (Python + Rust) | **Done & verified** | `fb6dfa0`, `44387d6`, `4a6dccb` |
 | Combined Stage 1→2 Rust pipeline + template provider seam + trace | **Done (eval/CLI), runtime capture wiring deferred** | `3a13096` |
-| Stage 2B name-strip OCR/cache planner (Rust) + eval harness (Python) | **Implemented; real probe validation run in progress** | `dde6854`, `b1e64d3` |
+| Stage 2B name-strip OCR/cache planner (Rust) + eval harness (Python) | **Implemented & real probe/planner validated (medium primary; small dropped)** | `dde6854`, `b1e64d3` |
 | Stage 3 scoreboard pixel detector + parser + OCR scan (Python + Rust) | **Done & verified** | `cb2c9d4`, `98bcbaf`, `d312145`, `e775739`, `4e0bd8a` |
 | Per-stage semantic eval / Rust parity / trace-replay harness | **Implemented for scoreboard, Stage 1/2 killfeed, OCR planner, icon extraction** | `4e0bd8a`, `c57ac4c`, `3a13096`, `4a6dccb` |
 | Unified economy contract/assembler + causal kill evidence/factors + segmentation→evidence adapter | **Implemented additive slices; not live-wired** | `d819ae4`, `621280d`, `ee1ec83`, `5884bd9`, `7278d7d` |
@@ -92,11 +92,39 @@ docs, synthetic fixtures and aggregate metrics belong in git.
   Rust core vs fresh Python reference **227/227 rows exact, 0 semantic/numeric/invariant
   mismatches**, deterministic repeat. Local combined Stage 1→2 smoke 8 frames / 11 rows exact
   with 107 matchable local templates (full 227-row combined CLI parity still a follow-up).
-- **Stage 2B OCR planning/harness:** `killfeed_ocr_eval.py` self-test 33; Rust `killfeed_ocr`
-  planner/cache/raw-OCR parser 23 tests; semantic harness 18 checks; local geometry match 504/504
-  strips (multiple assisters preserved), mock raw-cache replay 435 records / 0 pending. Real
-  PP-OCRv6 run on actual name strips (vetted laptop probe) is **in progress**; no real OCR
-  accuracy/CER numbers claimed here yet.
+- **Stage 2B OCR planning/harness:** `killfeed_ocr_eval.py` self-test 37; `killfeed_ocr_adapter.py`
+  self-test 22 (Stage 2 rows -> OCR contract, multi-assister vector `assister/assister2...`,
+  name-strip paths/timestamps/unknowns preserved); Rust `killfeed_ocr` planner/cache/raw-OCR
+  parser 23 tests; semantic harness 18 checks; local geometry match 504/504 strips, mock raw-cache
+  replay 435 records / 0 pending. Real PP-OCRv6 recognition-only OCR ran on local ignored Stage 2
+  name strips via the vetted laptop probe/models (medium primary):
+  - 227 Stage 2 rows -> 520 role strips -> **29 visual name clusters**; cache hits 223 / misses 29 /
+    ambiguous-skipped 268 / low-quality 0; **29 OCR calls, 0 errors** (94.42% representative
+    reduction). Raw OCR/probe cache is content-addressed under `raw/<ocrKey>/`;
+    `--reuse-ocr` rerun skipped OCR entirely (0 calls, 29 clusters).
+  - Medium probe: 29 invocations, 0 errors, result_count {1:27, 0:1, 2:1}; total_elapsed_ms mean
+    698.7 / p50 670.7 / p95 948.2 / max 1010.8; load_ms mean 174.1; peak RSS mean 319 MB / max
+    325 MB; total probe elapsed ~20.3 s; full harness wall 112.5 s (old laptop; dominated by
+    pure-Python Pillow/name-cluster preprocessing, not OCR). Small benchmark ran as secondary
+    only (29 calls, 0 errors; small will be dropped in favor of medium).
+  - Linked demo ground truth (local-only, partial coverage: 185/227 rows, 426 role entries, 425
+    strips; approximate GSI-phase/demo-tick alignment + killfeed linger): medium OCR-called
+    representatives 23 linked (12/23 exact NFC+casefold; 12/21 ok; CER mean 0.247); all 29
+    representatives vs per-session roster exact 13/29 (44.8%), best-name CER mean 0.320; linked
+    non-ambiguous cached strips 131/213 exact (61.5%), CER mean 0.298 (median 0). Cache quality
+    limitation: 1 impure cluster / 15 member strips mismatched to majority expected name (false
+    cross-name cache hits at default thresholds); ambiguous-skips and Stage 2 partial/ghost boxes
+    dominate remaining errors. Metrics are small-corpus sanity, not universal accuracy.
+  - Rust planner contract check with real probe JSONs (frame 1069 ROI, 3 role strips): Python and
+    Rust OCR cache keys matched exactly (`medium-ocr-probe-mnn-4a700bb7acbee003`); 3 strips / 3
+    pending tasks / buckets 96,128,256; raw text/confidence/flags/topCandidates/rawMeta preserved;
+    raw-cache reuse 3/3 hits, 0 pending; repeat deterministic; role semantics intact and no
+    resolution/economy keys emitted. No Rust code fix was needed for real probe JSON shapes.
+  - Local ignored outputs/reports/raw cache under `eval/vision/killfeed-ocr/` (report.json,
+    REPORT.md, HANDOVER.md, real-medium-v3, real-small-v2, real-medium-v3-reuse); no raw names,
+    SteamIDs or crops committed. Follow-ups: name-cache threshold/purity calibration, broader
+    corpus/resolution/language coverage, persistent OCR worker latency, full combined runtime
+    temporal loop/capture integration.
 - **Stage 3 scoreboard:** pixel detector Python labels 20/20 positive, 0 FP, 95.7% skip; Rust
   parity 0 presence/level/page/overlay mismatches, 460 crops 11,100 invariants/0 failures; parser
   medium OCR scan: 20/20 complete 10-row frames, 179/180 named rows resolved, team scores corrected
@@ -115,9 +143,11 @@ docs, synthetic fixtures and aggregate metrics belong in git.
 
 ### Immediate remaining work
 
-1. **Stage 2 real OCR validation (in progress):** adapt real name strips to the OCR harness, run
-   vetted laptop probe/models (medium/small), measure exact/CER/cache reduction/limits; no raw
-   names committed.
+1. **Stage 2 real OCR validation (complete for bounded local corpus; follow-ups open):** real
+   medium-tier recognition-only OCR + cache/accuracy measurement done via tracked adapter/harness;
+   next: calibrate name-cluster false-hit/ambiguity thresholds, broader corpus/language coverage,
+   persistent OCR worker measurement, and runtime temporal/capture integration. Small tier is
+   dropped from the plan.
 2. **Economy unified eval harness (in progress):** reusable/extensible team+player coherence,
    band/calibration, cache/resume harness for small corpus and scaling toward ~200 demos.
 3. **Stage 2/vision runtime follow-ups:** full 227-row combined CLI parity, temporal state loop /
@@ -273,9 +303,20 @@ python3 crates/engine/scripts/vision/killfeed_segment.py \
   --source-frames eval/vision/corpus/frames.jsonl \
   --output eval/vision/killfeed-segmentation --write-debug --save-name-strips
 
-# Stage 2B OCR harness (mock/self-test; real probe command in its header/handover)
+# Stage 2B OCR adapter/harness (synthetic/self-test; real probe run on vetted laptop)
+python3 crates/engine/scripts/vision/killfeed_ocr_adapter.py --self-test
 python3 crates/engine/scripts/vision/killfeed_ocr_eval.py --self-test
-python3 crates/engine/scripts/vision/ocr_sustained_bench.py --help
+# Real recognition-only medium OCR on the vetted laptop (after syncing scripts/rows/name-strips;
+# raw outputs stay under ignored eval/vision/killfeed-ocr/):
+#   python3 crates/engine/scripts/vision/killfeed_ocr_eval.py \
+#     --segmentation eval/vision/killfeed-segmentation/rows.jsonl \
+#     --out-dir eval/vision/killfeed-ocr/real-medium-v3 \
+#     --probe eval/ocr/probe/target/release/ocr-probe \
+#     --models-dir prior-art/ocr-rs/models --tier medium --threads 2 --min-conf 0.15 --timeout 120
+#   ... same + --reuse-ocr  # rerun skips OCR (0 calls)
+# Rust real-probe planner contract check: target/debug/gegenschlag-vision killfeed-ocr-plan with
+# medium OCR key/models + real .probe.json payloads -> raw cache reuse verified (see local report).
+# local-only analysis helper: eval/vision/killfeed-ocr/analyze_real_ocr.py (ignored)
 
 # Stage 3 scoreboard detector/OCR scan
 python3 crates/engine/scripts/vision/scoreboard_detector.py --self-test
@@ -560,9 +601,12 @@ thin composition roots for these stage dumps once OCR is available.
 
 ### Open questions / follow-ups
 
-- **Stage 2 real OCR validation (in progress):** adapt local segmentation/name strips to the OCR
-  harness, run vetted laptop probe/models (medium; benchmark small/tiny), measure CER/exact-name
-  accuracy and cache reduction; preserve raw vs resolved separation and role semantics.
+- **Stage 2 real OCR validation (completed medium pass; follow-ups):** tracked adapter +
+  recognition-only medium OCR validated on the bounded 2-session local corpus with cached raw
+  OCR, role semantics, linked demo/roster metrics and Rust planner contract check. Remaining:
+  name-cluster false-hit/ambiguous threshold calibration (268/520 skipped as ambiguous; 1 impure
+  cluster), broader corpus/language coverage (CJK/Cyrillic/stylized names), persistent-worker
+  latency/RSS measurement, and full runtime integration.
 - **Visions runtime follow-ups:** full 227-row combined Stage 1→2 CLI parity (only local
   11-row smoke done), temporal state loop, capture/ROI resolution/scale calibration, provider
   cache-key lookup/general cache-format support; no production UI/engine wiring yet.
@@ -588,6 +632,14 @@ thin composition roots for these stage dumps once OCR is available.
 - 2026-12-30: created after Stage 0 completion + Stage 1B sustained benchmark; Stage 1A pending.
 - 2026-12-30: appended open-ended Stage 1–4 roadmap, subagent batching constraints and PP-OCRv6 /
   Cyrillic plan.
+- 2026-12-31: Stage 2B real OCR validation completed on the old laptop (vetted probe/models):
+  added `killfeed_ocr_adapter.py` (Stage 2 rows -> OCR contract, multi-assister vector/unknowns),
+  extended `killfeed_ocr_eval.py` (Stage 2 alias path, multi-assister strips, centroid/decision
+  cache persistence, 0-call `--reuse-ocr`), ran medium on 227 rows/520 strips/29 clusters
+  (29 OCR calls, 0 errors, 94.4% reduction; linked demo/roster metrics and 1 impure cache
+  cluster documented), and verified real probe JSON through Rust `killfeed-ocr-plan` with
+  matching OCR cache key + raw-cache reuse. Local ignored report/raw cache under
+  `eval/vision/killfeed-ocr/`; small tier was benchmarked only as secondary and is being dropped.
 - 2026-12-31: major vision/OCR/economy implementation push recorded — Stage 1A Python+Rust
   verified (`24ac222`, `3a13096`), Stage 2 icon extraction/segmentation Python+Rust
   (`fb6dfa0`, `44387d6`, `4a6dccb`), Stage 2B OCR planner/harness (`dde6854`, `b1e64d3`), Stage 3
