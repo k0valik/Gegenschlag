@@ -13,7 +13,11 @@ pub mod band;
 pub mod coherence;
 pub mod contract;
 pub mod evidence;
-pub use assembler::{assemble_unified_baseline, unknown_posture_for, UnifiedAssembleInput};
+pub mod evidence_factors;
+pub use assembler::{
+    assemble_unified_baseline, assemble_unified_baseline_with_evidence, unknown_posture_for,
+    UnifiedAssembleInput,
+};
 pub use band::{
     derive_posture_from_metric, derive_subject_posture, CapabilityThresholds, PosturePolicy,
 };
@@ -28,4 +32,9 @@ pub use evidence::{
     ClaimActor, ClaimIdentityCandidate, ClaimTimeWindow, EvidenceCompileError, EvidenceCompiler,
     EvidenceConflict, EvidenceCoverage, EvidenceRoundContext, EvidenceSourceInfo, EvidenceView,
     KillClaim, WeaponClaim, EVIDENCE_COMPILER_VERSION, EVIDENCE_CONTRACT_VERSION,
+};
+pub use evidence_factors::{
+    derive_kill_evidence_factors, KillClaimFactor, KillEvidenceFactors, KillRewardFactor,
+    KillRewardStatus, KillerWeaponUseFactor, PersonalSaveStatus, VictimDeathFactor,
+    EVIDENCE_FACTORS_VERSION,
 };

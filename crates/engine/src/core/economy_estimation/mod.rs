@@ -86,11 +86,17 @@ pub use strategies::{
 pub use strategy::{StrategyDescriptor, StrategyError, StrategyKind};
 pub use subjects::{EconomyPerspective, EconomySubject, ResolvedSubject};
 pub use unified::{
-    assemble_unified_baseline, derive_posture_from_metric, derive_subject_posture,
-    unknown_posture_for, CapabilityThresholds, PostureBand, PostureLabel, PosturePolicy,
-    UnifiedAssembleInput, UnifiedAssemblerConfig, UnifiedConflict, UnifiedCoverage,
-    UnifiedDiagnostics, UnifiedEconomyEstimate, UnifiedPlayerRow, UnifiedTeamSummary,
-    UnifiedVersions, POSTURE_CANNOT_BUY, POSTURE_COULD_BUY, POSTURE_HAS_TO_FORCE, POSTURE_UNKNOWN,
-    UNIFIED_BAND_POLICY_VERSION, UNIFIED_BASELINE_METHOD, UNIFIED_CONTRACT_VERSION,
-    UNIFIED_ESTIMATOR_VERSION,
+    assemble_unified_baseline, assemble_unified_baseline_with_evidence,
+    derive_kill_evidence_factors, derive_posture_from_metric, derive_subject_posture,
+    unknown_posture_for, CapabilityThresholds, ClaimActor, ClaimIdentityCandidate, ClaimTimeWindow,
+    EvidenceCompileError, EvidenceCompiler, EvidenceConflict, EvidenceCoverage,
+    EvidenceRoundContext, EvidenceSourceInfo, EvidenceView, KillClaim, KillClaimFactor,
+    KillEvidenceFactors, KillRewardFactor, KillRewardStatus, KillerWeaponUseFactor,
+    PersonalSaveStatus, PostureBand, PostureLabel, PosturePolicy, UnifiedAssembleInput,
+    UnifiedAssemblerConfig, UnifiedConflict, UnifiedCoverage, UnifiedDiagnostics,
+    UnifiedEconomyEstimate, UnifiedPlayerRow, UnifiedTeamSummary, UnifiedVersions,
+    VictimDeathFactor, WeaponClaim, EVIDENCE_COMPILER_VERSION, EVIDENCE_CONTRACT_VERSION,
+    EVIDENCE_FACTORS_VERSION, POSTURE_CANNOT_BUY, POSTURE_COULD_BUY, POSTURE_HAS_TO_FORCE,
+    POSTURE_UNKNOWN, UNIFIED_BAND_POLICY_VERSION, UNIFIED_BASELINE_METHOD,
+    UNIFIED_CONTRACT_VERSION, UNIFIED_ESTIMATOR_VERSION,
 };

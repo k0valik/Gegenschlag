@@ -18,6 +18,8 @@ use super::contract::{
     UNIFIED_BAND_POLICY_VERSION, UNIFIED_BASELINE_METHOD, UNIFIED_CONTRACT_VERSION,
     UNIFIED_ESTIMATOR_VERSION,
 };
+use super::evidence::EvidenceView;
+use super::evidence_factors::derive_kill_evidence_factors;
 use crate::core::economy_estimation::estimates::{
     EconomyEstimate, EstimateBasis, EstimationUnknown, EvidenceSummary, ModelVersions,
     NumericEstimate, PlayerEconomyEstimate, METRIC_EQUIP_VALUE, METRIC_POST_BUY_MONEY,
@@ -700,6 +702,21 @@ pub fn assemble_unified_baseline(
     input: &UnifiedAssembleInput<'_>,
     config: &UnifiedAssemblerConfig,
 ) -> UnifiedEconomyEstimate {
+    assemble_unified_baseline_with_evidence(input, config, None)
+}
+
+/// Assemble one deterministic unified team+player estimate and optionally attach
+/// derived causal kill-evidence factors from a compiled [`EvidenceView`].
+///
+/// Evidence factors are recorded as assumptions, conflicts, unknowns,
+/// coverage sources and diagnostics notes; they do not mutate bands or the
+/// deterministic ledger in this baseline slice. Passing `None` yields exactly
+/// the behavior of [`assemble_unified_baseline`].
+pub fn assemble_unified_baseline_with_evidence(
+    input: &UnifiedAssembleInput<'_>,
+    config: &UnifiedAssemblerConfig,
+    evidence_view: Option<&EvidenceView>,
+) -> UnifiedEconomyEstimate {
     let roster_size = config.roster_size.max(1);
     let policy = PosturePolicy::new(
         UNIFIED_BAND_POLICY_VERSION,
@@ -828,6 +845,110 @@ pub fn assemble_unified_baseline(
                 diagnostics_notes.push(format!(
                     "applied {direct_count} direct deterministic observation fact(s)"
                 ));
+            }
+        }
+    }
+
+    if let Some(view) = evidence_view {
+        if view.round != input.round {
+            conflicts.push(UnifiedConflict {
+                path: "evidence.round".to_string(),
+                metric: None,
+                kind: "evidence_round_mismatch".to_string(),
+                message: format!(
+                    "evidence view round {} does not match requested round {}; kill evidence ignored",
+                    view.round, input.round
+                ),
+            });
+            diagnostics_notes.push(format!(
+                "ignored kill evidence view for round {} while assembling round {}",
+                view.round, input.round
+            ));
+        } else {
+            let factors = derive_kill_evidence_factors(view, input.rules);
+            evidence.record_source("kill_evidence".to_string());
+            let known_reward_total = factors
+                .kill_reward_by_killer
+                .values()
+                .copied()
+                .fold(0i32, |acc, value| acc.saturating_add(value));
+            diagnostics_notes.push(format!(
+                "kill evidence factors: {} claim(s), {} resolved victim death(s), {} resolved death(s) with known side, {} known-reward killer(s) totaling {}, {} unknown/conflicted reward claim(s), {} conflict(s)",
+                factors.claims.len(),
+                factors.resolved_victim_deaths.len(),
+                factors.deaths_by_side.values().copied().sum::<u32>(),
+                factors.kill_reward_by_killer.len(),
+                known_reward_total,
+                factors.unknown_kill_reward_claim_ids.len(),
+                factors.conflicts.len(),
+            ));
+            push_unique(
+                &mut assumptions,
+                "kill evidence factors are derived constraints/annotations; kill reward totals are not auto-applied to deterministic bands in this baseline".to_string(),
+            );
+            for conflict in &view.conflicts {
+                let path = if conflict.claim_ids.is_empty() {
+                    "evidence.conflicts".to_string()
+                } else {
+                    format!("evidence.claims[{}]", conflict.claim_ids.join(","))
+                };
+                conflicts.push(UnifiedConflict {
+                    path,
+                    metric: None,
+                    kind: format!("evidence_{}", conflict.kind),
+                    message: conflict.message.clone(),
+                });
+            }
+            if !factors.unresolved_victim_claim_ids.is_empty() {
+                push_unknown(
+                    &mut unknowns,
+                    EstimationUnknown {
+                        path: "evidence.personalSave".to_string(),
+                        reason: format!(
+                            "{} kill claim(s) have unresolved/unknown victim identity; personal-save constraint is not attributed to a named player",
+                            factors.unresolved_victim_claim_ids.len()
+                        ),
+                        hint: Some(
+                            "Resolve victim identity from scoreboard/roster/OCR evidence before attributing death/save constraints".to_string(),
+                        ),
+                    },
+                );
+            }
+            if !factors.unknown_kill_reward_claim_ids.is_empty() {
+                push_unknown(
+                    &mut unknowns,
+                    EstimationUnknown {
+                        path: "evidence.killReward".to_string(),
+                        reason: format!(
+                            "{} kill claim(s) have unknown/conflicted killer or weapon class; excluded from known kill reward totals",
+                            factors.unknown_kill_reward_claim_ids.len()
+                        ),
+                        hint: Some(
+                            "Resolve killer identity and weapon class / evidence conflicts before applying kill awards".to_string(),
+                        ),
+                    },
+                );
+            }
+            if !factors.unknown_side_death_victim_keys.is_empty() {
+                push_unknown(
+                    &mut unknowns,
+                    EstimationUnknown {
+                        path: "evidence.deathSides".to_string(),
+                        reason: format!(
+                            "{} resolved victim death(s) lack consistent side context; team death counts remain incomplete",
+                            factors.unknown_side_death_victim_keys.len()
+                        ),
+                        hint: Some(
+                            "Provide side context from scoreboard/GSI/round roster".to_string(),
+                        ),
+                    },
+                );
+            }
+            for note in &factors.unknowns {
+                push_unique(&mut diagnostics_notes, format!("kill evidence: {note}"));
+            }
+            for assumption in &factors.assumptions {
+                push_unique(&mut assumptions, assumption.clone());
             }
         }
     }
@@ -1606,5 +1727,116 @@ mod tests {
             .any(|unknown| unknown.path == "team.metrics"));
         let posture_unknown = unknown_posture_for(Side::CT, &prices, &PosturePolicy::default());
         assert!(posture_unknown.abstained);
+    }
+
+    #[test]
+    fn evidence_view_is_attached_as_diagnostics_without_changing_bands() {
+        use crate::core::economy_estimation::observations::{
+            EconomyObservation, EconomyObservationBatch, KillObservation,
+        };
+        use crate::core::economy_estimation::unified::evidence::EvidenceCompiler;
+
+        let rules = RuleTable::default();
+        let prices = PriceTable::default();
+        let batch = EconomyObservationBatch {
+            batch_id: "kf-assembler-1".to_string(),
+            round: 3,
+            moment: "live".to_string(),
+            observed_at_ms: 1000,
+            source: Source::Vision,
+            channel: "killfeed".to_string(),
+            confidence: 0.9,
+            observations: vec![
+                EconomyObservation::Kill(KillObservation {
+                    attacker_id: Some("id-k1".to_string()),
+                    attacker_side: Some(Side::CT),
+                    victim_id: Some("id-v".to_string()),
+                    victim_side: Some(Side::T),
+                    weapon: Some("ak47".to_string()),
+                    observed_at_ms: Some(1000),
+                    source: Source::Vision,
+                    confidence: 0.9,
+                    ..Default::default()
+                }),
+                EconomyObservation::Kill(KillObservation {
+                    attacker_id: Some("id-k2".to_string()),
+                    attacker_side: Some(Side::CT),
+                    victim_id: Some("id-v".to_string()),
+                    victim_side: Some(Side::T),
+                    weapon: Some("ak47".to_string()),
+                    observed_at_ms: Some(1000),
+                    source: Source::Vision,
+                    confidence: 0.85,
+                    ..Default::default()
+                }),
+            ],
+        };
+        let mut compiler = EvidenceCompiler::new();
+        compiler.ingest_economy_batch(&batch, &[]).unwrap();
+        let view = compiler.compile_round(3, 2000);
+
+        let input = UnifiedAssembleInput {
+            round: 3,
+            side: Side::T,
+            phase: MOMENT_FREEZE_END,
+            team_estimate: None,
+            player_estimates: &[],
+            observations: None,
+            rules: &rules,
+            prices: &prices,
+        };
+        let config = UnifiedAssemblerConfig::default();
+        let plain = assemble_unified_baseline(&input, &config);
+        let with_evidence = assemble_unified_baseline_with_evidence(&input, &config, Some(&view));
+        assert_eq!(plain.team.metrics, with_evidence.team.metrics);
+        assert_eq!(plain.players, with_evidence.players);
+        assert_eq!(plain.team.posture, with_evidence.team.posture);
+        assert!(with_evidence
+            .coverage
+            .evidence_sources
+            .iter()
+            .any(|source| source == "kill_evidence"));
+        assert!(with_evidence
+            .diagnostics
+            .notes
+            .iter()
+            .any(|note| note.contains("kill evidence factors:")));
+        assert!(with_evidence
+            .diagnostics
+            .conflicts
+            .iter()
+            .any(|conflict| conflict.kind == "evidence_victim_multiple_kill_claims"));
+        assert!(with_evidence
+            .unknowns
+            .iter()
+            .any(|unknown| unknown.path == "evidence.killReward"));
+        assert!(with_evidence
+            .team
+            .assumptions
+            .iter()
+            .any(|assumption| assumption.contains("kill evidence factors are derived")));
+
+        let mismatch_input = UnifiedAssembleInput {
+            round: 4,
+            side: Side::T,
+            phase: MOMENT_FREEZE_END,
+            team_estimate: None,
+            player_estimates: &[],
+            observations: None,
+            rules: &rules,
+            prices: &prices,
+        };
+        let mismatch =
+            assemble_unified_baseline_with_evidence(&mismatch_input, &config, Some(&view));
+        assert!(mismatch
+            .diagnostics
+            .conflicts
+            .iter()
+            .any(|conflict| conflict.kind == "evidence_round_mismatch"));
+        assert!(!mismatch
+            .coverage
+            .evidence_sources
+            .iter()
+            .any(|source| source == "kill_evidence"));
     }
 }

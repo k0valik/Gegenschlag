@@ -1,6 +1,7 @@
 # 15 — Unified team + player economy estimator (implementation plan)
 
-Status: **planning draft + narrow starting stage implemented** (2026-12-31; uncommitted). This plan
+Status: **planning draft + narrow starting stages implemented** (2026-12-31; evidence compiler and
+kill-evidence factor/diagnostics slice uncommitted). This plan
 implements the direction in
 [EXTENSIBLE-010](../adr/EXTENSIBLE-010-unified-player-and-team-economy-estimation.md) (updated
 commit `3bc1595`) and [`docs/plan/13-live-economy-companion.md`](13-live-economy-companion.md)
@@ -483,17 +484,36 @@ protocol/UI/vision or rewriting existing estimators), this pass adds
   posture/provenance/coverage/unknowns/versions, and records conflicts/constraints/input versions.
   Partial rosters keep explicit unknown slots (default roster size 5 is an explicit config
   assumption, not ground truth); unknown slots are never fabricated into named players.
+- `evidence.rs` — causal kill-evidence claim compiler scaffold: versioned `EvidenceView`/
+  `KillClaim`/`ClaimActor`/`WeaponClaim` with observation windows, phase, round-boundary
+  alternatives, actor side context, killer/victim/weapon/modifier/field confidence, raw provenance
+  and explicit unknowns. Repeated correlated sightings collapse into one claim using max confidence
+  (never multiplication); conflicting claims/victims/self-identities are preserved and flagged;
+  `compile_round(round, as_of_ms)` excludes future observations. Existing assist metadata is kept
+  only as non-economic audit/safety data (assister never merged into killer / never awarded kill
+  money); no assist economy logic is modeled.
+- `evidence_factors.rs` — deterministic economy factors derived from compiled kill claims:
+  resolved victim death → personal-save impossible with team recovery kept uncertain; weapon
+  observed at kill → use-at-moment only (never purchase/possession/survival proof); kill reward →
+  resolved killer only via versioned `RuleTable` weapon class; conflicted/unknown claims withheld
+  from known reward totals; unique resolved victim deaths by side when side context is consistent;
+  unresolved identity/side/reward unknowns preserved. Missing evidence never becomes
+  survival/save.
+- `assembler.rs` — additive `assemble_unified_baseline_with_evidence(input, config, Option<&EvidenceView>)`
+  attaches derived kill-evidence factors as assumptions/conflicts/unknowns/coverage source and
+  diagnostics notes without mutating bands or ledger; `assemble_unified_baseline` calls the same
+  path with `None` so prior behavior is unchanged.
 - `mod.rs` + `economy_estimation/mod.rs` — module exports and re-exports; no runtime/protocol/UI/
   vision/ledger behavior changes.
-- Tests: 15 targeted unit tests in `band.rs`, `coherence.rs`, `assembler.rs` covering exact posture
-  mapping/abstention/missing metric, caps/non-negativity/point clamping, complete-roster team↔
-  player bound propagation, disjoint conflict widening/downgrade, partial-roster residual band with
-  no named fakes, observation roster/direct-fact/half-start row assembly, vision row not exact,
-  direct-observation conflict/cap, empty input unknown team, deterministic serde roundtrip and
-  row lookup/ordering.
+- Tests: 15 initial baseline tests in `band.rs`, `coherence.rs`, `assembler.rs`, 7 causal
+  kill-evidence compiler tests in `evidence.rs`, 6 factor-derivation tests in `evidence_factors.rs`
+  and 1 assembler evidence-diagnostics test covering resolved death/weapon-use/reward, unknown
+  identity/weapon/teamkill/suicide/conflict withholding, side-context unknowns, assist non-reward
+  invariant, causal cutoff, diagnostics attachment and no-band-change behavior.
 
 **Verified locally:** `cargo test --locked -p gegenschlag-engine --lib
-core::economy_estimation::unified` (15/15 passing) and `rustfmt --check` on the new files.
+core::economy_estimation::unified` (29/29 passing), `core::economy_estimation::observations`
+(8/8 passing) and `rustfmt --check` on the changed files.
 
 **Limitations / deferred (not done in this slice):** no protocol/snapshot/UI/companion wiring or
 feature flag yet; no eval harness/report adapter yet; no new joint particle/ensemble/mixture-of-
@@ -502,8 +522,11 @@ variable propagation (only sanitization + additive team/player coherence); no re
 for unobserved but named rows in partial rosters (left to later joint layer); direct facts only
 GSI/manual at freeze-end (vision/OCR facts deferred to evidence compiler/calibration); roster size
 assumed config default 5 (short-handed/active-count modeling deferred); no vision/OCR/identity/timing
-schema changes yet (task A); no calibration fixtures changed/refit; old estimators/ledger tests
-untouched. Parent review remains required before default rollout.
+schema changes yet (task A); no scoreboard snapshot/bracket object yet; compiled claims/factors
+are not yet wired into the joint ensemble/evidence likelihoods (assembler hook is diagnostics/
+annotations only, no band mutation); no direct segmentation/OCR stage ingestion yet; no calibration
+fixtures changed/refit; old estimators/ledger tests untouched. Parent review remains required before
+default rollout.
 
 ---
 
@@ -934,11 +957,13 @@ version ids. Reuse `evaluate.mjs`'s ground truth loader/metrics where possible.
 1. **Freeze the design/contract in this plan** and get parent review on:
    band taxonomy thresholds/semantics, recommended joint ensemble increment, context mixture vs
    bandit interpretation, ADR-010 amendments.
-2. **Evidence schema/timing audit + additive fields** (task A): add optional timing/window/phase/
-   assist/modifier/weapon-taxonomy/raw provenance fields to normalized observations/claims; extend
-   `adapt_vision_batch` to preserve them; add causal-cutoff and conflict tests. Do not change any
-   estimator output yet. Keep backward-compatible serde defaults/optional fields so existing
-   protocol fixtures/tests pass.
+2. **Evidence schema/timing audit + additive fields** (task A): **partially implemented** — optional
+   timing/phase/frame/weapon-icon-confidence/modifier/raw-text/per-field-confidence/assist metadata
+   fields added to normalized observations; `adapt_vision_batch` preserves them; `unified/evidence.rs`
+   provides causal claim dedup/conflicts/round-boundary alternatives; `unified/evidence_factors.rs`
+   derives death/save, weapon-use and killer-reward factors, and `assemble_unified_baseline_with_evidence`
+   attaches them as diagnostics without changing bands. Remaining: scoreboard snapshot/bracket
+   object, direct segmentation/OCR ingestion, and claim→joint-estimator evidence-factor wiring.
 3. **Unified contract/types + legacy adapters in shadow** (task B): **partially implemented in
    this pass** — `core/economy_estimation/unified/` defines the versioned
    `UnifiedEconomyEstimate` scoreboard-like contract (player rows + team summary + posture/coverage/

@@ -19,7 +19,7 @@ use crate::core::economy_estimation::observations::{
     EconomyObservation, EconomyObservationBatch, KillAssisterObservation, KillObservation,
 };
 use crate::core::provenance::Source;
-use crate::core::rules::canonical_weapon_key;
+use crate::core::rules::{canonical_weapon_key, Side};
 use crate::core::vision::{
     ObservationBatch as VisionObservationBatch, VisionObservation, VisionValidationLimits,
 };
@@ -159,6 +159,9 @@ pub struct ClaimActor {
     /// Observed display text when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_text: Option<String>,
+    /// Observed/known side when supplied by GSI/manual/scoreboard context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<Side>,
     /// Whether the actor resolved to a stable identity key.
     pub resolved: bool,
     /// Whether the actor is explicitly ambiguous.
@@ -188,10 +191,17 @@ impl ClaimActor {
             resolved: identity_key.is_some(),
             identity_key,
             display_text,
+            side: None,
             ambiguous: false,
             confidence,
             candidates: Vec::new(),
         }
+    }
+
+    /// Attach a known side context to this actor.
+    pub fn with_side(mut self, side: Option<Side>) -> Self {
+        self.side = side;
+        self
     }
 
     /// Matching key used for dedup/conflict checks (resolved key or raw text).
@@ -215,6 +225,9 @@ impl ClaimActor {
         }
         if self.display_text.is_none() && other.display_text.is_some() {
             self.display_text = other.display_text.clone();
+        }
+        if self.side.is_none() && other.side.is_some() {
+            self.side = other.side;
         }
         self.ambiguous |= other.ambiguous;
         match (self.confidence, other.confidence) {
@@ -629,12 +642,14 @@ impl EvidenceCompiler {
                 kill.attacker_id.clone(),
                 kill.attacker_name.clone(),
                 Some(confidence),
-            ),
+            )
+            .with_side(kill.attacker_side),
             victim: ClaimActor::from_observation(
                 kill.victim_id.clone(),
                 kill.victim_name.clone(),
                 Some(confidence),
-            ),
+            )
+            .with_side(kill.victim_side),
             assisters,
             weapon: build_weapon_claim(kill.weapon.clone(), kill.weapon_icon_confidence),
             modifier_flags,
