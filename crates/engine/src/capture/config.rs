@@ -26,12 +26,14 @@ pub const MIN_INTERVAL_MS: u64 = 250;
 pub const MAX_INTERVAL_MS: u64 = 60_000;
 /// Default image format (lightweight JPEG for state snapshots).
 pub const DEFAULT_IMAGE_FORMAT: &str = "jpg";
+/// Environment variable whose presence enables debug-only raw frame persistence.
+pub const DEBUG_CAPTURE_ENV: &str = "RUST_LOG";
 /// Allowed image formats (OBS `GetSourceScreenshot` imageFormat values).
 pub const ALLOWED_IMAGE_FORMATS: &[&str] = &["png", "jpg", "jpeg", "bmp"];
 /// Default image compression quality.
 pub const DEFAULT_IMAGE_COMPRESSION_QUALITY: i32 = 80;
-/// Default max retained frames per session.
-pub const DEFAULT_MAX_FRAMES: usize = 300;
+/// Default max retained frames per session (~100 min at 1 fps).
+pub const DEFAULT_MAX_FRAMES: usize = 6000;
 /// Default |frame time - GSI receive time| tolerance.
 pub const DEFAULT_SKEW_TOLERANCE_MS: u64 = 250;
 /// Default OBS WebSocket request timeout.
@@ -312,6 +314,19 @@ fn valid_obs_name(name: &str) -> bool {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ' ')
         && !name.contains("..")
+}
+
+/// Whether a raw `RUST_LOG` value enables debug-only screenshot persistence.
+///
+/// The current debug workflow is launched with e.g. `RUST_LOG=debug`. Any non-empty
+/// value enables persisted raw frame capture; normal launches keep no screenshot files.
+pub fn rust_log_enables_debug_capture(value: Option<&str>) -> bool {
+    value.map(|v| !v.trim().is_empty()).unwrap_or(false)
+}
+
+/// Whether this process should persist raw OBS screenshot frames (debug mode).
+pub fn debug_capture_persistence_enabled() -> bool {
+    rust_log_enables_debug_capture(std::env::var(DEBUG_CAPTURE_ENV).ok().as_deref())
 }
 
 impl CaptureConfig {
@@ -824,6 +839,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn debug_capture_persistence_requires_non_empty_rust_log() {
+        assert!(!rust_log_enables_debug_capture(None));
+        assert!(!rust_log_enables_debug_capture(Some("")));
+        assert!(!rust_log_enables_debug_capture(Some("   ")));
+        assert!(rust_log_enables_debug_capture(Some("debug")));
+        assert!(rust_log_enables_debug_capture(Some(
+            "gegenschlag_engine=debug"
+        )));
+    }
+
+    #[test]
     fn defaults_validate_and_redact_password() {
         let config = CaptureConfig::default();
         config.validate().unwrap();
@@ -832,7 +858,7 @@ mod tests {
         assert_eq!(config.interval_ms, 1000);
         assert_eq!(config.image_format, "jpg");
         assert_eq!(config.image_width, None);
-        assert_eq!(config.max_frames, 300);
+        assert_eq!(config.max_frames, 6000);
         assert_eq!(config.skew_tolerance_ms, 250);
         assert!(config.require_clean_game);
         assert!(config.capture_on_transitions);

@@ -25,13 +25,21 @@ struct EngineProcess {
 
 impl EngineProcess {
     fn spawn(args: &[String]) -> Self {
-        let mut child = Command::new(ENGINE_BIN)
+        Self::spawn_with_env(args, &[])
+    }
+
+    fn spawn_with_env(args: &[String], envs: &[(&str, &str)]) -> Self {
+        let mut command = Command::new(ENGINE_BIN);
+        command
             .args(args)
+            .env_remove("RUST_LOG")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn gegenschlag-engine");
+            .stderr(Stdio::piped());
+        for (key, value) in envs {
+            command.env(key, value);
+        }
+        let mut child = command.spawn().expect("spawn gegenschlag-engine");
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().unwrap();
         let stderr_pipe = child.stderr.take().unwrap();
@@ -1403,7 +1411,8 @@ fn capture_obs_mock_end_to_end_correlation_retention_replay_and_timed_capture() 
 
     let tmp = TempDir::new().unwrap();
     let cfg_dir = tmp.path().join("cfg");
-    let mut engine = EngineProcess::spawn(&data_args(&tmp, true));
+    let mut engine =
+        EngineProcess::spawn_with_env(&data_args(&tmp, true), &[("RUST_LOG", "debug")]);
     let (_configured, port, _bound) = configure_cfg(&mut engine, &cfg_dir);
 
     let status = engine.send_request("engine.status", json!({}));
@@ -1671,6 +1680,30 @@ fn capture_obs_mock_end_to_end_correlation_retention_replay_and_timed_capture() 
 }
 
 #[test]
+fn capture_start_requires_non_empty_rust_log_debug_mode() {
+    let tmp = TempDir::new().unwrap();
+    let mut engine = EngineProcess::spawn(&data_args(&tmp, true));
+    let configured = engine.send_request("capture.configure", json!({}));
+    assert_eq!(configured["ok"], true, "{configured}");
+    let started = engine.send_request("capture.start", json!({}));
+    assert_eq!(started["ok"], false, "{started}");
+    assert_eq!(started["error"]["code"], "CAPTURE_DEBUG_MODE_REQUIRED");
+    let status = engine.send_request("capture.status", json!({}));
+    assert_eq!(status["result"]["state"], "error");
+    assert_eq!(status["result"]["running"], false);
+    assert!(status["result"]["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w["code"] == "CAPTURE_DEBUG_MODE_REQUIRED"));
+    let screenshot = engine.send_request("capture.screenshot", json!({}));
+    assert_eq!(screenshot["ok"], false);
+    assert_eq!(screenshot["error"]["code"], "CAPTURE_NOT_RUNNING");
+    let (code, stderr, _history) = engine.finish();
+    assert_eq!(code, 0, "stderr: {stderr}");
+}
+
+#[test]
 fn capture_auth_failure_is_coded_and_never_leaks_password() {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -1687,7 +1720,8 @@ fn capture_auth_failure_is_coded_and_never_leaks_password() {
     let mock_port = mock.port();
 
     let tmp = TempDir::new().unwrap();
-    let mut engine = EngineProcess::spawn(&data_args(&tmp, true));
+    let mut engine =
+        EngineProcess::spawn_with_env(&data_args(&tmp, true), &[("RUST_LOG", "debug")]);
     let configured = engine.send_request(
         "capture.configure",
         json!({
@@ -1750,7 +1784,8 @@ fn capture_older_obs_version_starts_with_unexpected_version_warning() {
     mock.set_obs_version("32.1.0");
     let mock_port = mock.port();
     let tmp = TempDir::new().unwrap();
-    let mut engine = EngineProcess::spawn(&data_args(&tmp, true));
+    let mut engine =
+        EngineProcess::spawn_with_env(&data_args(&tmp, true), &[("RUST_LOG", "debug")]);
     let configured = engine.send_request(
         "capture.configure",
         json!({

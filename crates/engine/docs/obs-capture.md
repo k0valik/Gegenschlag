@@ -302,7 +302,11 @@ are ever issued.
   `captureOnTransitions: true` (extra immediate frame on GSI round/phase/bomb
   transitions, min spacing 250 ms), on-demand `capture.screenshot`, image format
   `jpg`, full source resolution by default (`imageWidth` `null`/`0`; optional explicit scaled width `8..=4096`),
-  quality `80`, `maxFrames: 300` per session, `skewToleranceMs: 250`.
+  quality `80`, `maxFrames: 6000` per session (~100 min at 1 fps), `skewToleranceMs: 250`.
+  **Raw frame persistence is debug-only:** it requires a non-empty `RUST_LOG` environment variable
+  (e.g. `RUST_LOG=debug`); otherwise `capture.start` is refused with `CAPTURE_DEBUG_MODE_REQUIRED`
+  and no screenshot files are written. Normal/friend runtime should process frames in memory once
+  that pipeline exists; until then raw capture is explicitly a debug/replay collection mode.
 - **Per-session files:** `<dataDir>/sessions/<sessionId>/capture/manifest.json`
   (atomic rewrite) and `capture/frames/frame-<08d>.<ext>` (atomic tmp+rename).
   Oldest frames/files are evicted beyond `maxFrames` after manifest write; a
@@ -392,7 +396,7 @@ are ever issued.
 - **Privacy:** captured frames can include game HUD, player names, killfeed or
   chat/overlays visible on the captured display. They are stored locally under
   `<dataDir>/sessions/<id>/capture/`, capped per session (`maxFrames`, default
-  300), deleted when sessions are pruned, and never uploaded. Known demo
+  6000), deleted when sessions are pruned, and never uploaded. Known demo
   archive workflow is out of scope; users should clean data dirs as desired.
 - OBS is GPL-2.0 (external program). Gegenschlag invokes it as a separate
   process and does not link/copy GPL code; protocol/implementation here is
@@ -527,7 +531,7 @@ Intel i5-3337U, Firefox fullscreen playing a CS2 YouTube video):
    - Configure engine capture: `launchMode:"managed"`, `obsExecutable` to the
      portable `bin\\64bit\\obs64.exe`, `displayIndex` matching the CS2 monitor,
      `intervalMs` 1000, `imageFormat` `"jpg"` (or `"png"` for OCR), `maxFrames`
-     300, `requireCleanGame:true`.
+     6000, `requireCleanGame:true`, `RUST_LOG=debug` for persisted capture.
    - Call `capture.preflight` (confirm `launchPlanError:null`,
      `obsConfigRoot:<portable>/config` writable, guard clean), then
      `capture.start`; verify `state:"running"`, `obsVersion:"33.0.3"`,

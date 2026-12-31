@@ -22,7 +22,7 @@ const EconomyShapeCapture = (() => {
     imageFormat: 'jpg',
     imageWidth: '0',
     imageCompressionQuality: '80',
-    maxFrames: '300',
+    maxFrames: '6000',
     skewToleranceMs: '250',
     captureOnTransitions: true,
     requireCleanGame: true
@@ -46,6 +46,7 @@ const EconomyShapeCapture = (() => {
     CAPTURE_SOURCE_KIND_UNSUPPORTED: 'The configured display-capture source kind is not available in this OBS build.',
     CAPTURE_PLATFORM_UNSUPPORTED: 'Managed OBS launch is not supported on this platform; use existing OBS WebSocket mode.',
     CAPTURE_NOT_RUNNING: 'OBS capture is not running.',
+    CAPTURE_DEBUG_MODE_REQUIRED: 'Raw screenshot capture is debug-only; start the app with RUST_LOG=debug to enable it.',
     NO_ACTIVE_SESSION: 'No active GSI session yet; start CS2 with GSI configured first.',
     CAPTURE_SCREENSHOT_FAILED: 'OBS screenshot request failed.',
     CAPTURE_IMAGE_INVALID: 'OBS returned an invalid screenshot image.',

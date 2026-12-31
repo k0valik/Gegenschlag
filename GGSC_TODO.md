@@ -99,14 +99,12 @@ are consolidated here so the current backlog lives in one place.
 - [ ] Trim the persisted GSI fields/sections after collecting real live payloads; drop unused or
       observer-only sections from production storage/config while retaining the raw capture opt-in
       for future model work.
-- [ ] Separate OBS frame capture from raw frame disk persistence: normal/friend installs should
-      process captured frames in memory (for the planned OCR/vision observation pipeline, output
-      validation/scoring and compact derived facts) instead of writing every JPEG under
-      `sessions/<id>/capture/frames`; only persist raw frames when an explicit debug capture mode is
-      enabled (dedicated opt-in flag/env; do not key this off `RUST_LOG` alone unless deliberately
-      chosen). Revisit timed/transition capture frequency so OCR/live validation gets enough samples
-      without excessive CPU churn or disk writes, keep bounded retention for debug-mode frames, and
-      verify both in-memory and persisted paths with focused tests/smoke coverage.
+- [x] Separate OBS raw frame disk persistence from normal runtime: raw screenshot persistence is
+      deliberately keyed off non-empty `RUST_LOG` (debug launch) with a bounded default
+      `maxFrames: 6000`; normal launches refuse `capture.start` with `CAPTURE_DEBUG_MODE_REQUIRED`
+      and write no raw frames. Revisit timed/transition capture frequency and implement the planned
+      in-memory OCR/vision frame-processing path separately before enabling unattended normal-mode
+      OBS capture.
 - [x] Investigate CS2 Linux Quit freezes reported while the Gegenschlag app/GSI listener was
       running (observed 2026-12-29 and 2026-12-30). Read-only `/proc`/`eu-stack`/`gdb` diagnostics on
       the second frozen process showed CS2's main thread blocked in `pthread_join` waiting for its

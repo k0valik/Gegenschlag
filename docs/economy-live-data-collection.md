@@ -48,8 +48,11 @@ uploads or network calls are involved.
 3. **Keep the sidecar running during matches.**
    - Leave the Gegenschlag app open while playing; its main process owns the sidecar and keeps the
      loopback GSI listener running. The pop-out companion is optional.
-   - Optionally launch the app with `RUST_LOG=debug` for extra sidecar/capture debug lines in the
-     app log. The detailed live capture data is the raw GSI session log, not the app log.
+   - For OBS screenshot collection, launch the app with `RUST_LOG=debug` (e.g.
+     `RUST_LOG=debug pnpm exec electron . --no-sandbox`). Raw frame persistence is debug-only and
+     bounded (`maxFrames: 6000` by default); without non-empty `RUST_LOG`, `capture.start` is refused
+     with `CAPTURE_DEBUG_MODE_REQUIRED` and no raw frame files are written. The detailed live
+     capture data is still the raw GSI session log, not the app log.
    - Confirm the GSI card shows a listener on `127.0.0.1:3791` and starts receiving payloads after
      joining a match (status becomes Live / Waiting for CS2 until the first payload).
 

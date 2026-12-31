@@ -65,6 +65,9 @@ pub enum CaptureError {
     /// Platform/launch mode is not supported.
     #[error("unsupported platform/mode: {0}")]
     UnsupportedPlatform(String),
+    /// Raw frame persistence is debug-only and `RUST_LOG` is not set.
+    #[error("raw screenshot capture is debug-only; start the app with RUST_LOG=debug to enable persisted capture")]
+    DebugModeRequired,
     /// Capture is not running/connected.
     #[error("capture is not running")]
     NotRunning,
@@ -109,6 +112,7 @@ impl CaptureError {
             CaptureError::UnsupportedFormat(_) => "CAPTURE_FORMAT_UNSUPPORTED",
             CaptureError::SourceKindUnsupported { .. } => "CAPTURE_SOURCE_KIND_UNSUPPORTED",
             CaptureError::UnsupportedPlatform(_) => "CAPTURE_PLATFORM_UNSUPPORTED",
+            CaptureError::DebugModeRequired => "CAPTURE_DEBUG_MODE_REQUIRED",
             CaptureError::NotRunning => "CAPTURE_NOT_RUNNING",
             CaptureError::NoActiveSession => "NO_ACTIVE_SESSION",
             CaptureError::ScreenshotFailed(_) => "CAPTURE_SCREENSHOT_FAILED",
@@ -170,6 +174,10 @@ mod tests {
             "CAPTURE_UNSAFE_SOURCE"
         );
         assert_eq!(CaptureError::NoActiveSession.code(), "NO_ACTIVE_SESSION");
+        assert_eq!(
+            CaptureError::DebugModeRequired.code(),
+            "CAPTURE_DEBUG_MODE_REQUIRED"
+        );
         assert_eq!(
             CaptureError::FrameNotFound("1".into()).code(),
             "FRAME_NOT_FOUND"

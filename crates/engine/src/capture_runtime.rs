@@ -5,8 +5,8 @@
 //! updates. It never injects into the game or uses HLAE.
 
 use gegenschlag_engine::capture::config::{
-    is_display_capture_kind, CaptureConfig, LaunchMode, ObsTarget, EXPECTED_OBS_VERSION,
-    EXPECTED_OBS_WEBSOCKET_VERSION,
+    debug_capture_persistence_enabled, is_display_capture_kind, CaptureConfig, LaunchMode,
+    ObsTarget, EXPECTED_OBS_VERSION, EXPECTED_OBS_WEBSOCKET_VERSION,
 };
 use gegenschlag_engine::capture::error::{CaptureError, CaptureResult};
 use gegenschlag_engine::capture::guard::{run_guard, GuardReport};
@@ -623,6 +623,12 @@ impl CaptureWorker {
     async fn handle_start(&mut self, request: ProvisionRequest) -> CaptureResult<CaptureStatus> {
         let config = request.config.clone();
         config.validate()?;
+        if !debug_capture_persistence_enabled() {
+            self.config = config;
+            let err = CaptureError::DebugModeRequired;
+            self.record_start_failure(&err).await;
+            return Err(err);
+        }
         let guard = run_guard(config.require_clean_game);
         self.config = config.clone();
         self.data_dir = request.data_dir.clone();
@@ -847,6 +853,9 @@ impl CaptureWorker {
     }
 
     async fn capture_once(&mut self, trigger: CaptureTrigger) -> CaptureResult<FrameRecord> {
+        if !debug_capture_persistence_enabled() {
+            return Err(CaptureError::DebugModeRequired);
+        }
         let provisioned = self.provisioned.clone().ok_or(CaptureError::NotRunning)?;
         let before = {
             let context = lock_mutex(&self.context);

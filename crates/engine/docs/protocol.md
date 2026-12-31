@@ -83,6 +83,7 @@ Failure:
 | `CAPTURE_FORMAT_UNSUPPORTED`      | Configured image format not supported by OBS                                                     |
 | `CAPTURE_SOURCE_KIND_UNSUPPORTED` | Configured display-capture source kind not available in this OBS build                           |
 | `CAPTURE_PLATFORM_UNSUPPORTED`    | Managed launch unsupported on this platform (macOS in this slice)                                |
+| `CAPTURE_DEBUG_MODE_REQUIRED`     | Raw capture persistence needs non-empty `RUST_LOG` (debug mode)                                  |
 | `CAPTURE_NOT_RUNNING`             | Capture not started/connected                                                                    |
 | `NO_ACTIVE_SESSION`               | On-demand/frame query needs an active GSI session (or explicit existing `sessionId`)             |
 | `CAPTURE_SCREENSHOT_FAILED`       | Screenshot request failed/malformed                                                              |
@@ -1837,7 +1838,9 @@ Data dir resolution: `--data-dir <dir>` > `GEGENSCHLAG_DATA_DIR` env >
 - Bounded raw queue: listener responds HTTP 2xx before disk I/O; if the
   bounded queue overflows, payloads are dropped/coalesced with a warning
   (never blocking CS2). No hidden retries or network calls.
-- Capture retention: `capture.json.maxFrames` (default 300 per session) evicts
+- Raw capture persistence is debug-only (`RUST_LOG` must be non-empty; otherwise `capture.start`
+  returns `CAPTURE_DEBUG_MODE_REQUIRED`).
+- Capture retention: `capture.json.maxFrames` (default 6000 per session) evicts
   oldest manifest entries/files after each new frame; corrupt manifests are
   quarantined to `manifest.json.invalid.<ms>` and reset with a warning. Windows
   managed mode uses `<OBS portable root>/config/obs-studio` instead of
