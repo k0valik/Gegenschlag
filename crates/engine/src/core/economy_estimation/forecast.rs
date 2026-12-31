@@ -4043,7 +4043,8 @@ mod tests {
     }
 
     #[test]
-    fn observed_t_elimination_with_anonymous_slots_keeps_loss_bonus_and_timeout_requires_time_reason() {
+    fn observed_t_elimination_with_anonymous_slots_keeps_loss_bonus_and_timeout_requires_time_reason(
+    ) {
         let behavior = EnemyBehaviorCalibration::builtin();
         let forecaster =
             RuleScenarioForecaster::new(RuleTable::default(), behavior, versions(), None);
