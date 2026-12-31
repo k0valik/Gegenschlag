@@ -18,8 +18,8 @@ pub const DEFAULT_WEBSOCKET_PORT: u16 = 4460;
 pub const EXPECTED_OBS_VERSION: &str = "33.0.3";
 /// Expected bundled obs-websocket version in OBS 33.0.3.
 pub const EXPECTED_OBS_WEBSOCKET_VERSION: &str = "5.7.6";
-/// Default timed capture interval (1 fps).
-pub const DEFAULT_INTERVAL_MS: u64 = 1000;
+/// Default timed capture interval (2 seconds per frame / 0.5 fps).
+pub const DEFAULT_INTERVAL_MS: u64 = 2000;
 /// Minimum allowed timed capture interval.
 pub const MIN_INTERVAL_MS: u64 = 250;
 /// Maximum allowed timed capture interval.
@@ -30,9 +30,9 @@ pub const DEFAULT_IMAGE_FORMAT: &str = "jpg";
 pub const DEBUG_CAPTURE_ENV: &str = "RUST_LOG";
 /// Allowed image formats (OBS `GetSourceScreenshot` imageFormat values).
 pub const ALLOWED_IMAGE_FORMATS: &[&str] = &["png", "jpg", "jpeg", "bmp"];
-/// Default image compression quality.
+/// Default image compression quality (JPEG).
 pub const DEFAULT_IMAGE_COMPRESSION_QUALITY: i32 = 80;
-/// Default max retained frames per session (~100 min at 1 fps).
+/// Default max retained frames per session (~200 min at 0.5 fps / 2 s per frame).
 pub const DEFAULT_MAX_FRAMES: usize = 6000;
 /// Default |frame time - GSI receive time| tolerance.
 pub const DEFAULT_SKEW_TOLERANCE_MS: u64 = 250;
@@ -855,7 +855,7 @@ mod tests {
         config.validate().unwrap();
         assert_eq!(config.launch_mode, LaunchMode::Managed);
         assert_eq!(config.obs_web_socket_port, 4460);
-        assert_eq!(config.interval_ms, 1000);
+        assert_eq!(config.interval_ms, 2000);
         assert_eq!(config.image_format, "jpg");
         assert_eq!(config.image_width, None);
         assert_eq!(config.max_frames, 6000);

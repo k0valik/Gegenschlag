@@ -18,7 +18,7 @@ const EconomyShapeCapture = (() => {
     obsWebSocketPort: '4460',
     sourceKind: '',
     displayIndex: '0',
-    intervalMs: '1000',
+    intervalMs: '2000',
     imageFormat: 'jpg',
     imageWidth: '0',
     imageCompressionQuality: '80',
