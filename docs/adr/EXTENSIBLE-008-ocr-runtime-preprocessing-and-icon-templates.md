@@ -255,6 +255,15 @@ remain provisional.
   samples separately for visual identity. Invalidate/segmentation-key cache on font/HUD scale/
   theme/resolution/model/game-build changes; test whether cached name images generalize across
   varying row styles.
+- **Name-image cache ambiguity must not suppress recognition.** The visual name-cluster cache is
+  an optimization for clear hits, not a gate that drops uncertain strips. If a strip is close to
+  two clusters (ambiguity margin hit), route it to OCR independently as a standalone fallback
+  with **no cluster assignment/merge**; preserve its raw OCR text/candidates and keep it
+  unresolved for later roster/alias or multi-frame tracker resolution (ADR-004/011). Only
+  low-quality/unreadable strips may skip/defer recognition, and they should remain eligible for
+  retry while the row is still visible. Exact normalized-strip raw OCR cache reuse stays separate.
+  Older Python prototype outputs/reports showing `skipped_ambiguous` are historical evidence of
+  the old skip policy, not the target Rust contract; do not revert Rust to skipping ambiguous OCR.
 - Model tiers: PP-OCRv6 has **Tiny**, **Small** and **Medium** tiers (PPLCNetV4 backbone).
   Published model tables list Small at roughly 9.6 MB detection + 20.4 MB recognition and Medium
   at roughly 59.4 MB + 73.3 MB; internal multi-scenario benchmarks quote detection Hmean ~84.1%

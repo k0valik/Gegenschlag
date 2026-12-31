@@ -40,6 +40,7 @@ reach the economy engine without corrupting the deterministic economy ledger.
 | [EXTENSIBLE-008](EXTENSIBLE-008-ocr-runtime-preprocessing-and-icon-templates.md) | MNN/PP-OCRv6 runtime/model tiers and GPU vs CPU, fixed-layout recognition-only pipeline, viewport/ROI calibration, VPK icon templates, colour/side inference and benchmark plan |
 | [EXTENSIBLE-009](EXTENSIBLE-009-killfeed-followup-event-lifecycle-economy-and-future-sources.md) | Second-pass residuals: event taxonomy/temporal fields, respawn vs prior-round outcome, economy-rule checklist, optional future sources, privacy/mode guardrails and deferred items |
 | [EXTENSIBLE-010](EXTENSIBLE-010-unified-player-and-team-economy-estimation.md) | Unified team+player economy estimation: contextual-bandit/mixture of existing experts, joint constraints, new causal vision evidence and calibration/bands |
+| [EXTENSIBLE-011](EXTENSIBLE-011-multiframe-killfeed-row-tracker.md) | Multi-frame killfeed row tracker seam: repeated-sighting tracking, OCR fallback/retry, candidate evidence aggregation feeding kill claims |
 
 ## Related notes
 

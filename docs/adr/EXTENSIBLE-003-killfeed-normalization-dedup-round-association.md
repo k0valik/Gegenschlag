@@ -127,6 +127,12 @@ Normalize every recognized snapshot into row observations, then group them into 
 
 - Store raw observations alongside resolved claims so later model improvements or manual review
   can revisit ambiguous decisions.
+- **Name-image cache ambiguity is not an OCR skip.** Strips whose visual cluster match is
+  ambiguous are OCRed independently as standalone fallback evidence (no cluster assignment and
+  no reuse of another cluster's OCR payload), and remain unresolved candidates for identity/
+  multi-frame row-tracker resolution (ADR-004/011). Never force-merge ambiguous crops or drop
+  their OCR recognition just because visual clustering is uncertain; only low-quality/unreadable
+  strips may defer/defer-to-retry recognition while visible.
 - A claim's confidence should reflect corroboration, OCR confidences, frame boundary ambiguity,
   player-alias ambiguity, and conflict state.
 - Cross-checking with scoreboard OCR, GSI, or demo replay later can confirm/refute claims; never

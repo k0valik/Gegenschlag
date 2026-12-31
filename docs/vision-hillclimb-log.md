@@ -101,7 +101,9 @@ docs, synthetic fixtures and aggregate metrics belong in git.
   - 227 Stage 2 rows -> 520 role strips -> **29 visual name clusters**; cache hits 223 / misses 29 /
     ambiguous-skipped 268 / low-quality 0; **29 OCR calls, 0 errors** (94.42% representative
     reduction). Raw OCR/probe cache is content-addressed under `raw/<ocrKey>/`;
-    `--reuse-ocr` rerun skipped OCR entirely (0 calls, 29 clusters).
+    `--reuse-ocr` rerun skipped OCR entirely (0 calls, 29 clusters). *(Historical Python prototype
+    policy: ambiguous strips skipped OCR. Current Rust contract routes ambiguous strips to
+    standalone OCR fallback without cluster assignment; see ADR-008/011 and change log.)*
   - Medium probe: 29 invocations, 0 errors, result_count {1:27, 0:1, 2:1}; total_elapsed_ms mean
     698.7 / p50 670.7 / p95 948.2 / max 1010.8; load_ms mean 174.1; peak RSS mean 319 MB / max
     325 MB; total probe elapsed ~20.3 s; full harness wall 112.5 s (old laptop; dominated by
@@ -603,10 +605,14 @@ thin composition roots for these stage dumps once OCR is available.
 
 - **Stage 2 real OCR validation (completed medium pass; follow-ups):** tracked adapter +
   recognition-only medium OCR validated on the bounded 2-session local corpus with cached raw
-  OCR, role semantics, linked demo/roster metrics and Rust planner contract check. Remaining:
-  name-cluster false-hit/ambiguous threshold calibration (268/520 skipped as ambiguous; 1 impure
-  cluster), broader corpus/language coverage (CJK/Cyrillic/stylized names), persistent-worker
-  latency/RSS measurement, and full runtime integration.
+  OCR, role semantics, linked demo/roster metrics and Rust planner contract check. Current Rust
+  contract uses the conservative ambiguity-margin rule as the only behavior and routes
+  name-cache-ambiguous strips to standalone OCR fallback (no cluster assignment; raw OCR
+  preserved for identity/temporal resolution); no versioned policy switch or skip-ambiguous gate.
+  Remaining: multi-frame row tracker (ADR-011), identity/alias resolution over fallback OCR,
+  broader corpus/language coverage (CJK/Cyrillic/stylized names), persistent-worker latency/RSS
+  measurement, and full runtime integration. Historical Python prototype reports with 268/520
+  ambiguous-skipped strips reflect the old policy, not the Rust target.
 - **Visions runtime follow-ups:** full 227-row combined Stage 1→2 CLI parity (only local
   11-row smoke done), temporal state loop, capture/ROI resolution/scale calibration, provider
   cache-key lookup/general cache-format support; no production UI/engine wiring yet.
@@ -640,6 +646,15 @@ thin composition roots for these stage dumps once OCR is available.
   cluster documented), and verified real probe JSON through Rust `killfeed-ocr-plan` with
   matching OCR cache key + raw-cache reuse. Local ignored report/raw cache under
   `eval/vision/killfeed-ocr/`; small tier was benchmarked only as secondary and is being dropped.
+- 2026-12-31: Stage 2B contract update — removed the versioned purity-policy switch and made the
+  conservative ambiguity-margin rule the single Rust default; route name-cache-ambiguous strips
+  to standalone OCR fallback tasks (no cluster assignment/reuse, raw OCR/candidates preserved)
+  instead of skipping OCR; added multi-frame killfeed row tracker ADR-011. Quick medium benchmark
+  on the vetted laptop (old skip policy vs conservative rule on same rows/probe): impure clusters
+  1->0 / mismatched linked member strips 15->0, non-ambiguous linked exact 61.5%->66.9% (CER
+  0.298->0.173), OCR calls 29->30 / reduction 94.42%->94.23%, ambiguous linked strips 212->247
+  (deliberately left unresolved rather than force-merged). Old Python prototype still contains
+  skip-ambiguous behavior; it is prototype/reference only, not the Rust contract.
 - 2026-12-31: major vision/OCR/economy implementation push recorded — Stage 1A Python+Rust
   verified (`24ac222`, `3a13096`), Stage 2 icon extraction/segmentation Python+Rust
   (`fb6dfa0`, `44387d6`, `4a6dccb`), Stage 2B OCR planner/harness (`dde6854`, `b1e64d3`), Stage 3
