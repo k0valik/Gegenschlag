@@ -113,12 +113,15 @@ Both `demos/` and `eval/` are gitignored; never `git add` raw match files, frame
    ```
 
    The helper splits raw payloads into logical match runs by map/mode + map.phase/round
-   chronology (separating back-to-back matches and ignoring menu/wait payloads), selects the run
-   matching demo ground truth (map + round count) or the latest complete run, and writes the
-   selected raw lines unchanged to `payloads.match.ndjson`. It updates `match-link.json` with:
+   chronology (separating back-to-back matches and ignoring post-gameover waiting), selects the
+   run matching demo ground truth (map + round count) or the latest complete run, and writes the
+   selected raw lines unchanged to `payloads.match.ndjson`. **Keep the contiguous loading/wait
+   context and warmup phase leading into the selected match** (do not trim warmup/loading or
+   over-trim to live rounds only; post-gameover waiting stays in raw `payloads.ndjson` only).
+   It updates `match-link.json` with:
    - `payloadsFile: "payloads.match.ndjson"` and `matchWindow` (`startSeq`/`endSeq`, 1-based
-     `startLine`/`endLine`, matched vs raw line counts, excluded before/after, phases/max round,
-     live start time, run count);
+     `startLine`/`endLine`, included vs map-match vs leading-context line counts, raw line count,
+     excluded before/after, start/end phases, max round, live start time, run count);
    - `captureCoverage` from `capture/manifest.json` correlation (`payloadSeq`/round/phase/
      timestamps): matched vs session frames, first/last retained frame round/phase, offset from
      live start, and `coverMatchStart`.
@@ -129,10 +132,10 @@ Both `demos/` and `eval/` are gitignored; never `git add` raw match files, frame
    full session snapshot; match-scoped evals should use `payloads.match.ndjson`.
 
 9. **Report** what was archived: demo path/size, session ID/map/score/rounds, match payload
-   window (`seq`/line range + `payloads.match.ndjson`), captured frame count/range, capture
-   coverage caveats (`coverMatchStart`, first/last round), `match-link.json` path, and whether
-   ground-truth/corpus indexing was refreshed. Explicitly state that no OCR, calibration,
-   evaluation, or test suite was run on the new capture.
+   match window (`seq`/line range + `payloads.match.ndjson`, including warmup/loading context),
+   captured frame count/range, capture coverage caveats (`coverMatchStart`, first/last round),
+   `match-link.json` path, and whether ground-truth/corpus indexing was refreshed. Explicitly
+   state that no OCR, calibration, evaluation, or test suite was run on the new capture.
 
 ## Do not
 
