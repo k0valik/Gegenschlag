@@ -1,45 +1,27 @@
-# Gegenschlag agent guide
+# Gegenschlag
 
-- **Project:** **Gegenschlag**, a private/friend-group desktop app (owner `k0valik`). Fresh consolidated monorepo replacing three old repos:
-  - `legacy/demo_lab` — Electron app base (now copied to repo root `src/`, `tests/`, `scripts/`, `package.json`).
-  - `legacy/FragLight` — source of the trimmed Windows recording engine (`crates/recording`); native UI removed.
-  - `legacy/Gegenschlag-engine` — source of the live economy/GSI/OBS/vision engine, now collapsed into `crates/engine`.
-- **Old checkouts under `legacy/` and retired files under `archive/`** are read-only reference material, kept locally but git-ignored. Do not make the new repo depend on them. Old `AGENTS.md`/`Notice-for-agent.md` files there are historical only and must not override this file.
-- **Planning/decisions:** [`docs/plan/README.md`](docs/plan/README.md) is the document map. Key files:
-  - [`docs/plan/01-decisions.md`](docs/plan/01-decisions.md) — locked/proposed/deferred decisions and feature scope.
-  - [`docs/plan/02-target-layout.md`](docs/plan/02-target-layout.md) — target repo layout and crate boundaries.
-  - [`docs/plan/03-parser-and-replay.md`](docs/plan/03-parser-and-replay.md) — demoparser2 adapter, Node/NAPI, unified 3D replay.
-  - [`docs/plan/04-runtime-dependencies.md`](docs/plan/04-runtime-dependencies.md) — central runtime manifest/manager.
-  - [`docs/plan/05-platform-parity.md`](docs/plan/05-platform-parity.md) — Windows/Linux matrix.
-  - [`docs/plan/06-ci-packaging-release.md`](docs/plan/06-ci-packaging-release.md) — CI/release/pinning.
-  - [`docs/plan/07-bootstrap-migration.md`](docs/plan/07-bootstrap-migration.md) — phased checklist.
-  - [`docs/plan/09-open-questions.md`](docs/plan/09-open-questions.md) — remaining decisions.
-  - [`GGSC_TODO.md`](GGSC_TODO.md) — TODO/task tracker (put TODOs here, not in this guide).
-- **Current phase:** fresh-repo bootstrap/reorganization and verification. We are moving/trimming files, not preserving old history. Static reading/editing is the default; run targeted verification for substantial changes.
-- **MVP working style:** This is a pre-MVP/prototype; optimize for quick iteration and minimal ceremony. Do not add versioned policy flags, compatibility layers, deprecation shims, or keep worse legacy behavior/defaults as maintenance cruft "just in case" — replace it directly with the better current behavior. Do not maintain full Python parity mirrors for Rust code unless a specific validation needs them; Python was prototyping scaffolding, Rust is the implementation.
-- **TODOs:** track follow-ups/tasks/TODOs in [`GGSC_TODO.md`](GGSC_TODO.md); keep this guide stable and do not add per-task/current-change notes here.
-- **Verification scripts are expensive:** do not run every test/smoke/build script all the time (especially `pnpm run smoke:local`, full screenshot sweeps, release dry runs, and Rust builds). Reserve them for substantial changes or when the user asks; select the smallest relevant script for the change (targeted `node --test` / `pnpm run test`, targeted screenshot pages, or the relevant smoke from `README.md`).
+- **Project:** **Gegenschlag**, a private/friend-group desktop app for easier demo recording and CS2 economy estimations (owner `k0valik`).
+- **Old checkouts under `legacy/` and retired files under `archive/`** are read-only reference material, kept locally but git-ignored. Do not make the new repo depend on them.
+- **Planning/decisions:** [`docs/plan/README.md`](docs/plan/README.md) is the document map. Plan docs go to [`docs/plan/`](docs/plan/); TODOs go to [`GGSC_TODO.md`](GGSC_TODO.md) — TODO/task tracker (put TODOs here, not in this guide).
+- **ADRs are pointers for intended direction - read them when relevant**
+- **Run targeted verification for substantial changes.**
+- **MVP working style:** This is a pre-MVP/prototype; optimize for quick iteration and minimal ceremony. Do not add versioned policy flags, compatibility layers, deprecation shims, or keep worse legacy behavior/defaults as maintenance cruft "just in case" — replace it directly with the better current behavior. Do not maintain full Python parity mirrors for Rust code unless a specific validation needs them; Python can be used for prototyping scaffolding, Rust is the implementation.
+- **TODOs:** track follow-ups/tasks/TODOs in [`GGSC_TODO.md`](GGSC_TODO.md); keep this guide stable and do not add per-task/current-change notes here, you can link your own doc in the TODO just to keep track of them.
+- **Verification scripts:** do not run every test/smoke/build script all the time (especially `pnpm run smoke:local`, full screenshot sweeps, release dry runs, and Rust builds). Reserve them for substantial changes or when the user asks; select the smallest relevant script for the change (targeted `node --test` / `pnpm run test`, targeted screenshot pages, or the relevant smoke from `README.md`).
 - **Hard rules:**
-  - No backwards compatibility, no schema/data migrations, no deprecation shims. Clean new install identity (`Gegenschlag`).
-  - Keep the build graph unified: one root Cargo workspace (`Cargo.toml`, one lockfile eventually), one root pnpm package/lockfile. Remove nested workspaces/lockfiles for workspace members.
-  - Keep third-party licenses/notices (`LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.md`, `licenses/`, GSI MIT/Apache notices).
-  - No hidden network calls, credential exfiltration, or upstream auto-updates. Do not print/log tokens or credentials.
-  - Do not commit local/sandbox artifacts: `/demos/`, `*.dem`, `eval/`, `upstream/`, `prior-art/`, `.pi/` (except committed project-local `.pi/skills/`), `legacy/`, `node_modules/`, `target/`.
+  - No backwards compatibility, no schema/data migrations, no deprecation shims.
+  - Keep the build graph unified: one root Cargo workspace (`Cargo.toml`, one lockfile eventually), one root pnpm package/lockfile.
+  - Do not print/log tokens or credentials.
+  - Do not commit local/sandbox artifacts: `/demos/`, `*.dem`, `eval/`, `upstream/`, `prior-art/`, `legacy/`, `node_modules/`, `target/`.
 - **Platform target:** Windows and Linux parity everywhere except HLAE/CS2 recording (Windows-only; Linux package gates it). Highlight viewing, analysis, 2D/3D replay, preview, economy/GSI, OBS capture where feasible, and parser features must work on Linux. New Linux release package is required.
-- **Feature scope (recording / FragLight):**
-  - Keep: POV targeting, camera planner/inserts, preset effects, HUD modes, HLAE/CS2 orchestration, FFmpeg assembly.
-  - Dropped: skins, demo/skin rewriting, `source2-demo`, voice masks/voice-chat preview, music, Pixel world, FragLight native UI/site/promo.
-  - Deferred nice-to-haves: ReShade, bodycam/UE (archived under `archive/fraglight/`).
-  - `hud: "game"` + patched POV DLL: experimental artifact only (`resources/experimental/pov-game-hud/`); production path uses official upstream HLAE releases. Revisit later.
-- **Parsers:** `demoparser2` is canonical through `src/lib/parserAdapter.js` (the only JS seam that knows its raw names/fields). All JS callers must migrate behind it; prefer upstream published NAPI packages over rebuilding vendored `.node` binaries. `source2-demo` is dropped. `replay/` still uses `awpy` temporarily; replacing it is a later focused spike. `demo_lab`'s `replay/` is the base for the single unified 3D replay/preview crate; port useful FragLight `scene3d`/preview pieces later.
+- **Parsers:** `demoparser2` is canonical through `src/lib/parserAdapter.js` (the only JS seam that knows its raw names/fields). All JS callers must migrate behind it; prefer upstream published NAPI packages over rebuilding vendored `.node` binaries. `source2-demo` is dropped. `replay/` still uses `awpy`.
 - **Dependencies/distribution:**
-  - Prefer upstream published releases/packages; pin exact versions for each app release. No `latest` at runtime.
   - Compile-time deps: workspace dependency table + Cargo/pnpm lockfiles (target one version policy).
-  - Runtime external tools/assets (HLAE, FFmpeg, geometry, OBS, OCR/MNN, optional ReShade): one embedded release manifest + one Electron-main downloader/verifier/atomic installer under a single userData dependencies root. Sidecars must not own downloads/updates. Do not bundle these in the installer unless a feature requires it.
-  - OBS is managed as a pinned external release per platform (Windows + Ubuntu/Linux); invoked as an external GPL-2.0 process, never linked.
+  - Runtime external tools/assets (HLAE, FFmpeg, geometry, OBS, OCR/MNN): one embedded release manifest + one Electron-main downloader/verifier/atomic installer under a single userData dependencies root. Sidecars must not own downloads/updates. Do not bundle these in the installer unless a feature requires it.
+  - OBS is managed as a pinned external release per platform (Windows + Ubuntu/Linux); invoked as an external process, never linked.
 - **Code organization:** Keep Electron `src/main.js` and `src/renderer/app.js` as thin composition roots; put new logic in focused modules with explicit responsibilities and focused regression/characterization tests. Prefer behavior-level tests over brittle source slicing. Keep `docs/plan` up to date for substantial architecture changes.
 - **Localization / annotations:** The app is for a friend group that reads only modest English, and “Hunglish” (mixed Hungarian/English CS2 terms) is accepted; the bilingual catalog exists mainly to make longer explanations easier to read. Annotations/info markers are **not mandatory** for every metric or existing string: restrict new ones at most to UI/UX work and long or hard-to-interpret sentences. It is fine to drop further annotation work now—the core localization and annotation infrastructure is already in place.
-- **Reusable scripts/modules (do not rewrite heredoc parsers or ad-hoc analysis):** Read a script's header/`--help` and [`README.md`](README.md) commands before writing new tooling. The inherited module map is `legacy/demo_lab/fork_docs/architecture.md` (read-only reference; some inherited paths/names are stale). Reuse:
+- **Reusable scripts/modules (search scripts before reinventing):** Read a script's header/`--help` and [`README.md`](README.md) commands before writing new tooling. Reuse:
   - Validation/audits: `scripts/validate-local-corpus.js` (full corpus; expensive), `validate-aim-demo.js`, `validate-community-baseline.js`, `validate-clip-preview.js`, `validate-recording-demo.js`, `audit-parser-contract.js`, `audit-radars.js`, `check-clip-preview-map*.js`, `check-upstream-dependencies.js`.
   - Electron/UI: `scripts/smoke-ui.js`, `smoke-local.js` (expensive), `smoke-gegenschlag.js`, `smoke-dependencies-electron.js`, `smoke-economy-electron.js`, `economy-popout-smoke.js`, `screenshots.js`, `screenshots-recording.js`, `replay-shots.js`, `perf-bench.js`.
   - Highlights/handoff/build: `scripts/highlight-eval.js`, `highlight-inspect.js`, `highlight-tune.js`, `highlight-review-labels.js`, `export-editor-handoff.js`; `scripts/test.js`, `dist.js`, `release.js`, `recording-helper.js`, `recording-engine.js`, `node-vendor.js`, `pinned-download.js`.
