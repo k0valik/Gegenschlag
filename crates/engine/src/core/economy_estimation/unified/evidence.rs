@@ -880,12 +880,36 @@ fn safe_confidence(value: f32) -> f32 {
     }
 }
 
+/// Normalize a raw weapon/icon/demo/OCR label to the versioned rules key used
+/// by `RuleTable::kill_award`, bridging legacy parser aliases (`m4a1_s`,
+/// `usp_s`, `galil`, `dualberettas`, `c4`, ...) without touching vision code.
+pub(crate) fn canonical_claim_weapon_key(raw: &str) -> String {
+    let key = canonical_weapon_key(raw);
+    match key.as_str() {
+        "m4a1_s" => "m4a1_silencer".to_string(),
+        "usp_s" => "usp_silencer".to_string(),
+        "m4a4" => "m4a1".to_string(),
+        "dualberettas" | "dual_berettas" => "elite".to_string(),
+        "galil" | "galil_ar" => "galilar".to_string(),
+        "cz75_auto" => "cz75a".to_string(),
+        "c4" => "planted_c4".to_string(),
+        "incendiary" => "incgrenade".to_string(),
+        "desert_eagle" => "deagle".to_string(),
+        "glock18" => "glock".to_string(),
+        "mp5" => "mp5sd".to_string(),
+        "sg553" => "sg556".to_string(),
+        "high_explosive_grenade" => "hegrenade".to_string(),
+        "smoke_grenade" => "smokegrenade".to_string(),
+        _ => key,
+    }
+}
+
 fn build_weapon_claim(raw: Option<String>, icon_confidence: Option<f32>) -> Option<WeaponClaim> {
     let raw = raw
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
     let canonical = raw.as_deref().and_then(|value| {
-        let key = canonical_weapon_key(value);
+        let key = canonical_claim_weapon_key(value);
         if key.is_empty() {
             None
         } else {

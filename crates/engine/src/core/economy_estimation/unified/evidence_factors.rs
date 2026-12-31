@@ -19,8 +19,10 @@
 //!
 //! Missing kill evidence is never converted into survival/save evidence.
 
-use super::evidence::{ClaimTimeWindow, EvidenceConflict, EvidenceView, KillClaim};
-use crate::core::rules::{canonical_weapon_key, RuleTable, Side};
+use super::evidence::{
+    canonical_claim_weapon_key, ClaimTimeWindow, EvidenceConflict, EvidenceView, KillClaim,
+};
+use crate::core::rules::{RuleTable, Side};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -398,7 +400,7 @@ fn build_claim_factor(
             .canonical
             .as_deref()
             .or(weapon.raw.as_deref())
-            .map(canonical_weapon_key)
+            .map(canonical_claim_weapon_key)
             .filter(|key| !key.is_empty())
     });
     let weapon_raw = claim.weapon.as_ref().and_then(|weapon| weapon.raw.clone());
@@ -418,21 +420,30 @@ fn build_claim_factor(
         .unwrap_or_default();
     let world_weapon = matches!(
         weapon_canonical.as_deref(),
-        Some("world") | Some("worldent") | Some("planted_c4")
+        Some("world") | Some("worldent") | Some("planted_c4") | Some("c4")
     );
+    let weapon_recognized = weapon_canonical
+        .as_deref()
+        .map(|key| {
+            rules.kill_award(key, false) != 0 || rules.kill_award_overrides.contains_key(key)
+        })
+        .unwrap_or(false);
     let weapon_known = claim.weapon.is_some()
         && !weapon_match_key.is_empty()
         && !world_weapon
-        && !weapon_ambiguous;
+        && !weapon_ambiguous
+        && weapon_recognized;
 
-    let is_teamkill = claim.teamkill.unwrap_or_else(|| {
-        !suicide
-            && match (killer_side, victim_side) {
-                (Some(killer), Some(victim)) => killer == victim,
-                _ => false,
-            }
-    });
-
+    let teamkill_status = if let Some(flag) = claim.teamkill {
+        Some(flag)
+    } else if suicide {
+        Some(false)
+    } else {
+        match (killer_side, victim_side) {
+            (Some(killer), Some(victim)) => Some(killer == victim),
+            _ => None,
+        }
+    };
     let killer_weapon_use = if claim.weapon.is_some() && !suicide && !world_weapon {
         Some(KillerWeaponUseFactor {
             killer_identity_key: killer_identity_key.clone(),
@@ -467,7 +478,7 @@ fn build_claim_factor(
         weapon_known,
         suicide,
         world_weapon,
-        is_teamkill,
+        teamkill_status,
         rules,
     );
 
@@ -513,7 +524,7 @@ fn build_claim_factor(
         victim_identity_key,
         killer_side,
         victim_side,
-        teamkill: Some(is_teamkill),
+        teamkill: teamkill_status,
         suicide: Some(suicide),
         conflicted,
         conflict_kinds,
@@ -542,9 +553,10 @@ fn derive_kill_reward(
     weapon_known: bool,
     suicide: bool,
     world_weapon: bool,
-    is_teamkill: bool,
+    teamkill_status: Option<bool>,
     rules: &RuleTable,
 ) -> KillRewardFactor {
+    let is_teamkill = teamkill_status == Some(true);
     if suicide || world_weapon {
         return KillRewardFactor {
             status: KillRewardStatus::NotApplicable,
@@ -567,7 +579,7 @@ fn derive_kill_reward(
         };
     }
     let killer_resolved = killer_identity_key.is_some() && !claim.killer.ambiguous;
-    if is_teamkill {
+    if teamkill_status == Some(true) {
         if !killer_resolved {
             return KillRewardFactor {
                 status: KillRewardStatus::Unknown,
@@ -605,6 +617,15 @@ fn derive_kill_reward(
             weapon_key: None,
             is_teamkill: false,
             reason: "weapon class unknown/ambiguous; kill reward class uncertain".to_string(),
+        };
+    }
+    if teamkill_status.is_none() {
+        return KillRewardFactor {
+            status: KillRewardStatus::Unknown,
+            amount: None,
+            weapon_key: None,
+            is_teamkill: false,
+            reason: "teamkill/side relation unknown; kill reward cannot be distinguished from teamkill penalty".to_string(),
         };
     }
     let canonical = weapon_canonical.unwrap_or("");
@@ -933,5 +954,86 @@ mod tests {
             .kill_reward
             .reason
             .contains("assists never receive kill reward"));
+    }
+
+    #[test]
+    fn missing_side_relation_with_known_weapon_withholds_normal_reward() {
+        let mut kill = resolved_kill("id-k", Side::CT, "id-v", Side::T, "ak47");
+        kill.attacker_side = None;
+        kill.victim_side = None;
+        kill.teamkill = None;
+        let factors = factors_for_round(11, 3000, vec![kill], &[]);
+        let claim = &factors.claims[0];
+        assert_eq!(claim.teamkill, None);
+        assert_eq!(claim.suicide, Some(false));
+        let weapon = claim.killer_weapon_use.as_ref().expect("weapon use");
+        assert_eq!(weapon.weapon_canonical.as_deref(), Some("ak47"));
+        assert!(weapon.weapon_known);
+        assert_eq!(claim.kill_reward.status, KillRewardStatus::Unknown);
+        assert_eq!(claim.kill_reward.amount, None);
+        assert!(claim
+            .kill_reward
+            .reason
+            .contains("teamkill/side relation unknown"));
+        assert!(claim.unknowns.iter().any(|u| u == "kill_reward_unknown"));
+        assert_eq!(factors.kill_reward_by_killer.len(), 0);
+        assert_eq!(factors.unknown_kill_reward_claim_ids.len(), 1);
+    }
+
+    #[test]
+    fn legacy_parser_weapon_aliases_resolve_to_versioned_rule_classes() {
+        let cases = [
+            ("weapon_m4a1_s", "m4a1_silencer", 300),
+            ("weapon_usp_s", "usp_silencer", 300),
+            ("weapon_m4a4", "m4a1", 300),
+            ("weapon_galil", "galilar", 300),
+            ("weapon_dualberettas", "elite", 300),
+            ("weapon_cz75_auto", "cz75a", 300),
+            ("weapon_incendiary", "incgrenade", 300),
+        ];
+        for (round, (raw, expected_key, expected_award)) in cases.into_iter().enumerate() {
+            let round = 20 + round as u32;
+            let kill = resolved_kill("id-k", Side::CT, "id-v", Side::T, raw);
+            let factors = factors_for_round(round, 3000, vec![kill], &[]);
+            let claim = &factors.claims[0];
+            let weapon = claim.killer_weapon_use.as_ref().expect("weapon use");
+            assert_eq!(
+                weapon.weapon_canonical.as_deref(),
+                Some(expected_key),
+                "alias {raw}"
+            );
+            assert!(weapon.weapon_known, "alias {raw}");
+            assert_eq!(claim.kill_reward.status, KillRewardStatus::Known, "{raw}");
+            assert_eq!(claim.kill_reward.amount, Some(expected_award), "{raw}");
+            assert_eq!(
+                claim.kill_reward.weapon_key.as_deref(),
+                Some(expected_key),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_named_weapon_and_bomb_alias_are_not_forced_to_known_zero_reward() {
+        let unknown_weapon =
+            resolved_kill("id-k", Side::CT, "id-v", Side::T, "weapon_unknown_future");
+        let factors = factors_for_round(30, 3000, vec![unknown_weapon], &[]);
+        let claim = &factors.claims[0];
+        let weapon = claim.killer_weapon_use.as_ref().expect("weapon use");
+        assert_eq!(weapon.weapon_canonical.as_deref(), Some("unknown_future"));
+        assert!(!weapon.weapon_known);
+        assert_eq!(claim.kill_reward.status, KillRewardStatus::Unknown);
+        assert_eq!(claim.kill_reward.amount, None);
+        assert_eq!(claim.kill_reward.weapon_key, None);
+        assert!(factors.kill_reward_by_killer.is_empty());
+        assert_eq!(factors.unknown_kill_reward_claim_ids.len(), 1);
+
+        let bomb = resolved_kill("id-k", Side::CT, "id-v", Side::T, "weapon_c4");
+        let factors = factors_for_round(31, 3000, vec![bomb], &[]);
+        let claim = &factors.claims[0];
+        assert!(claim.killer_weapon_use.is_none());
+        assert_eq!(claim.kill_reward.status, KillRewardStatus::NotApplicable);
+        assert!(factors.kill_reward_by_killer.is_empty());
+        assert!(factors.unknown_kill_reward_claim_ids.is_empty());
     }
 }
