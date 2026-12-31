@@ -12,7 +12,7 @@ pub mod assembler;
 pub mod band;
 pub mod coherence;
 pub mod contract;
-
+pub mod evidence;
 pub use assembler::{assemble_unified_baseline, unknown_posture_for, UnifiedAssembleInput};
 pub use band::{
     derive_posture_from_metric, derive_subject_posture, CapabilityThresholds, PosturePolicy,
@@ -23,4 +23,9 @@ pub use contract::{
     UnifiedVersions, POSTURE_CANNOT_BUY, POSTURE_COULD_BUY, POSTURE_HAS_TO_FORCE, POSTURE_UNKNOWN,
     UNIFIED_BAND_POLICY_VERSION, UNIFIED_BASELINE_METHOD, UNIFIED_CONTRACT_VERSION,
     UNIFIED_ESTIMATOR_VERSION,
+};
+pub use evidence::{
+    ClaimActor, ClaimIdentityCandidate, ClaimTimeWindow, EvidenceCompileError, EvidenceCompiler,
+    EvidenceConflict, EvidenceCoverage, EvidenceRoundContext, EvidenceSourceInfo, EvidenceView,
+    KillClaim, WeaponClaim, EVIDENCE_COMPILER_VERSION, EVIDENCE_CONTRACT_VERSION,
 };

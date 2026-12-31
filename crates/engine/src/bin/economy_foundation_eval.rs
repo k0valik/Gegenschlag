@@ -292,6 +292,7 @@ fn kills_for(record: &ObsRecord) -> Vec<KillObservation> {
             suicide: Some(kill.suicide),
             source: Source::Vision,
             confidence: 1.0,
+            ..Default::default()
         })
         .collect()
 }
@@ -355,6 +356,7 @@ fn build_frame(record: &ObsRecord, mode: &str) -> RoundObservationSnapshot {
                 spent: None,
                 source: Source::Vision,
                 confidence: 0.95,
+                ..Default::default()
             });
         }
     }
@@ -389,6 +391,7 @@ fn build_frame(record: &ObsRecord, mode: &str) -> RoundObservationSnapshot {
                 spent: None,
                 source: Source::Vision,
                 confidence: 1.0,
+                ..Default::default()
             });
         }
     }

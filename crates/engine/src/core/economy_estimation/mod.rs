@@ -51,10 +51,11 @@ pub use interval_calibration::{
 };
 pub use observations::{
     adapt_vision_batch, BombObservation, EconomyObservation, EconomyObservationBatch, IngestReport,
-    KillObservation, NameMentionObservation, ObservationConflict, ObservationError,
-    ObservationIngestConfig, ObservationLedger, ObservationRejectReason, ObservationRejection,
-    ObservationSummary, PlayerMatchStats, PlayerStateObservation, PublicContextObservation,
-    RosterObservation, RoundObservationSnapshot, RoundOutcomeObservation, ScoreboardRowObservation,
+    KillAssisterObservation, KillObservation, NameMentionObservation, ObservationConflict,
+    ObservationError, ObservationIngestConfig, ObservationLedger, ObservationRejectReason,
+    ObservationRejection, ObservationSummary, PlayerMatchStats, PlayerStateObservation,
+    PublicContextObservation, RosterObservation, RoundObservationSnapshot, RoundOutcomeObservation,
+    ScoreboardRowObservation,
 };
 pub use outcome_model::{
     FutureOutcomeContext, FutureOutcomeModel, FutureOutcomeProbabilities, LogisticModel,

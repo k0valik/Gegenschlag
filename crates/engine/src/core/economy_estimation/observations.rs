@@ -299,12 +299,27 @@ pub struct ScoreboardRowObservation {
     /// Optional freeze-time spend (`pre_buy - post_buy`) when observed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spent: Option<i32>,
+    /// Observation/capture timestamp (epoch ms) for causal claim timing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_at_ms: Option<u64>,
     /// Record provenance source.
     #[serde(default)]
     pub source: Source,
     /// Record confidence score `0..=1`.
     #[serde(default)]
     pub confidence: f32,
+}
+
+/// One kill assister observation preserved separately from the killer.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct KillAssisterObservation {
+    /// Assister identity key when unambiguous.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_id: Option<String>,
+    /// Assister display name as observed/matched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// Kill observation (killfeed/evidence/GSI/manual).
@@ -347,6 +362,31 @@ pub struct KillObservation {
     /// Suicide/world kill flag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suicide: Option<bool>,
+    /// Observation/capture timestamp (epoch ms) used for causal filtering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_at_ms: Option<u64>,
+    /// Source frame id when available (audit/dedup provenance).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_frame_id: Option<u64>,
+    /// Observation phase/moment label (`freeze_end`/`live`/`over`/...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moment: Option<String>,
+    /// All observed assisters (separate from killer; never collapsed into them).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assists: Vec<KillAssisterObservation>,
+    /// Observed modifier flags (e.g. `headshot`, `penetration`, `blinded`,
+    /// `through_smoke`); absent key means unknown/not observed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub modifier_flags: BTreeMap<String, bool>,
+    /// Weapon icon/template match confidence when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weapon_icon_confidence: Option<f32>,
+    /// Raw OCR/text provenance for the row when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_text: Option<String>,
+    /// Optional per-field source confidence overrides (keys e.g. `weapon`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub field_confidence: BTreeMap<String, f32>,
     /// Record provenance source.
     #[serde(default)]
     pub source: Source,
@@ -2280,6 +2320,7 @@ impl ObservationLedger {
             weapons: row.weapons.clone(),
             pre_buy_money: row.pre_buy_money,
             spent: row.spent,
+            observed_at_ms: row.observed_at_ms.or(Some(batch.observed_at_ms)),
             source,
             confidence,
         };
@@ -2534,6 +2575,14 @@ impl ObservationLedger {
                 })
             },
             suicide: if suicide { Some(true) } else { kill.suicide },
+            observed_at_ms: kill.observed_at_ms.or(Some(batch.observed_at_ms)),
+            observed_frame_id: kill.observed_frame_id,
+            moment: kill.moment.clone().or_else(|| Some(batch.moment.clone())),
+            assists: kill.assists.clone(),
+            modifier_flags: kill.modifier_flags.clone(),
+            weapon_icon_confidence: kill.weapon_icon_confidence,
+            raw_text: kill.raw_text.clone(),
+            field_confidence: kill.field_confidence.clone(),
             source,
             confidence,
         });
@@ -2938,6 +2987,7 @@ fn row_from_legacy(row: &LegacyScoreboardRow, source: Source) -> ScoreboardRowOb
         weapons: Vec::new(),
         pre_buy_money: None,
         spent: None,
+        observed_at_ms: None,
         source,
         confidence: row.confidence.unwrap_or(0.85),
     }
@@ -2989,6 +3039,7 @@ fn kill_from_legacy(kill: &KillEventObservation) -> KillObservation {
         suicide: kill.suicide,
         source: Source::Gsi,
         confidence: kill.confidence.unwrap_or(1.0),
+        ..Default::default()
     }
 }
 
@@ -3011,20 +3062,63 @@ pub fn adapt_vision_batch(
                 weapon,
                 headshot,
                 confidence,
+                assists,
                 killer_identity_key,
                 victim_identity_key,
-                ..
-            } => observations.push(EconomyObservation::Kill(KillObservation {
-                attacker_id: killer_identity_key.clone(),
-                attacker_name: killer.clone(),
-                victim_id: victim_identity_key.clone(),
-                victim_name: victim.clone(),
-                weapon: weapon.clone(),
-                headshot: *headshot,
-                source: Source::Vision,
-                confidence: *confidence,
-                ..Default::default()
-            })),
+                assist_identity_keys,
+                penetration,
+                blinded,
+                weapon_icon_confidence,
+                raw_text,
+            } => {
+                let assist_count = assists.len().max(assist_identity_keys.len());
+                let assist_list: Vec<KillAssisterObservation> = (0..assist_count)
+                    .map(|idx| KillAssisterObservation {
+                        player_id: assist_identity_keys.get(idx).cloned(),
+                        name: assists.get(idx).cloned(),
+                    })
+                    .collect();
+                let mut modifier_flags = BTreeMap::new();
+                if let Some(value) = headshot {
+                    modifier_flags.insert("headshot".to_string(), *value);
+                }
+                if let Some(value) = penetration {
+                    modifier_flags.insert("penetration".to_string(), *value);
+                }
+                if let Some(value) = blinded {
+                    modifier_flags.insert("blinded".to_string(), *value);
+                }
+                let mut field_confidence = BTreeMap::new();
+                if let Some(value) = weapon_icon_confidence {
+                    field_confidence.insert("weapon".to_string(), *value);
+                }
+                let observed_at_ms = Some(
+                    batch
+                        .frame
+                        .as_ref()
+                        .map(|frame| frame.captured_at_ms)
+                        .unwrap_or(batch.observed_at_ms),
+                );
+                observations.push(EconomyObservation::Kill(KillObservation {
+                    attacker_id: killer_identity_key.clone(),
+                    attacker_name: killer.clone(),
+                    victim_id: victim_identity_key.clone(),
+                    victim_name: victim.clone(),
+                    weapon: weapon.clone(),
+                    headshot: *headshot,
+                    observed_at_ms,
+                    observed_frame_id: batch.frame.as_ref().map(|frame| frame.id),
+                    moment: Some(moment.to_string()),
+                    assists: assist_list,
+                    modifier_flags,
+                    weapon_icon_confidence: *weapon_icon_confidence,
+                    raw_text: raw_text.clone(),
+                    field_confidence,
+                    source: Source::Vision,
+                    confidence: *confidence,
+                    ..Default::default()
+                }))
+            }
             VisionObservation::ScoreboardRow {
                 steamid_or_name,
                 side,
@@ -3034,11 +3128,11 @@ pub fn adapt_vision_batch(
                 equipment_value,
                 confidence,
                 assists,
+                hs_percent: _,
                 damage,
                 alive,
                 identity_key,
                 canonical_name,
-                ..
             } => observations.push(EconomyObservation::ScoreboardRow(
                 ScoreboardRowObservation {
                     moment: Some(moment.to_string()),
@@ -3054,6 +3148,13 @@ pub fn adapt_vision_batch(
                     money: *money,
                     equipment_value: *equipment_value,
                     alive: *alive,
+                    observed_at_ms: Some(
+                        batch
+                            .frame
+                            .as_ref()
+                            .map(|frame| frame.captured_at_ms)
+                            .unwrap_or(batch.observed_at_ms),
+                    ),
                     source: Source::Vision,
                     confidence: *confidence,
                     ..Default::default()
