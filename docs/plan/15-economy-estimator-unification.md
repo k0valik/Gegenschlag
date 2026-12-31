@@ -1,8 +1,8 @@
 # 15 — Unified team + player economy estimator (implementation plan)
 
-Status: **planning draft + narrow starting stages implemented** (2026-12-31; evidence compiler and
-kill-evidence factor/diagnostics slice uncommitted). This plan
-implements the direction in
+Status: **planning draft + narrow starting stages implemented** (2026-12-31; committed in
+`d819ae4`, `621280d`, `ee1ec83`, `5884bd9`, `7278d7d`; unified eval harness in progress,
+not production-wired). This plan implements the direction in
 [EXTENSIBLE-010](../adr/EXTENSIBLE-010-unified-player-and-team-economy-estimation.md) (updated
 commit `3bc1595`) and [`docs/plan/13-live-economy-companion.md`](13-live-economy-companion.md)
 without deleting the existing estimators or locking a wire schema. A narrow, testable first slice
@@ -1275,7 +1275,8 @@ for that updated text:
 
 ---
 
-*End of plan draft. All changes (this plan + narrow `unified/` implementation) are uncommitted for
-parent review; no other files including vision/killfeed work were touched. Next step is parent
-review of contract/band semantics/open questions in §6.6 and assigning remaining Wave-1/2 agents
-(A/C and B-shadow, then D/E/F/G).*
+*End of plan draft. This plan and the narrow `unified/` slices are committed (`d819ae4`,
+`621280d`, `ee1ec83`, `5884bd9`, `7278d7d`); the unified eval harness and further Wave-1/2 agents
+(evidence→joint/band wiring, shadow adapter, mixture/joint ensemble, scoreboard bracket
+constraints, calibration) remain. Contract/band semantics/open questions in §6.6 still need
+parent/product review before production routing.*

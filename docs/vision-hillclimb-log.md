@@ -1,13 +1,15 @@
 # Vision/OCR Hillclimb Workbook
 
 **Status:** active experiment log (ongoing; not locked architecture).
+**Last updated:** 2026-12-31 (after Stage 1/2/3 vision/OCR ports + unified economy scaffolding).
 **Purpose:** keep the incremental vision/OCR hillclimbing run recoverable across agent
 compactions/sessions — what was built, measured, rejected, and what comes next.
 
 This is an **operational log**, not an ADR or schema. Architecture/edge-case reasoning lives in
-[`docs/adr/README.md`](adr/README.md) (EXTENSIBLE-001..009). Keep raw demos, captures, crops,
-player identifiers and eval outputs local/gitignored; only code, docs, synthetic fixtures and
-aggregate metrics belong in git.
+[`docs/adr/README.md`](adr/README.md) (EXTENSIBLE-001..010), and the unified economy plan lives in
+[`docs/plan/15-economy-estimator-unification.md`](plan/15-economy-estimator-unification.md). Keep
+raw demos, captures, crops, player identifiers and eval outputs local/gitignored; only code,
+docs, synthetic fixtures and aggregate metrics belong in git.
 
 ## Working rules for this hillclimb
 
@@ -24,6 +26,14 @@ aggregate metrics belong in git.
   repos synced via git; raw eval outputs can move via `rsync` when needed.
 - Don't look at/execute the quarantined `prior-art/ocr-rs-unvetted` checkout. The vetted copy is
   at `prior-art/ocr-rs` (commit `664a945...`, upstream `zibo-chen/ocr-rs`, models included).
+- **Production/live sidecar convention:** normal operation processes frames/observations in memory
+  and passes events/state over the engine protocol (stdio/socket/IPC); it must NOT create hundreds
+  of JSONL/debug artifacts on users' PCs. JSONL/PNG/debug dumps are offline eval/parity tooling or
+  explicit opt-in bounded local debug only (same rule as the OBS frame-retention TODO).
+- No Valve-derived assets or derived template pixels in git. Icon extraction/cache outputs live in
+  local ignored `eval/vision/icons*` and are regenerated from the installed CS2 VPK; committed
+  code/schema/taxonomy/synthetic tests only. Raw player names/SteamIDs/crops/eval outputs also stay
+  ignored/local.
 
 ## Environment / model facts
 
@@ -38,6 +48,88 @@ aggregate metrics belong in git.
 - The old laptop passes quick + full golden validation; validate script pins/hashes verified.
 - First run/bootstrapping details and model comparison live in
   `crates/engine/docs/ocr-inference-validation.md` (paths updated for monorepo).
+
+## Current status snapshot — 2026-12-31
+
+### Stage status at a glance
+
+| Area | State | Key commits |
+| --- | --- | --- |
+| Stage 0 OCR bootstrap, path repair, security vetting, corpus, demo ground truth, benchmark | **Done** | `bc90e7b`, `6613430`, `42ce29a`, `7bcdf12`, `e762ce2`, `80a7625` |
+| Stage 1A killfeed presence/change + row bands (Python + Rust port/parity) | **Done & verified** | `24ac222`, `3a13096` |
+| Stage 2A local VPK/SVG icon extraction/normalization/cache (Python + Rust) | **Done & verified** | `fb6dfa0`, `44387d6`, `4a6dccb` |
+| Stage 2A role/icon segmentation (Python + Rust) | **Done & verified** | `fb6dfa0`, `44387d6`, `4a6dccb` |
+| Combined Stage 1→2 Rust pipeline + template provider seam + trace | **Done (eval/CLI), runtime capture wiring deferred** | `3a13096` |
+| Stage 2B name-strip OCR/cache planner (Rust) + eval harness (Python) | **Implemented; real probe validation run in progress** | `dde6854`, `b1e64d3` |
+| Stage 3 scoreboard pixel detector + parser + OCR scan (Python + Rust) | **Done & verified** | `cb2c9d4`, `98bcbaf`, `d312145`, `e775739`, `4e0bd8a` |
+| Per-stage semantic eval / Rust parity / trace-replay harness | **Implemented for scoreboard, Stage 1/2 killfeed, OCR planner, icon extraction** | `4e0bd8a`, `c57ac4c`, `3a13096`, `4a6dccb` |
+| Unified economy contract/assembler + causal kill evidence/factors + segmentation→evidence adapter | **Implemented additive slices; not live-wired** | `d819ae4`, `621280d`, `ee1ec83`, `5884bd9`, `7278d7d` |
+| Economy unified eval/coherence/calibration harness | **In progress (parallel agent)** | pending |
+
+### Measured results (local corpus; aggregate/semantic checks, not universal truth)
+
+- **Local data:** 460 real 1280×720 frames from 2 capture sessions (inferno/nuke), 21 local demos
+  (4 linked to capture sessions), 18 synthetic GSI sessions, 227 segmented Stage 1 row strips.
+  Corpus is small/single-resolution; metrics are sanity/semantic checks, not claims of universal
+  accuracy or ground truth.
+- **Stage 1A (Python & Rust):** 460 ROI crops; presence labels TP=49 FP=0 TN=66 FN=3
+  (P=1.000, R=0.942, F1=0.970; high-confidence subset 1.000/1.000); row count exact 113/118,
+  ±1 118/118; 66/66 candidate representatives, 84.5% avoidance; 227/227 candidate row strips.
+  Rust port parity: **460/460 frames exact, 233/233 rows exact, 0 numeric/semantic/temporal
+  mismatches**, deterministic repeat; fixed decimal half-boundary rounding bug. Rust eval ~13.4 ms/
+  frame incl. spawn vs Python ~36.6 ms (debug single-image mode).
+- **Stage 2 icons:** Python extractor 111 `.vsvg_c` templates (0 failures, 3 empty SVG
+  placeholders skipped); taxonomy raw id vs semantic class (25 knife variants → `knife` class;
+  shotguns distinct; modifiers/assist markers/death indicators separate; reward amounts null).
+  Rust extraction/cache (VPK v1/v2 reader, SVG rasterizer, stored-deflate PNG writer) produces 111
+  templates/888 PNGs, `icon-check` valid, taxonomy/class counts exact; Rust↔Python pixel parity
+  **0 differing files/channels**, metadata diffs 0 (except extra Rust `cacheKey`/encoding/time).
+  Cache keyed by game build/VPK SHA-256/extractor/normalizer/taxonomy/canonical height.
+- **Stage 2 segmentation:** 227 rows: `normal_kill` 143, `assisted_kill` 75,
+  `victim_only_environment` 6, `killer_only_incomplete` 2, `victim_only_unattributed` 1;
+  roles killer 220 / assister 75 / victim 225; ambiguous 30; unknown icon 1; no real
+  `assistCount==2` rows (multi-assister vector supported synthetically). Python self-tests 51;
+  Rust core vs fresh Python reference **227/227 rows exact, 0 semantic/numeric/invariant
+  mismatches**, deterministic repeat. Local combined Stage 1→2 smoke 8 frames / 11 rows exact
+  with 107 matchable local templates (full 227-row combined CLI parity still a follow-up).
+- **Stage 2B OCR planning/harness:** `killfeed_ocr_eval.py` self-test 33; Rust `killfeed_ocr`
+  planner/cache/raw-OCR parser 23 tests; semantic harness 18 checks; local geometry match 504/504
+  strips (multiple assisters preserved), mock raw-cache replay 435 records / 0 pending. Real
+  PP-OCRv6 run on actual name strips (vetted laptop probe) is **in progress**; no real OCR
+  accuracy/CER numbers claimed here yet.
+- **Stage 3 scoreboard:** pixel detector Python labels 20/20 positive, 0 FP, 95.7% skip; Rust
+  parity 0 presence/level/page/overlay mismatches, 460 crops 11,100 invariants/0 failures; parser
+  medium OCR scan: 20/20 complete 10-row frames, 179/180 named rows resolved, team scores corrected
+  on all 20 positives (medium default, small/tiny selectable; one frame-1357 OCR tradeoff).
+- **Rust parity/trace harnesses:** `rust_parity.py`, `killfeed_parity.py`, `icon_extract_parity.py`,
+  `killfeed_detect_parity.py`, `parity_trace.py`; versioned local-only trace bundle/replay
+  skeleton with cached-OCR replay and tamper checks; Python is diagnostic reference, not oracle.
+- **Economy scaffolding (not live-wired):** ADR-010 + plan 15; `unified/` contract/band/coherence/
+  baseline assembler; causal evidence compiler + kill factors; fixture verification 18 demos /
+  361 rounds / 2,673 kills found/fixed 3 reward/alias/side bugs, 0 reward/death mismatches;
+  segmentation→evidence adapter parsed/ingested 227/227 real rows (all identity/side/reward stay
+  unknown without OCR/roster/side overlays). Existing estimator behavior/ledger unchanged; the
+  hard-selection `AdaptivePolicy` is still old live behavior until unified routing is implemented.
+- **Production convention:** no JSONL/debug artifacts generated by normal live sidecar; harnesses
+  write only to explicit ignored eval/tmp paths with bounded retention.
+
+### Immediate remaining work
+
+1. **Stage 2 real OCR validation (in progress):** adapt real name strips to the OCR harness, run
+   vetted laptop probe/models (medium/small), measure exact/CER/cache reduction/limits; no raw
+   names committed.
+2. **Economy unified eval harness (in progress):** reusable/extensible team+player coherence,
+   band/calibration, cache/resume harness for small corpus and scaling toward ~200 demos.
+3. **Stage 2/vision runtime follow-ups:** full 227-row combined CLI parity, temporal state loop /
+   capture/ROI resolution calibration, runtime provider key/cache lookup, general PNG/cache format
+   compatibility if needed; no production UI/engine wiring yet.
+4. **Unified economy next slices:** scoreboard snapshot/bracket constraints; wire compiled kill
+   factors into joint/band posterior (currently diagnostics); shadow adapter/opt-in protocol;
+   replace hard arm selection with soft mixture/joint posterior behind flag; offline calibration.
+5. **Security/provenance before distribution:** upstream model URLs/notices, MNN/prebuilt/license
+   follow-ups from vetting report; no hidden network/downloads.
+
+---
 
 ## Stage 0 — foundations (complete)
 
@@ -114,17 +206,27 @@ spans both sessions, rounds, live/freezetime/over, scoreboard candidates, dark a
   load. A persistent worker/name-strip path should be faster per crop; actual live pipeline is
   not intended to OCR every frame.
 
-## Stage 1A — killfeed pixel detector/row segmentation (in progress at last update)
+## Stage 1A — killfeed pixel detector/row segmentation (complete; Python + Rust)
 
-Scope (delegated subagent, no OCR/network):
-- Input: 460 Stage-0 killfeed ROI crops + `frames.jsonl`/`representatives.jsonl`, plus optional
-  demo context; output under ignored `eval/vision/killfeed-detector/`.
-- Goals: cheap presence/change score, row-band/row-candidate segmentation with fingerprints,
-  row strip crops for Stage 2, visual seed labels and evaluation (presence precision/recall,
-  row-count accuracy, frame reduction), deterministic `--self-test`.
-- Extra self-check instruction: render debug overlays/contact sheets (presence/change/row
-  bounds drawn) and visually inspect them against real crops before reporting.
-- Status: awaiting completion result; record outcome/metrics here when done.
+Tool: `crates/engine/scripts/vision/killfeed_detector.py` (Pillow+stdlib, no OCR/network) +
+committed Rust port `crates/engine/src/core/vision/killfeed_detector.rs` and combined pipeline
+`killfeed_pipeline.rs` (`24ac222`, `3a13096`).
+
+- Input: Stage-0 killfeed ROI crops; outputs per-frame presence/change score/confidence, row
+  bands/fingerprints/signatures/quality, candidate groups and row-strip crops. Local ignored
+  outputs under `eval/vision/killfeed-detector/` and parity reports under
+  `eval/vision/killfeed-parity/detection-rust/`.
+- Python corpus result: TP=49 FP=0 TN=66 FN=3 (P=1.000/R=0.942/F1=0.970; high-confidence
+  subset 1.000), row count exact 113/118 (±1 118/118), 66 candidates (~84.5% avoidance),
+  227 saved row strips, ~36.6 ms/frame on old validation CPU.
+- Rust (`killfeed_detect_parity.py`, `gegenschlag-vision killfeed-detect`): **460/460 frames
+  exact, 233/233 rows exact, 0 numeric/semantic/temporal mismatches**, deterministic repeat,
+  fixed decimal rounding bug; ~13.4 ms/frame incl. process spawn in debug single-image mode.
+- Combined Stage 1→2 CLI/pipeline (`killfeed-stage1-2`, `killfeed_pipeline.rs`): crops rows and
+  feeds Rust Stage 2; local 8-frame/11-row smoke matched Python Stage 2 exactly with 107 local
+  matchable templates. Runtime temporal state loop and full 227-row combined CLI parity remain
+  follow-ups; pure temporal helpers are unit-tested/corpus-validated.
+- Raw captures/row strips/eval outputs stay local/gitignored; no OCR/network in Stage 1A.
 
 ## Reusable commands
 
@@ -151,6 +253,56 @@ crates/engine/scripts/ocr/validate-ocr.sh
 python3 crates/engine/scripts/vision/ocr_sustained_bench.py \
   --counts small=40,medium=10,tiny=8 --threads 2 --min-conf 0.15 \
   --out-dir eval/vision/ocr-sustained
+
+# Stage 1A killfeed detector (Python; local ignored outputs)
+python3 crates/engine/scripts/vision/killfeed_detector.py --self-test
+python3 crates/engine/scripts/vision/killfeed_detector.py \
+  --corpus eval/vision/corpus --output eval/vision/killfeed-detector \
+  --save-row-strips --write-debug
+
+# Stage 2 local icons/segmentation (Python; local ignored outputs)
+python3 crates/engine/scripts/vision/extract_killfeed_icons.py --self-test
+python3 crates/engine/scripts/vision/extract_killfeed_icons.py \
+  --game-dir "/home/k0valik/snap/steam/common/.local/share/Steam/steamapps/common/Counter-Strike Global Offensive/game" \
+  --output eval/vision/icons/cs2-2000955
+python3 crates/engine/scripts/vision/killfeed_segment.py --self-test
+python3 crates/engine/scripts/vision/killfeed_segment.py \
+  --manifest eval/vision/icons/cs2-2000955/manifest.json \
+  --rows-dir eval/vision/killfeed-detector/rows \
+  --frames eval/vision/killfeed-detector/frames.jsonl \
+  --source-frames eval/vision/corpus/frames.jsonl \
+  --output eval/vision/killfeed-segmentation --write-debug --save-name-strips
+
+# Stage 2B OCR harness (mock/self-test; real probe command in its header/handover)
+python3 crates/engine/scripts/vision/killfeed_ocr_eval.py --self-test
+python3 crates/engine/scripts/vision/ocr_sustained_bench.py --help
+
+# Stage 3 scoreboard detector/OCR scan
+python3 crates/engine/scripts/vision/scoreboard_detector.py --self-test
+python3 crates/engine/scripts/vision/scoreboard_scan.py --self-test
+
+# Rust semantic parity/eval harnesses (local ignored outputs; Python is diagnostic not oracle)
+python3 crates/engine/scripts/vision/rust_parity.py --self-test
+python3 crates/engine/scripts/vision/killfeed_detect_parity.py --self-test
+python3 crates/engine/scripts/vision/killfeed_parity.py --self-test
+python3 crates/engine/scripts/vision/icon_extract_parity.py --self-test
+python3 crates/engine/scripts/vision/parity_trace.py --self-test
+
+# Rust library/CLI checks (targeted; local fast PC builds)
+cargo test --locked -p gegenschlag-engine --lib core::vision
+cargo test --locked -p gegenschlag-engine --test killfeed_detect_cli \
+  --test killfeed_stage1_2_cli --test killfeed_segment_cli --test icon_extract_cli \
+  --test killfeed_ocr_cli --test scoreboard_detect_cli --test vision_cli
+
+# Rust CLI eval seams (raw pixels; see --help for JSON envelopes)
+./target/debug/gegenschlag-vision scoreboard-detect --help
+./target/debug/gegenschlag-vision killfeed-detect --help
+./target/debug/gegenschlag-vision killfeed-segment --help
+./target/debug/gegenschlag-vision killfeed-stage1-2 --help
+./target/debug/gegenschlag-vision killfeed-ocr-plan --help
+./target/debug/gegenschlag-vision icon-extract --help
+./target/debug/gegenschlag-vision icon-cache-ensure --help
+./target/debug/gegenschlag-vision icon-check --manifest eval/vision/icons/cs2-2000955/manifest.json --compact
 ```
 
 ## Local artifact map (gitignored)
@@ -159,12 +311,26 @@ python3 crates/engine/scripts/vision/ocr_sustained_bench.py \
 - `eval/gsi-corpus/` — synthetic GSI corpus sessions generated from real demos.
 - `eval/vision/corpus/` — Stage 0 indexed frames, ROI crops, groups, reps, labels, contact sheets.
 - `eval/vision/ground-truth/` — normalized demo ground truth + links/availability.
-- `eval/vision/killfeed-detector/` — Stage 1A outputs (pending).
+- `eval/vision/killfeed-detector/` — Stage 1A frames/rows/candidates/representatives, labels,
+  row strips, debug overlays/contact sheets.
+- `eval/vision/killfeed-segmentation/` — Stage 2 rows/summary/report/name-strips/debug contact
+  sheets + local `HANDOVER.md`/`REPORT.md` (latest state/Rust port notes/remaining work).
+- `eval/vision/icons/cs2-2000955/` and `eval/vision/icons-rust/` / `eval/vision/icons-cache/` —
+  local-only Valve-derived icon templates/manifests/scales and Rust cache (never commit).
+- `eval/vision/killfeed-ocr/` — Stage 2B OCR eval outputs/reports/name cache/raw OCR cache
+  (real OCR run in progress).
+- `eval/vision/killfeed-parity/`, `eval/vision/rust-parity/`, `eval/vision/rust-parity-fullframe/`,
+  `eval/vision/icon-extract-parity/` — local semantic parity reports/debug/trace demo bundles.
 - `eval/vision/ocr-sustained/` — Stage 1B benchmark summaries/raw outputs.
+- `eval/enemy-economy/`, `eval/economy-foundation/`, `eval/gsi-analysis/` — local demo ground
+  truth/observables/economy validation artifacts (economy).
 - `eval/ocr/` — probe validation results/cache (laptop and local; raw ignored).
 - `eval/security/` — vetting report/artifacts (local ignored).
 - `demos/` — local real demos (21; keep local-only, never commit).
-- `prior-art/` — ignored upstream clones/models (do not commit; quarantine unvetted checkouts).
+- `prior-art/` — ignored upstream clones/models (do not commit; quarantine unvetted checkouts);
+  local `ValveResourceFormat` reference clone was refreshed from origin/master.
+- Do not add live sidecar output directories: JSONL/debug artifacts are offline eval/parity only or
+  explicit opt-in bounded local debug; normal runtime is in-memory/protocol events.
 
 ## Open-ended stages (proposed, not locked)
 
@@ -200,10 +366,19 @@ Metrics to record on chosen corpus samples:
 This is where we progressively cut 460 frames down to a small set of meaningful ROI/row
 candidates. Future recordings can grow to thousands without changing the pipeline.
 
-Current status: Stage 1A detector/segmenter subagent in progress; Stage 1B sustained OCR
-benchmark done (`80a7625`, see above).
+Current status: Stage 1A Python + Rust complete and verified (see snapshot above; `24ac222`,
+`3a13096`); Stage 1B sustained OCR benchmark done (`80a7625`).
 
 ### Stage 2 — recognition-only name OCR + name-image cache
+
+**Current status (2026-12-31):** Python VPK/SVG icon extraction/normalization/cache, Python
+role segmentation + fixes, pure Rust Stage 2 segmentation, Rust VPK/SVG extraction/cache/
+provider seam, combined Stage 1→2 Rust pipeline, Rust `killfeed_ocr` strip/cache/raw-OCR planner,
+and Python OCR evaluation harness are implemented/verified and committed (`fb6dfa0`, `44387d6`,
+`dde6854`, `b1e64d3`, `4a6dccb`, `3a13096`). Real PP-OCRv6 recognition run on actual local name
+strips is in progress (vetted laptop probe); no real CER/exact-name accuracy claim yet. Remaining after
+that: runtime temporal loop/capture/ROI calibration/full corpus combined parity and production
+wiring. Original stage notes below are retained for context.
 
 Once Track A and Stage 1 are ready:
 - Crop individual name regions from candidate rows.
@@ -227,6 +402,12 @@ frames, and likely makes OCR cost mostly irrelevant.
 
 ### Stage 3 — scoreboard scanning (parallel with Stage 2)
 
+**Current status (2026-12-31):** implemented and verified in Python + Rust (`cb2c9d4`,
+`98bcbaf`, `d312145`, `e775739`, `4e0bd8a`): pixel detector (20/20 positives, 0 FP), Rust port
+semantic parity, refined token parser + medium-default OCR scan, synthetic fixture/CLI tests,
+plus parity harness. Opportunistic-only caveat remains; production engine/UI wiring not done.
+Original notes below retained.
+
 Once Stage 0 has scoreboard labels/candidates:
 - Crop scoreboard ROI.
 - Use existing pure scoreboard parser/CLI (`core/vision/scoreboard`) on OCR tokens first; it
@@ -240,8 +421,17 @@ Once Stage 0 has scoreboard labels/candidates:
 
 ### Stage 4 — normalization, identity, dedup, evidence, economy bridge
 
-Use the normalizer/evidence/economy seam already in `core/vision/{killfeed,identity,evidence,provenance}.rs`
-and `vision_runtime/runner.rs` rather than inventing another pipeline.
+**Current status (2026-12-31):** partial economy-side scaffolding implemented without live wiring —
+ADR-010/plan 15, unified contract/baseline/coherence (`d819ae4`), causal kill evidence compiler
+(`621280d`), kill evidence factors + reward fixes verified against local demo ground truth
+(`ee1ec83`, `5884bd9`), and direct segmentation→evidence adapter (`7278d7d`). Unified team+player
+eval harness is in progress. Existing adaptive hard-arm selection is still old live behavior; the
+unified estimator/evidence factors are diagnostics/scaffolding only and not yet mutating bands or
+routed in production. See `docs/plan/15-economy-estimator-unification.md` for full plan/remaining
+work (scoreboard brackets, joint ensemble/mixture prior, evidence→band wiring, shadow adapter).
+Original notes below retained.
+
+Use the normalizer/evidence/economy seam already in `core/vision/{killfeed,identity,evidence,provenance}.rs` and `vision_runtime/runner.rs` rather than inventing another pipeline.
 
 Validate against demo ground truth:
 - kill detection recall/precision per session/round
@@ -316,7 +506,17 @@ Also note: existing vetted OCR checkout includes PP-OCRv5 script models (e.g. Cy
 as a possible later option, but those need their own pinning/validation and are not part of the
 initial baseline.
 
-### Rust-port parity and pipeline trace instrumentation (planned)
+### Rust-port parity and pipeline trace instrumentation (implemented foundation; OCR runtime trace hook pending)
+
+**Current status (2026-12-31):** implemented in committed scripts/CLIs (`4e0bd8a`, `c57ac4c`,
+`3a13096`, `4a6dccb`): `rust_parity.py`, `killfeed_parity.py`, `icon_extract_parity.py`,
+`killfeed_detect_parity.py`, `parity_trace.py`; Rust CLI eval seams `scoreboard-detect`,
+`killfeed-detect`, `killfeed-segment`, `killfeed-stage1-2`, `killfeed-ocr-plan`, `icon-extract`,
+`icon-cache-ensure`, `icon-check`. Trace bundle/replay skeleton supports scoreboard detect,
+Stage 1A frame detect, combined Stage 1→2, killfeed segmentation, OCR preprocessing/planning,
+cached-OCR replay and tamper checks. Pending: external OCR raw stage/runtime trace wiring,
+identity/economy trace stages, full production capture integration. Original design notes below
+retained.
 
 Do **not** wait for the OCR runtime to validate Python→Rust ports. Use two levels:
 
@@ -360,17 +560,40 @@ thin composition roots for these stage dumps once OCR is available.
 
 ### Open questions / follow-ups
 
-- Finish/review Stage 1A: verify visual overlays, presence/row metrics, choose conservative
-  trigger policy; keep raw crops for row strips.
-- Security/provenance follow-ups before packaging/distribution (see vetting report): upstream
-  source URLs/notices, model conversion policy, MNN prebuilt cache/license files.
-- Revisit stage metrics with more real capture sessions once available; current pixel corpus is
-  only 2 sessions/460 frames (one map half + one map segment).
-- Decide when a fourth/next capture session is worth recording for resolution/HUD/name-script
-  coverage; keep demo ground truth linked for validation.
+- **Stage 2 real OCR validation (in progress):** adapt local segmentation/name strips to the OCR
+  harness, run vetted laptop probe/models (medium; benchmark small/tiny), measure CER/exact-name
+  accuracy and cache reduction; preserve raw vs resolved separation and role semantics.
+- **Visions runtime follow-ups:** full 227-row combined Stage 1→2 CLI parity (only local
+  11-row smoke done), temporal state loop, capture/ROI resolution/scale calibration, provider
+  cache-key lookup/general cache-format support; no production UI/engine wiring yet.
+- **Economy unified follow-ups:** finish reusable eval harness (in progress); scoreboard
+  snapshot/bracket constraints; wire compiled kill factors into joint/band posterior (currently
+  diagnostics only); shadow adapter/opt-in protocol; replace hard `AdaptivePolicy` arm selection
+  with soft mixture/joint estimator behind flag; offline mixture/band calibration. Existing
+  estimators/fixtures remain provisional (not ground truth); ADR-010/plan 15 are authoritative.
+- **Production artifact rule:** normal live sidecar must process in memory and not create
+  JSONL/debug trees; only explicit opt-in local bounded debug/eval outputs.
+- **Security/provenance follow-ups before distribution:** upstream model URLs/notices, model
+  conversion policy, MNN prebuilt cache/license files (see vetting report); no hidden network.
+- **Corpus coverage:** current pixel corpus is 2 sessions / 460 frames at 1280×720 only; add
+  another capture session for resolution/HUD/colorblind/name-script/scoreboard-tab coverage when
+  worthwhile; keep demo links/ground truth local for semantic validation (small-corpus sanity,
+  not universal empirical truth).
+- **Optional later ideas (not first):** small learned expert/reranker/decider model after unified
+  estimator + clean causal dataset; keep deterministic rules/legal candidate constraints and
+  local-only/no hidden network.
 
 ## Change log for this workbook
 
 - 2026-12-30: created after Stage 0 completion + Stage 1B sustained benchmark; Stage 1A pending.
 - 2026-12-30: appended open-ended Stage 1–4 roadmap, subagent batching constraints and PP-OCRv6 /
   Cyrillic plan.
+- 2026-12-31: major vision/OCR/economy implementation push recorded — Stage 1A Python+Rust
+  verified (`24ac222`, `3a13096`), Stage 2 icon extraction/segmentation Python+Rust
+  (`fb6dfa0`, `44387d6`, `4a6dccb`), Stage 2B OCR planner/harness (`dde6854`, `b1e64d3`), Stage 3
+  scoreboard detector/parser/OCR scan + Rust port (`cb2c9d4`, `98bcbaf`, `d312145`, `e775739`),
+  semantic parity/trace harnesses (`4e0bd8a`, `c57ac4c`, `3a13096`), ADR-010/plan 15 + unified
+  economy contract/evidence/factors/adapter (`397a564`, `3bc1595`, `d819ae4`, `621280d`,
+  `ee1ec83`, `5884bd9`, `7278d7d`). This replaced stale pending-stage notes and added the current
+  status snapshot, local artifact map, commands and remaining-work list. Real Stage 2 OCR eval and
+  economy eval harness were still running at update time.
