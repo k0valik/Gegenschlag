@@ -18,6 +18,11 @@ use gegenschlag_engine::core::vision::ocr::{OcrBbox, OcrToken};
 use gegenschlag_engine::core::vision::scoreboard::{
     extract_scoreboard_with_resolver, ScoreboardConfig, ScoreboardExtraction,
 };
+use gegenschlag_engine::core::vision::scoreboard_detector::{
+    detect_image as detect_scoreboard_image, ScoreboardDetectorConfig, ScoreboardImage,
+    ScoreboardInputKind, ScoreboardPixelFormat, DEFAULT_PRESENCE_THRESHOLD,
+    SCOREBOARD_DETECTOR_ALGO_VERSION,
+};
 use gegenschlag_engine::core::vision::{
     Frame, ObservationBatch, VisionObservation, VisionValidationLimits,
 };
@@ -35,6 +40,7 @@ commands:\n\
   identity --roster <path> --text <text> [--side CT|T]\n\
   roi --width N --height N [--layout <profile>]\n\
   icon-check --manifest <path>\n\
+  scoreboard-detect --input <path|-> --width N --height N [options]\n\
 segment options:\n\
   --width N --height N            override frame dimensions\n\
   --ocr-offset X,Y                translate OCR boxes (crop-local OCR input)\n\
@@ -50,7 +56,21 @@ bridge additional options (pure core; no model/network/engine required):\n\
   --source <name>                 batch source (default local-ocr, max 64 chars)\n\
   --frame-id N --captured-at-ms N optional frame metadata (must be paired)\n\
   --round N [--moment <label>]    include economy.observe-compatible visionBatches payload\n\
-  --model-version <label>         optional OCR model/version metadata label"
+  --model-version <label>         optional OCR model/version metadata label\n\
+scoreboard-detect options (offline raw-pixel eval/dev seam; no image decoder):\n\
+  --input <path|->                raw row-major pixel bytes (file or stdin)\n\
+  --width N --height N            exact image dimensions (both > 0)\n\
+  --format rgb8|gray8             raw pixel layout (default rgb8; rgb8=3 B/px, gray8=1 B/px)\n\
+  --input-kind auto|roi|fullframe input mode (default auto; same as Python detector)\n\
+  --roi-origin X,Y                source-frame ROI origin for roi mode (default 0,0)\n\
+  --presence-threshold F          presence score threshold (default 0.50)\n\
+  --pretty | --compact            output formatting (pretty default)\n\
+  --output <path>                 write JSON to file instead of stdout\n\
+scoreboard-detect output schemaVersion=1:\n\
+  {{schemaVersion, algoVersion, tool, input:{{width,height,format,bytes,inputKind,\n\
+   roiOrigin:{{x,y}},presenceThreshold}}, detection:<ScoreboardImageDetection>, runtimeMs}}\n\
+  Raw bytes are width*height*channels, row-major, origin top-left, no padding.\n\
+  Expected byte length is validated; mismatches exit non-zero with an error."
     );
     std::process::exit(2);
 }
@@ -80,6 +100,11 @@ struct Args {
     round: Option<u32>,
     moment: Option<String>,
     model_version: Option<String>,
+    input: Option<String>,
+    format: Option<String>,
+    input_kind: Option<String>,
+    roi_origin: Option<(i64, i64)>,
+    presence_threshold: Option<f64>,
 }
 
 fn parse_args(argv: &[String]) -> Args {
@@ -199,6 +224,32 @@ fn parse_args(argv: &[String]) -> Args {
                 a.model_version = Some(next(i));
                 i += 2;
             }
+            "--input" => {
+                a.input = Some(next(i));
+                i += 2;
+            }
+            "--format" => {
+                a.format = Some(next(i));
+                i += 2;
+            }
+            "--input-kind" => {
+                a.input_kind = Some(next(i));
+                i += 2;
+            }
+            "--roi-origin" => {
+                let v = next(i);
+                let parts: Vec<&str> = v.split(',').collect();
+                if parts.len() != 2 {
+                    eprintln!("--roi-origin expects X,Y");
+                    usage();
+                }
+                a.roi_origin = Some((parse_i64(parts[0]), parse_i64(parts[1])));
+                i += 2;
+            }
+            "--presence-threshold" => {
+                a.presence_threshold = Some(parse_f64(&next(i)));
+                i += 2;
+            }
             "--help" | "-h" => usage(),
             other => {
                 eprintln!("unknown option: {other}");
@@ -230,11 +281,37 @@ fn parse_u64(s: &str) -> u64 {
     })
 }
 
+fn parse_i64(s: &str) -> i64 {
+    s.parse().unwrap_or_else(|_| {
+        eprintln!("invalid signed integer: {s}");
+        usage();
+    })
+}
+
+fn parse_f64(s: &str) -> f64 {
+    s.parse().unwrap_or_else(|_| {
+        eprintln!("invalid number: {s}");
+        usage();
+    })
+}
+
 struct OcrInput {
     tokens: Vec<OcrToken>,
     frame_width: u32,
     frame_height: u32,
     source: String,
+}
+
+fn read_bytes(path: &str) -> Result<Vec<u8>, String> {
+    if path == "-" {
+        let mut bytes = Vec::new();
+        io::stdin()
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("stdin read failed: {e}"))?;
+        Ok(bytes)
+    } else {
+        fs::read(path).map_err(|e| format!("failed to read {path}: {e}"))
+    }
 }
 
 fn read_text(path: &str) -> Result<String, String> {
@@ -895,6 +972,86 @@ fn handle_icon_check(args: &Args) -> Result<Value, String> {
     }))
 }
 
+fn handle_scoreboard_detect(args: &Args) -> Result<Value, String> {
+    let input = args
+        .input
+        .as_deref()
+        .ok_or_else(|| "scoreboard-detect requires --input <path|->".to_string())?;
+    let width = args
+        .width
+        .ok_or_else(|| "scoreboard-detect requires --width N".to_string())?;
+    let height = args
+        .height
+        .ok_or_else(|| "scoreboard-detect requires --height N".to_string())?;
+    if width == 0 || height == 0 {
+        return Err(format!(
+            "invalid image dimensions {width}x{height}: width and height must be non-zero"
+        ));
+    }
+    let format_name = args.format.as_deref().unwrap_or("rgb8");
+    let format = match format_name {
+        "rgb8" => ScoreboardPixelFormat::Rgb8,
+        "gray8" => ScoreboardPixelFormat::Gray8,
+        other => {
+            return Err(format!(
+                "invalid pixel format {other:?}: expected rgb8 or gray8"
+            ))
+        }
+    };
+    let kind_name = args.input_kind.as_deref().unwrap_or("auto");
+    let input_kind = match kind_name {
+        "auto" => ScoreboardInputKind::Auto,
+        "roi" => ScoreboardInputKind::Roi,
+        "fullframe" => ScoreboardInputKind::FullFrame,
+        other => {
+            return Err(format!(
+                "invalid --input-kind {other:?}: expected auto, roi or fullframe"
+            ))
+        }
+    };
+    let origin = args.roi_origin.unwrap_or((0, 0));
+    let threshold = args.presence_threshold.unwrap_or(DEFAULT_PRESENCE_THRESHOLD);
+    let config = ScoreboardDetectorConfig {
+        presence_threshold: threshold,
+    };
+    let pixels = read_bytes(input)?;
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(format.channels()))
+        .ok_or_else(|| {
+            format!("invalid image dimensions {width}x{height}: byte size overflow")
+        })?;
+    if pixels.len() != expected {
+        return Err(format!(
+            "invalid image bytes for {width}x{height} {format_name}: require {expected} bytes, got {}",
+            pixels.len()
+        ));
+    }
+    let image = ScoreboardImage::new(width, height, format, pixels).map_err(|e| e.to_string())?;
+    let started = std::time::Instant::now();
+    let detection =
+        detect_scoreboard_image(&image, input_kind, origin, &config).map_err(|e| e.to_string())?;
+    let runtime_ms =
+        (started.elapsed().as_secs_f64() * 10_000.0).round_ties_even() / 10.0;
+    let detection_value = serde_json::to_value(&detection).map_err(|e| e.to_string())?;
+    Ok(json!({
+        "schemaVersion": 1,
+        "algoVersion": SCOREBOARD_DETECTOR_ALGO_VERSION,
+        "tool": "crates/engine/src/bin/gegenschlag-vision.rs scoreboard-detect",
+        "input": {
+            "width": width,
+            "height": height,
+            "format": format_name,
+            "bytes": image.pixels.len(),
+            "inputKind": kind_name,
+            "roiOrigin": {"x": origin.0, "y": origin.1},
+            "presenceThreshold": threshold
+        },
+        "detection": detection_value,
+        "runtimeMs": runtime_ms
+    }))
+}
+
 fn main() {
     let argv: Vec<String> = env::args().skip(1).collect();
     if argv.is_empty() {
@@ -911,6 +1068,7 @@ fn main() {
         "identity" => handle_identity(&args),
         "roi" => handle_roi(&args),
         "icon-check" => handle_icon_check(&args),
+        "scoreboard-detect" => handle_scoreboard_detect(&args),
         other => Err(format!("unknown command: {other}")),
     };
     match result {

@@ -908,8 +908,23 @@ fn rgb_to_luma(r: u8, g: u8, b: u8) -> u8 {
     value.min(255) as u8
 }
 
-/// Bilinear resampling matching Pillow's triangle-filter (support 1.0,
-/// antialiasing support scaled for downsampling) for RGB8 buffers.
+// Pillow's resampling pipeline uses a separable two-pass triangle filter with
+// coefficients normalized and quantized to 22-bit fixed point
+// (`PRECISION_BITS = 32 - 8 - 2`), rounding each intermediate 8-bit pass with
+// `(sum + (1 << 21)) >> 22`. The Python prototype delegates downsampling to
+// Pillow, so a joint float 2D filter is within ~1 LSB per channel but flips
+// dark-mask pixels near thresholds; mirroring Pillow's passes keeps analysis
+// grids, panel/band thresholds and presence scores deterministic across both.
+const PILLOW_RESAMPLE_PRECISION_BITS: u32 = 22;
+const PILLOW_RESAMPLE_ONE: i64 = 1 << PILLOW_RESAMPLE_PRECISION_BITS;
+const PILLOW_RESAMPLE_HALF: i64 = 1 << (PILLOW_RESAMPLE_PRECISION_BITS - 1);
+
+fn pillow_round_to_u8(sum: i64) -> u8 {
+    ((sum + PILLOW_RESAMPLE_HALF) >> PILLOW_RESAMPLE_PRECISION_BITS).clamp(0, 255) as u8
+}
+
+/// Bilinear resampling matching Pillow's triangle-filter fixed-point pipeline
+/// (support 1.0, antialiasing support scaled for downsampling) for RGB8.
 fn resample_rgb_bilinear(src: &[u8], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<u8> {
     if sw == dw && sh == dh {
         return src.to_vec();
@@ -919,67 +934,83 @@ fn resample_rgb_bilinear(src: &[u8], sw: usize, sh: usize, dw: usize, dh: usize)
     let x_weights = build_bilinear_weights(sw, dw, xscale);
     let y_weights = build_bilinear_weights(sh, dh, yscale);
 
+    // Horizontal pass: (sw, sh) -> (dw, sh), rounded to 8-bit like Pillow.
+    let mut tmp = vec![0u8; dw * sh * 3];
+    for sy in 0..sh {
+        let row_base = sy * sw * 3;
+        for (dx, xcon) in x_weights.iter().enumerate() {
+            let mut sums = [0i64; 3];
+            for &(sx, q) in xcon {
+                let idx = row_base + sx * 3;
+                sums[0] += src[idx] as i64 * q;
+                sums[1] += src[idx + 1] as i64 * q;
+                sums[2] += src[idx + 2] as i64 * q;
+            }
+            let out_idx = (sy * dw + dx) * 3;
+            for c in 0..3 {
+                tmp[out_idx + c] = pillow_round_to_u8(sums[c]);
+            }
+        }
+    }
+
+    // Vertical pass: (dw, sh) -> (dw, dh).
     let mut out = vec![0u8; dw * dh * 3];
     for (dy, ycon) in y_weights.iter().enumerate() {
-        for (dx, xcon) in x_weights.iter().enumerate() {
-            let mut sums = [0.0f64; 3];
-            let mut total = 0.0f64;
-            for &(sy, wy) in ycon {
-                let row_base = sy * sw * 3;
-                for &(sx, wx) in xcon {
-                    let w = wx * wy;
-                    let idx = row_base + sx * 3;
-                    sums[0] += src[idx] as f64 * w;
-                    sums[1] += src[idx + 1] as f64 * w;
-                    sums[2] += src[idx + 2] as f64 * w;
-                    total += w;
-                }
+        for dx in 0..dw {
+            let mut sums = [0i64; 3];
+            for &(sy, q) in ycon {
+                let idx = (sy * dw + dx) * 3;
+                sums[0] += tmp[idx] as i64 * q;
+                sums[1] += tmp[idx + 1] as i64 * q;
+                sums[2] += tmp[idx + 2] as i64 * q;
             }
             let out_idx = (dy * dw + dx) * 3;
-            if total > 0.0 {
-                for c in 0..3 {
-                    out[out_idx + c] = (sums[c] / total + 0.5).floor().clamp(0.0, 255.0) as u8;
-                }
+            for c in 0..3 {
+                out[out_idx + c] = pillow_round_to_u8(sums[c]);
             }
         }
     }
     out
 }
 
-fn build_bilinear_weights(src_len: usize, dst_len: usize, scale: f64) -> Vec<Vec<(usize, f64)>> {
+fn build_bilinear_weights(
+    src_len: usize,
+    dst_len: usize,
+    scale: f64,
+) -> Vec<Vec<(usize, i64)>> {
     let filterscale = scale.max(1.0);
     let support = filterscale;
     let mut result = Vec::with_capacity(dst_len);
     for j in 0..dst_len {
         let center = (j as f64 + 0.5) * scale;
-        let low = (center - support - 0.5).floor() as i64;
-        let high = (center + support - 0.5).ceil() as i64;
+        let xmin = ((center - support + 0.5) as i64).clamp(0, src_len as i64) as usize;
+        let xmax = ((center + support + 0.5) as i64).clamp(0, src_len as i64) as usize;
         let mut entries: Vec<(usize, f64)> = Vec::new();
         let mut sum = 0.0f64;
-        for i in low..=high {
-            if i < 0 || i >= src_len as i64 {
-                continue;
-            }
+        for i in xmin..xmax {
             let dist = ((i as f64 + 0.5) - center).abs();
             let weight = 1.0 - dist / filterscale;
             if weight > 0.0 {
-                entries.push((i as usize, weight));
+                entries.push((i, weight));
                 sum += weight;
             }
         }
-        if entries.is_empty() {
+        let mut quantized: Vec<(usize, i64)> = Vec::new();
+        if entries.is_empty() || sum <= 0.0 {
             let clamped = ((center - 0.5).floor() as i64).clamp(0, src_len as i64 - 1) as usize;
-            entries.push((clamped, 1.0));
-            sum = 1.0;
+            quantized.push((clamped, PILLOW_RESAMPLE_ONE));
+        } else {
+            for (i, weight) in entries {
+                let q = ((weight / sum) * PILLOW_RESAMPLE_ONE as f64 + 0.5) as i64;
+                if q > 0 {
+                    quantized.push((i, q));
+                }
+            }
         }
-        for entry in &mut entries {
-            entry.1 /= sum;
-        }
-        result.push(entries);
+        result.push(quantized);
     }
     result
 }
-
 struct AnalysisGrid {
     luma: Vec<u8>,
     chroma: Vec<u8>,
@@ -1118,35 +1149,45 @@ fn segments_from_profile(profile: &[f64], threshold: f64, min_len: usize) -> Vec
     segs
 }
 
+// Pillow BOX collapse to one output pixel uses the same 22-bit fixed-point
+// coefficient normalization/rounding as bilinear, not a plain float average;
+// e.g. 92 white pixels out of a 184-row mask collapse to 127 (not 128).
+fn pillow_box_weight(count: usize) -> i64 {
+    let count = count.max(1);
+    (((PILLOW_RESAMPLE_ONE as f64) / count as f64) + 0.5).floor() as i64
+}
+
 /// BOX resize collapsing a horizontal span of each row to one averaged byte.
 fn box_average_rows(mask: &[u8], w: usize, x0: usize, x1: usize, y0: usize, y1: usize) -> Vec<u8> {
-    let count = (x1 - x0).max(1) as f64;
+    let span = in_clamped_range(x0, x1, w);
+    let count = span.len().max(1);
+    let q = pillow_box_weight(count);
     let mut out = Vec::with_capacity(y1 - y0);
     for y in y0..y1 {
         let row = y * w;
-        let mut sum = 0u32;
+        let mut sum = 0i64;
         for x in in_clamped_range(x0, x1, w) {
-            sum += mask[row + x] as u32;
+            sum += mask[row + x] as i64;
         }
-        out.push((sum as f64 / count + 0.5).floor().clamp(0.0, 255.0) as u8);
+        out.push(pillow_round_to_u8(sum * q));
     }
     out
 }
 
 /// BOX resize collapsing a vertical span of each column to one averaged byte.
 fn box_average_cols(mask: &[u8], w: usize, x0: usize, x1: usize, y0: usize, y1: usize) -> Vec<u8> {
-    let count = (y1 - y0).max(1) as f64;
+    let count = y1.saturating_sub(y0).max(1);
+    let q = pillow_box_weight(count);
     let mut out = Vec::with_capacity(x1 - x0);
     for x in x0..x1 {
-        let mut sum = 0u32;
+        let mut sum = 0i64;
         for y in y0..y1 {
-            sum += mask[y * w + x] as u32;
+            sum += mask[y * w + x] as i64;
         }
-        out.push((sum as f64 / count + 0.5).floor().clamp(0.0, 255.0) as u8);
+        out.push(pillow_round_to_u8(sum * q));
     }
     out
 }
-
 fn in_clamped_range(start: usize, end: usize, len: usize) -> std::ops::Range<usize> {
     let s = start.min(len);
     let e = end.min(len).max(s);
@@ -2261,6 +2302,55 @@ mod tests {
         assert_eq!(det.roi_calibration.hint, "unavailable_no_panel");
         assert!(det.roi_calibration.default_roi_margins_px.is_none());
         assert!(!det.roi_calibration.hint.is_empty());
+    }
+
+    #[test]
+    fn pillow_fixed_point_resample_and_box_regression() {
+        // Expected bytes generated with Pillow 12.1.1 Image.Resampling.BILINEAR.
+        let mut src = Vec::with_capacity(5 * 3 * 3);
+        for y in 0..3u32 {
+            for x in 0..5u32 {
+                for c in 0..3u32 {
+                    src.push(((x * 37 + y * 53 + c * 17) % 256) as u8);
+                }
+            }
+        }
+        let out = resample_rgb_bilinear(&src, 5, 3, 3, 2);
+        assert_eq!(
+            out,
+            vec![
+                36, 53, 70, 94, 111, 128, 152, 169, 186, 102, 119, 136, 160, 177, 194, 218,
+                144, 161
+            ]
+        );
+
+        // 7x4 -> 4x2 with non-integer scale factors (Pillow BILINEAR reference).
+        let mut src2 = Vec::with_capacity(7 * 4 * 3);
+        for y in 0..4u32 {
+            for x in 0..7u32 {
+                for c in 0..3u32 {
+                    src2.push(((x * 37 + y * 53 + c * 17) % 256) as u8);
+                }
+            }
+        }
+        let out2 = resample_rgb_bilinear(&src2, 7, 4, 4, 2);
+        assert_eq!(
+            out2,
+            vec![
+                57, 74, 91, 115, 132, 149, 176, 174, 169, 149, 164, 76, 140, 157, 169, 167,
+                184, 144, 135, 95, 104, 91, 103, 104
+            ]
+        );
+
+        // Pillow BOX collapse of 184 mask bytes with 92 ones -> 127.
+        // A plain float average rounds this to 128, which flipped panel/row
+        // thresholds on Stage 0 negative frames.
+        let mut mask = vec![0u8; 184];
+        for v in mask.iter_mut().take(92) {
+            *v = 255;
+        }
+        assert_eq!(box_average_rows(&mask, 184, 0, 184, 0, 1), vec![127]);
+        assert_eq!(box_average_cols(&mask, 1, 0, 1, 0, 184), vec![127]);
     }
 
     #[test]
