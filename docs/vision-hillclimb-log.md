@@ -319,11 +319,17 @@ initial baseline.
 
 Do **not** wait for the OCR runtime to validate Python→Rust ports. Use two levels:
 
-1. **Per-stage Python↔Rust parity harness on real local fixtures (implement when each port
-   lands, before moving on).** Commit only the harness + synthetic/redacted tests; raw frames,
-   crops and reports stay ignored under `eval/vision/...`. Feed the same local ROI/frame pixels
-   (or shared JSON pixel buffers) to the Python reference and the Rust module, compare their
-   structured outputs, and record aggregate metrics/reports:
+1. **Per-stage Rust semantic evaluation harness on real local fixtures (implement when each port
+   lands, before moving on), with Python↔Rust diffing as a diagnostic (not an oracle).** Commit
+   only the harness + synthetic/redacted tests; raw frames, crops and reports stay ignored under
+   `eval/vision/...`. Evaluate Rust outputs semantically against fixture labels/expected geometry/
+   structured invariants (presence/rejection on known frames, box/band quality, role/icon
+   semantics, uncertainty, determinism). Compare against the Python reference to investigate
+   differences, but do **not** blindly match Python: the Python prototype may contain bugs, and a
+   Rust difference can be a Rust bug, a Python bug, or tolerable resampling/rounding drift. Fix
+   genuine Rust bugs with regression tests; if Rust is semantically better, preserve and
+   document the divergence instead of regressing to match buggy Python. Record aggregate
+   metrics/reports and classify differences:
    - scoreboard detector: presence/level/page/overlay exact matches, score delta, panel/band
      geometry tolerance (already checked temporarily on 460 ROI crops: 0 presence/level/page/
      overlay mismatches, max score delta 0.003; make the harness reproducible/committed rather
