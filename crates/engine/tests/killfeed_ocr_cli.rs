@@ -548,7 +548,7 @@ fn plan_rejects_invalid_inputs_and_unknown_ocr_targets() {
 }
 
 #[test]
-fn plan_supports_multiple_assisters_and_exposes_versioned_policy() {
+fn plan_supports_multiple_assisters_and_rejects_conflicting_legacy_box() {
     let raw = synthetic_raw();
     let plan = json!({
         "schema": "killfeed-ocr-plan-input-v1",
@@ -624,7 +624,6 @@ fn plan_supports_multiple_assisters_and_exposes_versioned_policy() {
         .map(|r| r["role"].as_str().unwrap())
         .collect();
     assert_eq!(raw_roles, ["killer", "assister", "assister2", "victim"]);
-    assert_eq!(value["plan"]["summary"]["nameClusterPolicy"], "legacy-v1");
 
     // Matching legacy `assister` + `assisters[0]` is accepted; conflict rejected.
     let mut matching = plan.clone();
@@ -645,20 +644,4 @@ fn plan_supports_multiple_assisters_and_exposes_versioned_policy() {
     let (ok, _, err) = run_plan(&raw, W, H, &conflict);
     assert!(!ok);
     assert!(err.contains("conflicts with assisters[0]"), "stderr={err}");
-
-    // Versioned conservative policy is configurable through the plan config.
-    let mut conservative = plan.clone();
-    conservative["config"] = json!({
-        "cluster": {"purityPolicy": "conservative-margin-v2"}
-    });
-    let (ok, value_conservative, err) = run_plan(&raw, W, H, &conservative);
-    assert!(ok, "conservative policy plan failed: {err}");
-    assert_eq!(
-        value_conservative["plan"]["summary"]["nameClusterPolicy"],
-        "conservative-margin-v2"
-    );
-    let mut bad_policy = plan.clone();
-    bad_policy["config"] = json!({"cluster": {"purityPolicy": "unknown-v9"}});
-    let (ok, _, _err) = run_plan(&raw, W, H, &bad_policy);
-    assert!(!ok);
 }

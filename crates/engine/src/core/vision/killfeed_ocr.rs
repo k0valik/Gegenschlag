@@ -21,9 +21,10 @@
 //!    aspect-preserving), pads to fixed width buckets with deterministic
 //!    border-median fill, computes a content-addressed SHA-256 digest and
 //!    luminance buffer, and extracts a [`NameDescriptor`].
-//! 2. Low-quality/blank strips skip clustering/OCR; ambiguous/near-identical
-//!    strips stay unresolved and skip OCR; new clusters need representative
-//!    OCR; matched clusters reuse cached/representative OCR.
+//! 2. Low-quality/blank strips skip clustering/OCR; new clusters need
+//!    representative OCR; matched clusters reuse cached/representative OCR;
+//!    ambiguous/near-identical strips are OCRed independently without cluster
+//!    assignment (and stay unresolved for later identity/temporal resolution).
 //! 3. Pending OCR tasks are grouped into width-bucket batches with
 //!    deterministic ordering and cache keys (`ocrKey` + normalized digest).
 //!    Raw OCR results are parsed/kept separately from resolution, preserving
@@ -52,7 +53,7 @@ use super::layout::PixelRect;
 use super::name_cluster::{
     AssignmentReason, AssignmentStatus, ClusterCandidate, ClusterRecord, ClusterSeedState,
     ClusterSnapshot, CropMetadata, DescriptorMeta, NameClusterConfig, NameClusterError,
-    NameClusterer, NameDescriptor, NameImage, PixelFormat, PurityPolicy,
+    NameClusterer, NameDescriptor, NameImage, PixelFormat,
 };
 use super::ocr::OcrBbox;
 
@@ -698,10 +699,8 @@ pub enum OcrDisposition {
     ReusedNameCache,
     /// Reused a content-addressed raw OCR cache entry.
     ReusedRawCache,
-    /// OCR was requested/run for this cluster representative.
+    /// OCR was requested/run for this cluster representative or ambiguous fallback strip.
     OcrCalled,
-    /// Ambiguous strip skipped OCR.
-    SkippedAmbiguous,
     /// Low-quality strip skipped OCR.
     SkippedLowQuality,
     /// OCR task failed / error payload.
@@ -810,9 +809,11 @@ pub struct OcrTaskRecord {
     pub task_id: String,
     /// Session id.
     pub session_id: String,
-    /// Cluster id whose representative OCR is missing.
-    pub cluster_id: String,
-    /// Representative strip id to OCR.
+    /// Cluster id whose representative OCR is missing (`None` for standalone
+    /// OCR fallback on a name-cache-ambiguous strip with no cluster assignment).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster_id: Option<String>,
+    /// Representative or ambiguous-fallback strip id to OCR.
     pub strip_id: String,
     /// Role slot of the representative strip.
     pub role: RoleSlot,
@@ -1042,8 +1043,6 @@ pub enum OcrStatus {
     Ok,
     /// Strip skipped before OCR (low quality).
     SkippedLowQuality,
-    /// Strip skipped before OCR (ambiguous name cache).
-    SkippedAmbiguous,
     /// OCR backend/task error.
     Error,
     /// No OCR payload/result.
@@ -1447,11 +1446,11 @@ pub struct PlannerSummary {
     pub ocr_calls: usize,
     /// OCR errors.
     pub ocr_errors: usize,
-    /// Skipped strips (ambiguous + low quality).
+    /// Skipped strips (low quality only; ambiguous strips now go to OCR fallback).
     pub ocr_skips: usize,
     /// Strips eligible for OCR (total minus low quality).
     pub ocr_eligible_strips: usize,
-    /// Total distinct tasks created for clusters needing OCR.
+    /// Total distinct OCR tasks (cluster representatives + ambiguous fallback strips).
     pub ocr_tasks_total: usize,
     /// Raw cache hits applied this run.
     pub raw_cache_hits_this_run: usize,
@@ -1461,8 +1460,6 @@ pub struct PlannerSummary {
     pub representative_reduction_ratio: Option<f64>,
     /// Whether all strip dispositions accounted for exactly.
     pub counts_sum_to_strips: bool,
-    /// Active versioned name-cache purity policy.
-    pub name_cluster_policy: PurityPolicy,
     /// Fixed role/economy semantics.
     pub role_semantics: RoleSemantics,
 }
@@ -1496,6 +1493,14 @@ struct SessionState {
 struct StripState {
     record: StripPlanRecord,
     normalized: Option<NormalizedStrip>,
+    /// Standalone OCR result for ambiguous fallback strips (no cluster assignment).
+    standalone_ocr: Option<StandaloneOcrState>,
+}
+
+#[derive(Clone, Debug)]
+struct StandaloneOcrState {
+    payload: RawOcrPayload,
+    origin: PayloadOrigin,
 }
 
 #[derive(Clone, Debug)]
@@ -1760,6 +1765,7 @@ impl KillfeedOcrPlanner {
                     self.strips.push(StripState {
                         record,
                         normalized: None,
+                        standalone_ocr: None,
                     });
                     let finalized = self.finalize_record(&self.strips[idx].record);
                     out.push(finalized);
@@ -1837,7 +1843,7 @@ impl KillfeedOcrPlanner {
             second_score: None,
             ambiguity_margin: None,
             top_cluster_candidates: Vec::new(),
-            ocr_disposition: OcrDisposition::SkippedLowQuality,
+            ocr_disposition: OcrDisposition::Pending,
             ocr_source: None,
             reused_from_representative_strip_id: None,
             ocr_error: None,
@@ -1869,6 +1875,7 @@ impl KillfeedOcrPlanner {
             self.strips.push(StripState {
                 record,
                 normalized: Some(crop.normalized),
+                standalone_ocr: None,
             });
             let finalized = self.finalize_record(&self.strips[idx].record);
             return Ok(finalized);
@@ -1957,14 +1964,12 @@ impl KillfeedOcrPlanner {
                 }
             }
         }
-        if record.name_cache_status == NameCacheStatus::Ambiguous {
-            record.ocr_disposition = OcrDisposition::SkippedAmbiguous;
-        }
         let idx = self.strips.len();
         self.strip_index.insert(strip_id, idx);
         self.strips.push(StripState {
             record,
             normalized: Some(crop.normalized),
+            standalone_ocr: None,
         });
         let finalized = self.finalize_record(&self.strips[idx].record);
         Ok(finalized)
@@ -1980,11 +1985,46 @@ impl KillfeedOcrPlanner {
             };
         }
         if record.name_cache_status == NameCacheStatus::Ambiguous {
-            return DispositionInfo {
-                disposition: OcrDisposition::SkippedAmbiguous,
-                source: None,
-                reused_from: None,
-                error: None,
+            let standalone = self
+                .strip_index
+                .get(&record.strip_id)
+                .and_then(|&idx| self.strips.get(idx))
+                .and_then(|state| state.standalone_ocr.as_ref());
+            let Some(so) = standalone else {
+                return DispositionInfo {
+                    disposition: OcrDisposition::Pending,
+                    source: None,
+                    reused_from: None,
+                    error: None,
+                };
+            };
+            if let Some(err) = so.payload.error.as_ref() {
+                return DispositionInfo {
+                    disposition: OcrDisposition::Error,
+                    source: None,
+                    reused_from: None,
+                    error: Some(err.clone()),
+                };
+            }
+            return match so.origin {
+                PayloadOrigin::RawOcrCache => DispositionInfo {
+                    disposition: OcrDisposition::ReusedRawCache,
+                    source: Some(OcrSource::RawOcrCache),
+                    reused_from: None,
+                    error: None,
+                },
+                PayloadOrigin::OcrBackend => DispositionInfo {
+                    disposition: OcrDisposition::OcrCalled,
+                    source: Some(OcrSource::OcrCall),
+                    reused_from: None,
+                    error: None,
+                },
+                PayloadOrigin::PriorNameCache => DispositionInfo {
+                    disposition: OcrDisposition::ReusedNameCache,
+                    source: Some(OcrSource::NameCacheHit),
+                    reused_from: None,
+                    error: None,
+                },
             };
         }
         let Some(cid) = record.cluster_id.as_deref() else {
@@ -2114,7 +2154,7 @@ impl KillfeedOcrPlanner {
                 tasks.push(OcrTaskRecord {
                     task_id: format!("{}:{}:{}", sid, cid, strip_id),
                     session_id: sid.clone(),
-                    cluster_id: cid.clone(),
+                    cluster_id: Some(cid.clone()),
                     strip_id: strip_id.to_string(),
                     role: state.record.role,
                     role_group: state.record.role.role_group(),
@@ -2126,6 +2166,38 @@ impl KillfeedOcrPlanner {
                     raw_cache_key,
                 });
             }
+        }
+        // Ambiguous name-cache strips are OCRed independently as standalone
+        // fallback tasks, without assigning them to any cluster.
+        for state in &self.strips {
+            let record = &state.record;
+            if record.name_cache_status != NameCacheStatus::Ambiguous
+                || state.standalone_ocr.is_some()
+            {
+                continue;
+            }
+            let Some(normalized_strip) = state.normalized.as_ref() else {
+                continue;
+            };
+            let normalized = &normalized_strip.info;
+            let raw_cache_key = RawOcrCacheKey {
+                ocr_key: self.ocr_key.key.clone(),
+                normalized_digest: normalized.digest.clone(),
+            };
+            tasks.push(OcrTaskRecord {
+                task_id: format!("{}:ambiguous:{}", record.session_id, record.strip_id),
+                session_id: record.session_id.clone(),
+                cluster_id: None,
+                strip_id: record.strip_id.clone(),
+                role: record.role,
+                role_group: record.role.role_group(),
+                assister_index: record.role.assister_index(),
+                normalized_digest: normalized.digest.clone(),
+                normalized: normalized.clone(),
+                width_bucket: normalized.width_bucket,
+                cache_relative_path: raw_cache_key.relative_path(),
+                raw_cache_key,
+            });
         }
         tasks
     }
@@ -2146,26 +2218,59 @@ impl KillfeedOcrPlanner {
                         "raw cache payload ocrKey does not match active key".to_string(),
                     ));
                 }
-                let session = self.sessions.get_mut(&task.session_id).ok_or_else(|| {
-                    KillfeedOcrError::InvalidInput(format!(
-                        "unknown session in task: {}",
-                        task.session_id
-                    ))
-                })?;
-                let cs = session.clusters.get_mut(&task.cluster_id).ok_or_else(|| {
-                    KillfeedOcrError::InvalidInput(format!(
-                        "unknown cluster in task: {}",
-                        task.cluster_id
-                    ))
-                })?;
-                if cs.ocr_payload.is_some() {
-                    return Err(KillfeedOcrError::InvalidInput(format!(
-                        "cluster {} already has OCR payload",
-                        task.cluster_id
-                    )));
+                if let Some(cid) = task.cluster_id.as_deref() {
+                    let session = self.sessions.get_mut(&task.session_id).ok_or_else(|| {
+                        KillfeedOcrError::InvalidInput(format!(
+                            "unknown session in task: {}",
+                            task.session_id
+                        ))
+                    })?;
+                    let cs = session.clusters.get_mut(cid).ok_or_else(|| {
+                        KillfeedOcrError::InvalidInput(format!("unknown cluster in task: {cid}"))
+                    })?;
+                    if cs.ocr_payload.is_some() {
+                        return Err(KillfeedOcrError::InvalidInput(format!(
+                            "cluster {cid} already has OCR payload"
+                        )));
+                    }
+                    cs.ocr_payload = Some(payload.clone());
+                    cs.payload_origin = Some(PayloadOrigin::RawOcrCache);
+                } else {
+                    let Some(&idx) = self.strip_index.get(&task.strip_id) else {
+                        return Err(KillfeedOcrError::InvalidInput(format!(
+                            "unknown strip in standalone OCR task: {}",
+                            task.strip_id
+                        )));
+                    };
+                    let state = self.strips.get_mut(idx).ok_or_else(|| {
+                        KillfeedOcrError::InvalidInput(format!(
+                            "unknown strip in standalone OCR task: {}",
+                            task.strip_id
+                        ))
+                    })?;
+                    if state.standalone_ocr.is_some() {
+                        return Err(KillfeedOcrError::InvalidInput(format!(
+                            "strip {} already has standalone OCR payload",
+                            task.strip_id
+                        )));
+                    }
+                    let planned = state.normalized.as_ref().ok_or_else(|| {
+                        KillfeedOcrError::InvalidInput(format!(
+                            "standalone OCR strip {} has no normalized strip",
+                            task.strip_id
+                        ))
+                    })?;
+                    if planned.info.digest != task.normalized_digest {
+                        return Err(KillfeedOcrError::InvalidInput(format!(
+                            "task strip {} normalized digest disagrees with planned strip",
+                            task.strip_id
+                        )));
+                    }
+                    state.standalone_ocr = Some(StandaloneOcrState {
+                        payload: payload.clone(),
+                        origin: PayloadOrigin::RawOcrCache,
+                    });
                 }
-                cs.ocr_payload = Some(payload.clone());
-                cs.payload_origin = Some(PayloadOrigin::RawOcrCache);
                 self.raw_cache_hits_this_run += 1;
                 hits.push(task);
             } else {
@@ -2203,40 +2308,65 @@ impl KillfeedOcrPlanner {
         }
         let payload_config = self.config.payload_config(&self.ocr_key.key);
         let payload = build_ocr_payload(results, error, raw_meta, &payload_config)?;
-        let session = self.sessions.get_mut(&task.session_id).ok_or_else(|| {
-            KillfeedOcrError::InvalidInput(format!("unknown session: {}", task.session_id))
+        let state_idx = *self.strip_index.get(&task.strip_id).ok_or_else(|| {
+            KillfeedOcrError::InvalidInput(format!("unknown strip in OCR task: {}", task.strip_id))
         })?;
-        let cs = session.clusters.get_mut(&task.cluster_id).ok_or_else(|| {
-            KillfeedOcrError::InvalidInput(format!("unknown cluster: {}", task.cluster_id))
-        })?;
-        if cs.ocr_payload.is_some() {
-            return Err(KillfeedOcrError::InvalidInput(format!(
-                "cluster {} already has OCR payload",
-                task.cluster_id
-            )));
-        }
-        if cs.ocr_task_strip_id.as_deref() != Some(task.strip_id.as_str()) {
-            return Err(KillfeedOcrError::InvalidInput(format!(
-                "task strip {} is not cluster {} OCR representative",
-                task.strip_id, task.cluster_id
-            )));
-        }
-        let state = self
-            .strip_index
-            .get(&task.strip_id)
-            .and_then(|&idx| self.strips.get(idx));
-        let digest_matches = state
-            .and_then(|s| s.normalized.as_ref())
-            .map(|n| n.info.digest == task.normalized_digest)
-            .unwrap_or(false);
-        if !digest_matches {
+        let planned_digest = self
+            .strips
+            .get(state_idx)
+            .and_then(|state| state.normalized.as_ref())
+            .map(|n| n.info.digest.clone());
+        if planned_digest.as_deref() != Some(task.normalized_digest.as_str()) {
             return Err(KillfeedOcrError::InvalidInput(format!(
                 "task strip {} normalized digest disagrees with planned strip",
                 task.strip_id
             )));
         }
-        cs.ocr_payload = Some(payload.clone());
-        cs.payload_origin = Some(PayloadOrigin::OcrBackend);
+        if let Some(cid) = task.cluster_id.as_deref() {
+            let session = self.sessions.get_mut(&task.session_id).ok_or_else(|| {
+                KillfeedOcrError::InvalidInput(format!("unknown session: {}", task.session_id))
+            })?;
+            let cs = session
+                .clusters
+                .get_mut(cid)
+                .ok_or_else(|| KillfeedOcrError::InvalidInput(format!("unknown cluster: {cid}")))?;
+            if cs.ocr_payload.is_some() {
+                return Err(KillfeedOcrError::InvalidInput(format!(
+                    "cluster {cid} already has OCR payload"
+                )));
+            }
+            if cs.ocr_task_strip_id.as_deref() != Some(task.strip_id.as_str()) {
+                return Err(KillfeedOcrError::InvalidInput(format!(
+                    "task strip {} is not cluster {cid} OCR representative",
+                    task.strip_id
+                )));
+            }
+            cs.ocr_payload = Some(payload.clone());
+            cs.payload_origin = Some(PayloadOrigin::OcrBackend);
+        } else {
+            let state = self.strips.get_mut(state_idx).ok_or_else(|| {
+                KillfeedOcrError::InvalidInput(format!(
+                    "unknown strip in OCR task: {}",
+                    task.strip_id
+                ))
+            })?;
+            if state.record.name_cache_status != NameCacheStatus::Ambiguous {
+                return Err(KillfeedOcrError::InvalidInput(format!(
+                    "standalone OCR task strip {} is not name-cache ambiguous",
+                    task.strip_id
+                )));
+            }
+            if state.standalone_ocr.is_some() {
+                return Err(KillfeedOcrError::InvalidInput(format!(
+                    "strip {} already has standalone OCR payload",
+                    task.strip_id
+                )));
+            }
+            state.standalone_ocr = Some(StandaloneOcrState {
+                payload: payload.clone(),
+                origin: PayloadOrigin::OcrBackend,
+            });
+        }
         self.ocr_call_attempts += 1;
         if payload.error.is_some() {
             self.ocr_error_attempts += 1;
@@ -2286,6 +2416,11 @@ impl KillfeedOcrPlanner {
                 } else {
                     (None, None)
                 }
+            } else if record.name_cache_status == NameCacheStatus::Ambiguous {
+                (
+                    None,
+                    state.standalone_ocr.as_ref().map(|so| so.payload.clone()),
+                )
             } else {
                 (None, None)
             };
@@ -2311,8 +2446,6 @@ impl KillfeedOcrPlanner {
             }
             let ocr_status = if info.disposition == OcrDisposition::SkippedLowQuality {
                 OcrStatus::SkippedLowQuality
-            } else if info.disposition == OcrDisposition::SkippedAmbiguous {
-                OcrStatus::SkippedAmbiguous
             } else if info.disposition == OcrDisposition::Error {
                 OcrStatus::Error
             } else if raw_text.is_none() {
@@ -2328,10 +2461,7 @@ impl KillfeedOcrPlanner {
             };
             if matches!(
                 ocr_status,
-                OcrStatus::SkippedLowQuality
-                    | OcrStatus::SkippedAmbiguous
-                    | OcrStatus::NoOcr
-                    | OcrStatus::Error
+                OcrStatus::SkippedLowQuality | OcrStatus::NoOcr | OcrStatus::Error
             ) {
                 warnings.push(format!("ocr_status:{}", ocr_status_str(ocr_status)));
             }
@@ -2405,7 +2535,6 @@ impl KillfeedOcrPlanner {
         let mut ocr_reused_name_cache = 0;
         let mut ocr_reused_raw_cache = 0;
         let mut ocr_called = 0;
-        let mut skipped_ambiguous = 0;
         let mut skipped_low = 0;
         let mut errors = 0;
         let mut pending = 0;
@@ -2420,7 +2549,6 @@ impl KillfeedOcrPlanner {
                 OcrDisposition::ReusedNameCache => ocr_reused_name_cache += 1,
                 OcrDisposition::ReusedRawCache => ocr_reused_raw_cache += 1,
                 OcrDisposition::OcrCalled => ocr_called += 1,
-                OcrDisposition::SkippedAmbiguous => skipped_ambiguous += 1,
                 OcrDisposition::SkippedLowQuality => skipped_low += 1,
                 OcrDisposition::Error => errors += 1,
                 OcrDisposition::Pending => pending += 1,
@@ -2446,12 +2574,17 @@ impl KillfeedOcrPlanner {
                     .unwrap_or(false)
             })
             .count();
-        let ocr_tasks_total: usize = self
+        let cluster_ocr_tasks: usize = self
             .sessions
             .values()
             .flat_map(|s| s.clusters.values())
             .filter(|c| c.ocr_task_strip_id.is_some())
             .count();
+        let ambiguous_ocr_tasks = strip_records
+            .iter()
+            .filter(|record| record.name_cache_status == NameCacheStatus::Ambiguous)
+            .count();
+        let ocr_tasks_total = cluster_ocr_tasks + ambiguous_ocr_tasks;
         let total = strip_records.len();
         let eligible = total.saturating_sub(low_quality_skips);
         let ocr_calls = self.ocr_call_attempts;
@@ -2463,7 +2596,6 @@ impl KillfeedOcrPlanner {
         let dispositions_sum = ocr_reused_name_cache
             + ocr_reused_raw_cache
             + ocr_called
-            + skipped_ambiguous
             + skipped_low
             + errors
             + pending;
@@ -2481,14 +2613,13 @@ impl KillfeedOcrPlanner {
             ocr_reused_raw_cache,
             ocr_calls,
             ocr_errors: self.ocr_error_attempts,
-            ocr_skips: skipped_ambiguous + skipped_low,
+            ocr_skips: skipped_low,
             ocr_eligible_strips: eligible,
             ocr_tasks_total,
             raw_cache_hits_this_run: self.raw_cache_hits_this_run,
             pending_strips: pending,
             representative_reduction_ratio: reduction,
             counts_sum_to_strips: dispositions_sum == total,
-            name_cluster_policy: self.config.cluster.purity_policy,
             role_semantics: ROLE_SEMANTICS,
         })
     }
@@ -2508,7 +2639,6 @@ fn ocr_status_str(status: OcrStatus) -> &'static str {
     match status {
         OcrStatus::Ok => "ok",
         OcrStatus::SkippedLowQuality => "skipped_low_quality",
-        OcrStatus::SkippedAmbiguous => "skipped_ambiguous",
         OcrStatus::Error => "error",
         OcrStatus::NoOcr => "no_ocr",
         OcrStatus::EmptyText => "empty_text",
@@ -3857,8 +3987,7 @@ mod tests {
     }
 
     #[test]
-    fn planner_ambiguous_near_identical_duplicates_skip_ocr() {
-        let mut planner = KillfeedOcrPlanner::new(planner_config()).unwrap();
+    fn planner_ambiguous_near_identical_duplicates_use_ocr_fallback() {
         let glyph = pattern_image(
             &[
                 "111011101111111",
@@ -3881,44 +4010,29 @@ mod tests {
             (20, 24, 30),
         );
         let desc = NameDescriptor::from_image(&glyph).unwrap();
-        // Seed two near-identical candidate clusters.
-        let first = planner
-            .seed_cluster(
-                "sess",
-                SeedClusterInput {
-                    old_cluster_id: "c001".to_string(),
-                    descriptor: desc.clone(),
-                    representative_strip_id: Some("prior-a".to_string()),
-                    representative_raw: None,
-                    roles_seen: vec![NameRole::Killer],
-                    ocr_payload: None,
-                    prior_size: Some(1),
-                    centroid_patch: None,
-                    member_strip_ids: Vec::new(),
-                    first_seen_timestamp_ms: Some(1),
-                },
-            )
-            .unwrap();
-        let second = planner
-            .seed_cluster(
-                "sess",
-                SeedClusterInput {
-                    old_cluster_id: "c002".to_string(),
-                    descriptor: desc.clone(),
-                    representative_strip_id: Some("prior-b".to_string()),
-                    representative_raw: None,
-                    roles_seen: vec![NameRole::Killer],
-                    ocr_payload: None,
-                    prior_size: Some(1),
-                    centroid_patch: None,
-                    member_strip_ids: Vec::new(),
-                    first_seen_timestamp_ms: Some(2),
-                },
-            )
-            .unwrap();
-        assert_eq!(first, "c001");
-        assert_eq!(second, "c002");
-        // Query identical glyph in row.
+        let make_planner = || {
+            let mut planner = KillfeedOcrPlanner::new(planner_config()).unwrap();
+            for (idx, id) in ["c001", "c002"].iter().enumerate() {
+                planner
+                    .seed_cluster(
+                        "sess",
+                        SeedClusterInput {
+                            old_cluster_id: id.to_string(),
+                            descriptor: desc.clone(),
+                            representative_strip_id: Some(format!("prior-{id}")),
+                            representative_raw: None,
+                            roles_seen: vec![NameRole::Killer],
+                            ocr_payload: None,
+                            prior_size: Some(1),
+                            centroid_patch: None,
+                            member_strip_ids: Vec::new(),
+                            first_seen_timestamp_ms: Some(idx as u64 + 1),
+                        },
+                    )
+                    .unwrap();
+            }
+            planner
+        };
         let row = strip_row_builder(
             "sess",
             "q1",
@@ -3931,25 +4045,91 @@ mod tests {
                 victim: None,
             },
         );
+        let mut planner = make_planner();
         let records = planner.plan_row(&glyph, &row).unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].name_cache_status, NameCacheStatus::Ambiguous);
         assert_eq!(records[0].cluster_id, None);
-        assert_eq!(records[0].ocr_disposition, OcrDisposition::SkippedAmbiguous);
+        assert_eq!(records[0].ocr_disposition, OcrDisposition::Pending);
         assert!(records[0].top_cluster_candidates.len() >= 2);
-        // Ambiguous query must not create an OCR task (seeded clusters have no
-        // payloads, but the query itself is not assigned to either).
-        assert_eq!(planner.pending_ocr_tasks().len(), 0);
+
+        // Ambiguous strip is folded into the normal OCR pending batch as a
+        // standalone task (no cluster assignment, no cache merging).
+        let tasks = planner.pending_ocr_tasks();
+        assert_eq!(tasks.len(), 1);
+        let task = tasks[0].clone();
+        assert_eq!(task.cluster_id, None);
+        assert_eq!(task.strip_id, "q1:killer");
+        assert_eq!(task.task_id, "sess:ambiguous:q1:killer");
         let raw = planner.raw_records().unwrap();
-        assert_eq!(raw[0].ocr_status, OcrStatus::SkippedAmbiguous);
+        assert_eq!(raw[0].ocr_status, OcrStatus::NoOcr);
         assert_eq!(raw[0].raw_text, None);
-        assert!(raw[0]
-            .warnings
-            .contains(&"ocr_status:skipped_ambiguous".to_string()));
+        assert_eq!(raw[0].ocr.cluster_id, None);
+        assert!(raw[0].warnings.contains(&"ocr_status:no_ocr".to_string()));
         let summary = planner.summary().unwrap();
         assert_eq!(summary.name_cache_ambiguous, 1);
-        assert_eq!(summary.ocr_skips, 1);
+        assert_eq!(summary.ocr_skips, 0);
         assert_eq!(summary.ocr_calls, 0);
+        assert_eq!(summary.pending_strips, 1);
+        assert_eq!(summary.ocr_tasks_total, 1);
+        assert!(summary.counts_sum_to_strips);
+
+        // OCR result is stored on the strip, not attached to either cluster.
+        let entry = planner
+            .apply_ocr_result(
+                &task,
+                &[OcrCandidate {
+                    text: "SimilarName".to_string(),
+                    confidence: Some(0.9),
+                    bbox: None,
+                }],
+                None,
+                &BTreeMap::new(),
+            )
+            .unwrap()
+            .unwrap();
+        let strips = planner.strip_records();
+        assert_eq!(strips[0].ocr_disposition, OcrDisposition::OcrCalled);
+        assert_eq!(strips[0].ocr_source, Some(OcrSource::OcrCall));
+        assert_eq!(strips[0].cluster_id, None);
+        let raw = planner.raw_records().unwrap();
+        assert_eq!(raw[0].ocr_status, OcrStatus::Ok);
+        assert_eq!(raw[0].raw_text.as_deref(), Some("SimilarName"));
+        assert_eq!(raw[0].ocr.cluster_id, None);
+        assert_eq!(raw[0].ocr.disposition, OcrDisposition::OcrCalled);
+        let summary = planner.summary().unwrap();
+        assert_eq!(summary.ocr_calls, 1);
+        assert_eq!(summary.pending_strips, 0);
+        assert!(summary.counts_sum_to_strips);
+        let clusters = planner.cluster_records("sess").unwrap();
+        assert_eq!(clusters.len(), 2);
+        assert!(clusters.iter().all(|c| c.size == 1));
+
+        // Replay with the same content-addressed raw cache payload reuses OCR
+        // for the standalone ambiguous strip (still no cluster assignment).
+        let mut replay = make_planner();
+        replay.plan_row(&glyph, &row).unwrap();
+        let task2 = replay.pending_ocr_tasks().pop().unwrap();
+        assert_eq!(task2.cluster_id, None);
+        let mut cache = BTreeMap::new();
+        cache.insert(entry.cache_key(), entry.payload.clone());
+        let batch_plan = replay.resolve_pending_with_raw_cache(&cache).unwrap();
+        assert_eq!(batch_plan.raw_cache_hits.len(), 1);
+        assert!(batch_plan.tasks.is_empty());
+        let strips2 = replay.strip_records();
+        assert_eq!(strips2[0].ocr_disposition, OcrDisposition::ReusedRawCache);
+        assert_eq!(strips2[0].ocr_source, Some(OcrSource::RawOcrCache));
+        assert_eq!(strips2[0].cluster_id, None);
+        let raw2 = replay.raw_records().unwrap();
+        assert_eq!(raw2[0].ocr_status, OcrStatus::Ok);
+        assert_eq!(raw2[0].raw_text.as_deref(), Some("SimilarName"));
+        assert_eq!(raw2[0].ocr.cluster_id, None);
+        let summary2 = replay.summary().unwrap();
+        assert_eq!(summary2.raw_cache_hits_this_run, 1);
+        assert_eq!(summary2.ocr_calls, 0);
+        assert_eq!(summary2.pending_strips, 0);
+        assert!(summary2.counts_sum_to_strips);
+        assert_eq!(replay.cluster_records("sess").unwrap().len(), 2);
     }
 
     #[test]

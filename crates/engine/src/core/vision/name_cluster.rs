@@ -78,37 +78,6 @@ pub const DEFAULT_TOP_CANDIDATES: usize = 5;
 /// Largest allowed shift radius in validated configs.
 pub const MAX_SHIFT_RADIUS: u32 = 8;
 
-/// Versioned name-cache false-hit/purity policy.
-///
-/// `LegacyV1` preserves the existing Python/Rust behavior: the top-2
-/// ambiguity margin is only enforced when the second candidate itself reaches
-/// `new_threshold`. `ConservativeMarginV2` requires the ambiguity margin
-/// against any runner-up candidate regardless of that runner-up's threshold.
-/// Defaults remain `LegacyV1` so Python/Rust behavior does not silently drift.
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub enum PurityPolicy {
-    /// Legacy threshold-gated ambiguity check.
-    #[default]
-    #[serde(rename = "legacy-v1")]
-    LegacyV1,
-    /// Conservative full runner-up ambiguity-margin guard.
-    #[serde(rename = "conservative-margin-v2")]
-    ConservativeMarginV2,
-}
-
-impl PurityPolicy {
-    /// Wire/config string (`legacy-v1`/`conservative-margin-v2`).
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::LegacyV1 => "legacy-v1",
-            Self::ConservativeMarginV2 => "conservative-margin-v2",
-        }
-    }
-}
-
-/// Default purity policy (kept in lockstep with the Python prototype).
-pub const DEFAULT_PURITY_POLICY: PurityPolicy = PurityPolicy::LegacyV1;
-
 /// Pixel format of a name crop buffer.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub enum PixelFormat {
@@ -839,9 +808,6 @@ pub struct NameClusterConfig {
     pub shift_radius: u32,
     /// Number of candidates retained on each item record.
     pub top_candidates: usize,
-    /// Versioned false-hit/purity policy.
-    #[serde(default)]
-    pub purity_policy: PurityPolicy,
 }
 
 impl Default for NameClusterConfig {
@@ -852,7 +818,6 @@ impl Default for NameClusterConfig {
             ambiguity_margin: DEFAULT_AMBIGUITY_MARGIN,
             shift_radius: DEFAULT_SHIFT_RADIUS,
             top_candidates: DEFAULT_TOP_CANDIDATES,
-            purity_policy: DEFAULT_PURITY_POLICY,
         }
     }
 }
@@ -927,7 +892,7 @@ pub enum AssignmentReason {
     BelowNewThreshold,
     /// Best score was between `new_threshold` and `match_threshold`.
     GreyBandBetweenNewAndMatchThreshold,
-    /// Top two relevant candidate scores were within `ambiguity_margin`.
+    /// Top two candidate scores were within `ambiguity_margin`.
     TopCandidatesWithinAmbiguityMargin,
     /// Best candidate cleared match threshold and margin.
     MatchedClearTopCandidate,
@@ -1569,9 +1534,6 @@ impl NameClusterer {
             .collect();
         let top1 = candidates.first().cloned();
         let top2 = candidates.get(1).cloned();
-        let top2_relevant = top2
-            .as_ref()
-            .filter(|candidate| candidate.score >= self.config.new_threshold);
         let margin = top1.as_ref().map(|first| match &top2 {
             Some(second) => round6((first.score - second.score) as f64),
             None => first.score,
@@ -1588,25 +1550,19 @@ impl NameClusterer {
             } else if first.score < self.config.match_threshold {
                 status = AssignmentStatus::Ambiguous;
                 reason = AssignmentReason::GreyBandBetweenNewAndMatchThreshold;
-            } else {
-                let second_for_margin = match self.config.purity_policy {
-                    PurityPolicy::LegacyV1 => top2_relevant,
-                    PurityPolicy::ConservativeMarginV2 => top2.as_ref(),
-                };
-                if let Some(second) = second_for_margin {
-                    if first.score - second.score < self.config.ambiguity_margin {
-                        status = AssignmentStatus::Ambiguous;
-                        reason = AssignmentReason::TopCandidatesWithinAmbiguityMargin;
-                    } else {
-                        status = AssignmentStatus::Matched;
-                        reason = AssignmentReason::MatchedClearTopCandidate;
-                        assigned_cluster_id = Some(first.cluster_id.clone());
-                    }
+            } else if let Some(second) = top2.as_ref() {
+                if first.score - second.score < self.config.ambiguity_margin {
+                    status = AssignmentStatus::Ambiguous;
+                    reason = AssignmentReason::TopCandidatesWithinAmbiguityMargin;
                 } else {
                     status = AssignmentStatus::Matched;
                     reason = AssignmentReason::MatchedClearTopCandidate;
                     assigned_cluster_id = Some(first.cluster_id.clone());
                 }
+            } else {
+                status = AssignmentStatus::Matched;
+                reason = AssignmentReason::MatchedClearTopCandidate;
+                assigned_cluster_id = Some(first.cluster_id.clone());
             }
         }
 
@@ -2452,80 +2408,35 @@ mod tests {
     }
 
     #[test]
-    fn conservative_purity_policy_flags_low_runner_up_false_hit() {
+    fn low_runner_up_within_margin_is_ambiguous() {
         let query = bar_descriptor(10, 40, 5, 11);
         let near = bar_descriptor(6, 28, 5, 11);
         let distant = bar_descriptor(5, 23, 5, 11);
 
-        let run = |policy: PurityPolicy| {
-            let mut clusterer = NameClusterer::new(NameClusterConfig {
-                purity_policy: policy,
-                ..NameClusterConfig::default()
-            })
+        let mut clusterer = NameClusterer::new(NameClusterConfig::default()).unwrap();
+        clusterer
+            .seed_cluster(near, Some("seed-near"), None)
             .unwrap();
-            clusterer
-                .seed_cluster(near.clone(), Some("seed-near"), None)
-                .unwrap();
-            clusterer
-                .seed_cluster(distant.clone(), Some("seed-distant"), None)
-                .unwrap();
-            clusterer
-                .add_descriptor(query.clone(), Some("query"), None)
-                .unwrap()
-        };
-
-        let legacy = run(PurityPolicy::LegacyV1);
-        assert_eq!(legacy.status, AssignmentStatus::Matched, "{legacy:?}");
-        assert_eq!(legacy.cluster_id.as_deref(), Some("c001"));
-        let top1 = legacy.top_score.unwrap();
-        let top2 = legacy.second_score.unwrap();
+        clusterer
+            .seed_cluster(distant, Some("seed-distant"), None)
+            .unwrap();
+        let item = clusterer
+            .add_descriptor(query, Some("query"), None)
+            .unwrap();
+        assert_eq!(item.status, AssignmentStatus::Ambiguous, "{item:?}");
+        assert_eq!(
+            item.reason,
+            AssignmentReason::TopCandidatesWithinAmbiguityMargin
+        );
+        assert_eq!(item.cluster_id, None);
+        assert_eq!(item.top_cluster_id.as_deref(), Some("c001"));
+        let top1 = item.top_score.unwrap();
+        let top2 = item.second_score.unwrap();
         assert!((0.66..0.70).contains(&top1), "top1={top1}");
         assert!((0.50..0.55).contains(&top2), "top2={top2}");
         assert!(top2 < DEFAULT_NEW_THRESHOLD, "top2={top2}");
-        assert!(legacy.ambiguity_margin.unwrap() < DEFAULT_AMBIGUITY_MARGIN);
-        assert!(legacy.ambiguity_margin.unwrap() > 0.10);
-
-        let conservative = run(PurityPolicy::ConservativeMarginV2);
-        assert_eq!(
-            conservative.status,
-            AssignmentStatus::Ambiguous,
-            "{conservative:?}"
-        );
-        assert_eq!(
-            conservative.reason,
-            AssignmentReason::TopCandidatesWithinAmbiguityMargin
-        );
-        assert_eq!(conservative.cluster_id, None);
-        assert_eq!(conservative.top_cluster_id.as_deref(), Some("c001"));
-        assert_eq!(conservative.top_score, legacy.top_score);
-        assert_eq!(conservative.second_score, legacy.second_score);
-
-        // Versioned policy/config defaults stay explicit and backwards compatible.
-        assert_eq!(DEFAULT_PURITY_POLICY, PurityPolicy::LegacyV1);
-        assert_eq!(PurityPolicy::LegacyV1.as_str(), "legacy-v1");
-        assert_eq!(
-            PurityPolicy::ConservativeMarginV2.as_str(),
-            "conservative-margin-v2"
-        );
-        let default_config = NameClusterConfig::default();
-        assert_eq!(default_config.purity_policy, PurityPolicy::LegacyV1);
-        let default_json = serde_json::to_string(&default_config).unwrap();
-        assert!(default_json.contains(r#""purityPolicy":"legacy-v1""#));
-        let old_config: NameClusterConfig = serde_json::from_str(
-            r#"{"matchThreshold":0.66,"newThreshold":0.58,"ambiguityMargin":0.2,"shiftRadius":1,"topCandidates":5}"#,
-        )
-        .unwrap();
-        assert_eq!(old_config, default_config);
-        let conservative_config = NameClusterConfig {
-            purity_policy: PurityPolicy::ConservativeMarginV2,
-            ..NameClusterConfig::default()
-        };
-        let conservative_json = serde_json::to_string(&conservative_config).unwrap();
-        assert!(conservative_json.contains(r#""purityPolicy":"conservative-margin-v2""#));
-        assert_eq!(
-            serde_json::from_str::<NameClusterConfig>(&conservative_json).unwrap(),
-            conservative_config
-        );
+        assert!(item.ambiguity_margin.unwrap() < DEFAULT_AMBIGUITY_MARGIN);
+        assert!(item.ambiguity_margin.unwrap() > 0.10);
     }
 
     #[test]
