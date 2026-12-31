@@ -132,6 +132,8 @@ killfeed-ocr-plan options (offline raw-pixel + JSON eval seam; no image decoder)
     [{{sessionId,seed}}],rawCache?:[RawOcrCacheEntry],ocrResults?:\n\
     [{{taskId?|stripId?|normalizedDigest?,raw?:probeJSON,error?:string}}]}}\n\
   config is recursively merged over KillfeedOcrPlannerConfig defaults.\n\
+  Rows accept legacy roleBoxes.assister or roleBoxes.assisters[]; distinct role\n\
+  keys are killer/assister/assister2/.../victim (assisters never become killer).\n\
   Output schemaVersion=1 envelope: {{schemaVersion,algoVersion,input,ocrCacheKey,\n\
     roleSemantics,plan:{{stripRecords,rawRecords,batchPlan,rawCacheEntries,\n\
     pendingTasks,summary}},normalizedStrips:[{{stripId,digest,info,luminanceSha256}}],\n\

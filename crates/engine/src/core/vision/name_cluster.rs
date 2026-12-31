@@ -78,6 +78,37 @@ pub const DEFAULT_TOP_CANDIDATES: usize = 5;
 /// Largest allowed shift radius in validated configs.
 pub const MAX_SHIFT_RADIUS: u32 = 8;
 
+/// Versioned name-cache false-hit/purity policy.
+///
+/// `LegacyV1` preserves the existing Python/Rust behavior: the top-2
+/// ambiguity margin is only enforced when the second candidate itself reaches
+/// `new_threshold`. `ConservativeMarginV2` requires the ambiguity margin
+/// against any runner-up candidate regardless of that runner-up's threshold.
+/// Defaults remain `LegacyV1` so Python/Rust behavior does not silently drift.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum PurityPolicy {
+    /// Legacy threshold-gated ambiguity check.
+    #[default]
+    #[serde(rename = "legacy-v1")]
+    LegacyV1,
+    /// Conservative full runner-up ambiguity-margin guard.
+    #[serde(rename = "conservative-margin-v2")]
+    ConservativeMarginV2,
+}
+
+impl PurityPolicy {
+    /// Wire/config string (`legacy-v1`/`conservative-margin-v2`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LegacyV1 => "legacy-v1",
+            Self::ConservativeMarginV2 => "conservative-margin-v2",
+        }
+    }
+}
+
+/// Default purity policy (kept in lockstep with the Python prototype).
+pub const DEFAULT_PURITY_POLICY: PurityPolicy = PurityPolicy::LegacyV1;
+
 /// Pixel format of a name crop buffer.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub enum PixelFormat {
@@ -808,6 +839,9 @@ pub struct NameClusterConfig {
     pub shift_radius: u32,
     /// Number of candidates retained on each item record.
     pub top_candidates: usize,
+    /// Versioned false-hit/purity policy.
+    #[serde(default)]
+    pub purity_policy: PurityPolicy,
 }
 
 impl Default for NameClusterConfig {
@@ -818,6 +852,7 @@ impl Default for NameClusterConfig {
             ambiguity_margin: DEFAULT_AMBIGUITY_MARGIN,
             shift_radius: DEFAULT_SHIFT_RADIUS,
             top_candidates: DEFAULT_TOP_CANDIDATES,
+            purity_policy: DEFAULT_PURITY_POLICY,
         }
     }
 }
@@ -988,8 +1023,26 @@ pub struct ClusterRecord {
     pub representative_raw: Option<CropMetadata>,
     /// Representative descriptor.
     pub representative_descriptor: NameDescriptor,
+    /// Exact running cluster centroid patch (`0..=1` per cell).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub centroid_patch: Vec<f32>,
     /// Compact signature of the running cluster centroid.
     pub centroid_signature: Vec<f32>,
+}
+
+/// Optional exact state used when seeding a persisted cluster.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ClusterSeedState {
+    /// Exact centroid patch from the previous run, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub centroid_patch: Option<Vec<f32>>,
+    /// Prior member count used for centroid weighting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prior_size: Option<u32>,
+    /// Prior member item ids (enables idempotent replay without double-counting).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub member_ids: Vec<String>,
 }
 
 /// Counts by assignment status.
@@ -1040,6 +1093,15 @@ pub struct ClusterSnapshot {
     pub items: Vec<ClusterItemRecord>,
 }
 
+fn validate_centroid_patch(patch: &[f32]) -> Result<(), NameClusterError> {
+    if patch.len() != CANVAS_PIXELS || patch.iter().any(|value| !value.is_finite()) {
+        return Err(NameClusterError::InvalidDescriptor(format!(
+            "centroid patch must contain {CANVAS_PIXELS} finite values"
+        )));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug)]
 struct Cluster {
     cluster_id: String,
@@ -1062,16 +1124,63 @@ impl Cluster {
             representative_item_id: self.representative_item_id.clone(),
             representative_raw: self.representative_raw.clone(),
             representative_descriptor: self.representative_descriptor.clone(),
+            centroid_patch: self.centroid.clone(),
             centroid_signature: signature_from_f32(&self.centroid),
         }
     }
 
+    fn from_record(record: &ClusterRecord, session_id: &str) -> Result<Self, NameClusterError> {
+        if record.session_id != session_id {
+            return Err(NameClusterError::InvalidConfig(format!(
+                "cluster {} session {} does not match snapshot session {}",
+                record.cluster_id, record.session_id, session_id
+            )));
+        }
+        if record.size == 0 || record.size < record.member_ids.len() as u32 {
+            return Err(NameClusterError::InvalidConfig(format!(
+                "cluster {} has invalid size {} for {} member ids",
+                record.cluster_id,
+                record.size,
+                record.member_ids.len()
+            )));
+        }
+        if record.member_ids.is_empty() || record.member_ids.iter().any(|id| id.trim().is_empty()) {
+            return Err(NameClusterError::InvalidConfig(format!(
+                "cluster {} must have non-empty member ids",
+                record.cluster_id
+            )));
+        }
+        record.representative_descriptor.validate()?;
+        let centroid = if record.centroid_patch.is_empty() {
+            // Older snapshots only stored the signature; fall back deterministically.
+            record.representative_descriptor.patch_f32()
+        } else {
+            validate_centroid_patch(&record.centroid_patch)?;
+            record.centroid_patch.clone()
+        };
+        Ok(Self {
+            cluster_id: record.cluster_id.clone(),
+            session_id: record.session_id.clone(),
+            representative_item_id: record.representative_item_id.clone(),
+            representative_descriptor: record.representative_descriptor.clone(),
+            representative_raw: record.representative_raw.clone(),
+            centroid,
+            size: record.size,
+            member_ids: record.member_ids.clone(),
+        })
+    }
+
+    /// Add a member once; replaying a known member id is a no-op so centroids
+    /// and counts do not drift on exact-state replay.
     fn add_member(
         &mut self,
         item_id: String,
         descriptor: &NameDescriptor,
         raw: Option<CropMetadata>,
-    ) {
+    ) -> bool {
+        if self.member_ids.iter().any(|existing| existing == &item_id) {
+            return false;
+        }
         let dp = descriptor.patch_f32();
         let n = self.size as f32;
         self.size += 1;
@@ -1083,6 +1192,7 @@ impl Cluster {
         if self.representative_raw.is_none() && raw.is_some() {
             self.representative_raw = raw;
         }
+        true
     }
 }
 
@@ -1154,6 +1264,104 @@ impl NameClusterer {
             clusters: self.clusters(),
             items: self.items.clone(),
         }
+    }
+
+    /// Restore a clusterer from a persisted snapshot so subsequent items replay
+    /// against the exact centroid/size/member/id state.
+    ///
+    /// New snapshots carry `centroidPatch`; older snapshots without it fall
+    /// back to the representative descriptor patch (documented legacy limit).
+    pub fn from_snapshot(snapshot: ClusterSnapshot) -> Result<Self, NameClusterError> {
+        let ClusterSnapshot {
+            summary,
+            clusters: cluster_records,
+            items,
+        } = snapshot;
+        summary.config.validate()?;
+        let config = summary.config.clone();
+        let session_id = summary.session_id.clone();
+        if session_id.trim().is_empty() {
+            return Err(NameClusterError::InvalidConfig(
+                "snapshot session id must not be empty".to_string(),
+            ));
+        }
+        let mut used_item_ids = BTreeSet::new();
+        for item in &items {
+            if item.item_id.trim().is_empty() {
+                return Err(NameClusterError::InvalidItemId(
+                    "item id must not be empty".to_string(),
+                ));
+            }
+            if item.session_id != session_id {
+                return Err(NameClusterError::InvalidConfig(format!(
+                    "item {} session {} does not match snapshot session {}",
+                    item.item_id, item.session_id, session_id
+                )));
+            }
+            if !used_item_ids.insert(item.item_id.clone()) {
+                return Err(NameClusterError::InvalidItemId(format!(
+                    "duplicate item id in snapshot: {}",
+                    item.item_id
+                )));
+            }
+            item.descriptor.validate()?;
+        }
+        let mut clusters = Vec::with_capacity(cluster_records.len());
+        let mut cluster_ids = BTreeSet::new();
+        let mut next_cluster = 1usize;
+        for record in &cluster_records {
+            if record.cluster_id.trim().is_empty() {
+                return Err(NameClusterError::InvalidConfig(
+                    "cluster id must not be empty".to_string(),
+                ));
+            }
+            if !cluster_ids.insert(record.cluster_id.clone()) {
+                return Err(NameClusterError::InvalidConfig(format!(
+                    "duplicate cluster id in snapshot: {}",
+                    record.cluster_id
+                )));
+            }
+            let numeric = record
+                .cluster_id
+                .strip_prefix('c')
+                .and_then(|rest| rest.parse::<usize>().ok())
+                .ok_or_else(|| {
+                    NameClusterError::InvalidConfig(format!(
+                        "invalid cluster id in snapshot: {}",
+                        record.cluster_id
+                    ))
+                })?;
+            next_cluster = next_cluster.max(numeric.saturating_add(1));
+            let cluster = Cluster::from_record(record, &session_id)?;
+            // Only item records and the seeded representative id consume
+            // item-id namespace; prior member ids stay replayable and are
+            // deduplicated by `Cluster::add_member`.
+            used_item_ids.insert(cluster.representative_item_id.clone());
+            clusters.push(cluster);
+        }
+        let mut next_item = 1usize;
+        for id in &used_item_ids {
+            if let Some(rest) = id.strip_prefix("item-") {
+                if let Ok(numeric) = rest.parse::<usize>() {
+                    next_item = next_item.max(numeric.saturating_add(1));
+                }
+            }
+        }
+        let clusterer = Self {
+            session_id,
+            config,
+            clusters,
+            items,
+            used_item_ids,
+            next_cluster,
+            next_item,
+        };
+        if clusterer.summary() != summary {
+            return Err(NameClusterError::InvalidConfig(
+                "snapshot summary does not match clusters/items".to_string(),
+            ));
+        }
+        Ok(clusterer)
     }
 
     /// Summary of the current store state.
@@ -1268,18 +1476,64 @@ impl NameClusterer {
         item_id: Option<&str>,
         raw: Option<CropMetadata>,
     ) -> Result<ClusterRecord, NameClusterError> {
+        self.seed_cluster_with_state(descriptor, item_id, raw, ClusterSeedState::default())
+    }
+
+    /// Seed a cluster with exact persisted centroid/size/member state.
+    ///
+    /// Missing state falls back to the descriptor patch with size 1 (legacy
+    /// behavior); supplied centroids/member ids enable exact cache replay.
+    pub fn seed_cluster_with_state(
+        &mut self,
+        descriptor: NameDescriptor,
+        item_id: Option<&str>,
+        raw: Option<CropMetadata>,
+        state: ClusterSeedState,
+    ) -> Result<ClusterRecord, NameClusterError> {
         descriptor.validate()?;
+        let centroid = match state.centroid_patch.as_ref() {
+            Some(patch) => {
+                validate_centroid_patch(patch)?;
+                patch.clone()
+            }
+            None => descriptor.patch_f32(),
+        };
+        let member_ids = if state.member_ids.is_empty() {
+            Vec::new()
+        } else {
+            let mut seen = BTreeSet::new();
+            for id in &state.member_ids {
+                if id.trim().is_empty() {
+                    return Err(NameClusterError::InvalidItemId(
+                        "cluster seed member id must not be empty".to_string(),
+                    ));
+                }
+                if !seen.insert(id.clone()) {
+                    return Err(NameClusterError::InvalidItemId(format!(
+                        "duplicate cluster seed member id: {id}"
+                    )));
+                }
+            }
+            state.member_ids
+        };
+        let prior_size = state.prior_size.unwrap_or(1).max(1);
         let iid = self.resolve_item_id(item_id)?;
         let cid = self.new_cluster_id();
+        let member_ids = if member_ids.is_empty() {
+            vec![iid.clone()]
+        } else {
+            member_ids
+        };
+        let size = prior_size.max(member_ids.len() as u32);
         let cluster = Cluster {
             cluster_id: cid,
             session_id: self.session_id.clone(),
-            representative_item_id: iid.clone(),
-            centroid: descriptor.patch_f32(),
+            representative_item_id: iid,
+            centroid,
             representative_descriptor: descriptor,
             representative_raw: raw,
-            size: 1,
-            member_ids: vec![iid],
+            size,
+            member_ids,
         };
         let record = cluster.to_record();
         self.clusters.push(cluster);
@@ -1334,19 +1588,25 @@ impl NameClusterer {
             } else if first.score < self.config.match_threshold {
                 status = AssignmentStatus::Ambiguous;
                 reason = AssignmentReason::GreyBandBetweenNewAndMatchThreshold;
-            } else if let Some(second) = top2_relevant {
-                if first.score - second.score < self.config.ambiguity_margin {
-                    status = AssignmentStatus::Ambiguous;
-                    reason = AssignmentReason::TopCandidatesWithinAmbiguityMargin;
+            } else {
+                let second_for_margin = match self.config.purity_policy {
+                    PurityPolicy::LegacyV1 => top2_relevant,
+                    PurityPolicy::ConservativeMarginV2 => top2.as_ref(),
+                };
+                if let Some(second) = second_for_margin {
+                    if first.score - second.score < self.config.ambiguity_margin {
+                        status = AssignmentStatus::Ambiguous;
+                        reason = AssignmentReason::TopCandidatesWithinAmbiguityMargin;
+                    } else {
+                        status = AssignmentStatus::Matched;
+                        reason = AssignmentReason::MatchedClearTopCandidate;
+                        assigned_cluster_id = Some(first.cluster_id.clone());
+                    }
                 } else {
                     status = AssignmentStatus::Matched;
                     reason = AssignmentReason::MatchedClearTopCandidate;
                     assigned_cluster_id = Some(first.cluster_id.clone());
                 }
-            } else {
-                status = AssignmentStatus::Matched;
-                reason = AssignmentReason::MatchedClearTopCandidate;
-                assigned_cluster_id = Some(first.cluster_id.clone());
             }
         }
 
@@ -2158,6 +2418,226 @@ mod tests {
             assert!(
                 (actual - expected).abs() <= 0.03,
                 "parity {label}: rust={actual} python={expected}"
+            );
+        }
+    }
+
+    fn bar_descriptor(x0: usize, x1: usize, y0: usize, y1: usize) -> NameDescriptor {
+        let mut patch = vec![0u8; CANVAS_PIXELS];
+        for y in y0..y1 {
+            for x in x0..x1 {
+                patch[y * CANVAS_WIDTH + x] = 255;
+            }
+        }
+        let patch_f64: Vec<f64> = patch.iter().map(|&b| b as f64 / 255.0).collect();
+        let signature = signature_from_f64(&patch_f64);
+        let fingerprint = patch_fingerprint(&patch);
+        NameDescriptor {
+            canvas: [CANVAS_WIDTH as u32, CANVAS_HEIGHT as u32],
+            patch,
+            signature,
+            meta: DescriptorMeta {
+                source_width: CANVAS_WIDTH as u32,
+                source_height: CANVAS_HEIGHT as u32,
+                format: PixelFormat::Gray8,
+                polarity: ContrastPolarity::Positive,
+                centroid: [0.5, 0.5],
+                sigma: [SIGMA_FLOOR as f32, SIGMA_FLOOR as f32],
+                foreground_mass: 1.0,
+                background_kernel: 1,
+                empty: false,
+            },
+            fingerprint,
+        }
+    }
+
+    #[test]
+    fn conservative_purity_policy_flags_low_runner_up_false_hit() {
+        let query = bar_descriptor(10, 40, 5, 11);
+        let near = bar_descriptor(6, 28, 5, 11);
+        let distant = bar_descriptor(5, 23, 5, 11);
+
+        let run = |policy: PurityPolicy| {
+            let mut clusterer = NameClusterer::new(NameClusterConfig {
+                purity_policy: policy,
+                ..NameClusterConfig::default()
+            })
+            .unwrap();
+            clusterer
+                .seed_cluster(near.clone(), Some("seed-near"), None)
+                .unwrap();
+            clusterer
+                .seed_cluster(distant.clone(), Some("seed-distant"), None)
+                .unwrap();
+            clusterer
+                .add_descriptor(query.clone(), Some("query"), None)
+                .unwrap()
+        };
+
+        let legacy = run(PurityPolicy::LegacyV1);
+        assert_eq!(legacy.status, AssignmentStatus::Matched, "{legacy:?}");
+        assert_eq!(legacy.cluster_id.as_deref(), Some("c001"));
+        let top1 = legacy.top_score.unwrap();
+        let top2 = legacy.second_score.unwrap();
+        assert!((0.66..0.70).contains(&top1), "top1={top1}");
+        assert!((0.50..0.55).contains(&top2), "top2={top2}");
+        assert!(top2 < DEFAULT_NEW_THRESHOLD, "top2={top2}");
+        assert!(legacy.ambiguity_margin.unwrap() < DEFAULT_AMBIGUITY_MARGIN);
+        assert!(legacy.ambiguity_margin.unwrap() > 0.10);
+
+        let conservative = run(PurityPolicy::ConservativeMarginV2);
+        assert_eq!(
+            conservative.status,
+            AssignmentStatus::Ambiguous,
+            "{conservative:?}"
+        );
+        assert_eq!(
+            conservative.reason,
+            AssignmentReason::TopCandidatesWithinAmbiguityMargin
+        );
+        assert_eq!(conservative.cluster_id, None);
+        assert_eq!(conservative.top_cluster_id.as_deref(), Some("c001"));
+        assert_eq!(conservative.top_score, legacy.top_score);
+        assert_eq!(conservative.second_score, legacy.second_score);
+
+        // Versioned policy/config defaults stay explicit and backwards compatible.
+        assert_eq!(DEFAULT_PURITY_POLICY, PurityPolicy::LegacyV1);
+        assert_eq!(PurityPolicy::LegacyV1.as_str(), "legacy-v1");
+        assert_eq!(
+            PurityPolicy::ConservativeMarginV2.as_str(),
+            "conservative-margin-v2"
+        );
+        let default_config = NameClusterConfig::default();
+        assert_eq!(default_config.purity_policy, PurityPolicy::LegacyV1);
+        let default_json = serde_json::to_string(&default_config).unwrap();
+        assert!(default_json.contains(r#""purityPolicy":"legacy-v1""#));
+        let old_config: NameClusterConfig = serde_json::from_str(
+            r#"{"matchThreshold":0.66,"newThreshold":0.58,"ambiguityMargin":0.2,"shiftRadius":1,"topCandidates":5}"#,
+        )
+        .unwrap();
+        assert_eq!(old_config, default_config);
+        let conservative_config = NameClusterConfig {
+            purity_policy: PurityPolicy::ConservativeMarginV2,
+            ..NameClusterConfig::default()
+        };
+        let conservative_json = serde_json::to_string(&conservative_config).unwrap();
+        assert!(conservative_json.contains(r#""purityPolicy":"conservative-margin-v2""#));
+        assert_eq!(
+            serde_json::from_str::<NameClusterConfig>(&conservative_json).unwrap(),
+            conservative_config
+        );
+    }
+
+    #[test]
+    fn snapshot_restore_and_exact_seed_replay_are_stable() {
+        let config = NameClusterConfig::default();
+        let mut original = NameClusterer::with_session("sess", config.clone()).unwrap();
+        original
+            .add_image(&default_image("KESTREL7"), Some("row-1"), None)
+            .unwrap();
+        original
+            .add_image(&default_image("SHALE"), Some("row-2"), None)
+            .unwrap();
+        original
+            .add_image(&default_image("KESTREL7"), Some("row-3"), None)
+            .unwrap();
+        let snapshot = original.snapshot();
+        assert!(snapshot
+            .clusters
+            .iter()
+            .all(|c| c.centroid_patch.len() == CANVAS_PIXELS));
+        let json = serde_json::to_string(&snapshot).unwrap();
+        assert!(json.contains("centroidPatch"));
+        let roundtrip: ClusterSnapshot = serde_json::from_str(&json).unwrap();
+        assert_eq!(roundtrip, snapshot);
+        let mut restored = NameClusterer::from_snapshot(snapshot.clone()).unwrap();
+        assert_eq!(restored.snapshot(), snapshot);
+
+        // Continuing original and restored with identical inputs must stay identical.
+        for (idx, name) in ["MARROW23", "KESTREL7", "SHALE"].iter().enumerate() {
+            let item_id = format!("resume-{idx}");
+            original
+                .add_image(&default_image(name), Some(&item_id), None)
+                .unwrap();
+            restored
+                .add_image(&default_image(name), Some(&item_id), None)
+                .unwrap();
+        }
+        assert_eq!(restored.snapshot(), original.snapshot());
+
+        // Exact seeded centroid/member state + idempotent member replay.
+        let descriptor = descriptor("KESTREL7");
+        let exact_centroid: Vec<f32> = descriptor
+            .patch_f32()
+            .into_iter()
+            .map(|value| (value * 0.75 + 0.125).min(1.0))
+            .collect();
+        let seed_state = ClusterSeedState {
+            centroid_patch: Some(exact_centroid.clone()),
+            prior_size: Some(2),
+            member_ids: vec!["m1".to_string(), "m2".to_string()],
+        };
+        let mut seeded = NameClusterer::with_session("seed-sess", config).unwrap();
+        let before = seeded
+            .seed_cluster_with_state(
+                descriptor.clone(),
+                Some("cache-c001"),
+                None,
+                seed_state.clone(),
+            )
+            .unwrap();
+        assert_eq!(before.size, 2);
+        assert_eq!(before.member_ids, vec!["m1", "m2"]);
+        assert_eq!(before.centroid_patch, exact_centroid);
+        // A snapshot of the seeded state also restores exact state and allows
+        // replaying a prior member id idempotently.
+        let mut restored_before_replay = NameClusterer::from_snapshot(seeded.snapshot()).unwrap();
+        let restored_replay = restored_before_replay
+            .add_descriptor(descriptor.clone(), Some("m1"), None)
+            .unwrap();
+        assert_eq!(restored_replay.status, AssignmentStatus::Matched);
+        assert_eq!(restored_replay.cluster_id.as_deref(), Some("c001"));
+        assert_eq!(restored_before_replay.clusters()[0].size, before.size);
+        assert_eq!(
+            restored_before_replay.clusters()[0].centroid_patch,
+            before.centroid_patch
+        );
+        let replay = seeded
+            .add_descriptor(descriptor.clone(), Some("m1"), None)
+            .unwrap();
+        assert_eq!(replay.status, AssignmentStatus::Matched);
+        assert_eq!(replay.cluster_id.as_deref(), Some("c001"));
+        let after = seeded.clusters();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].size, before.size);
+        assert_eq!(after[0].member_ids, before.member_ids);
+        assert_eq!(after[0].centroid_patch, before.centroid_patch);
+
+        // Seeded snapshot restore preserves exact state and ids.
+        let seeded_snapshot = seeded.snapshot();
+        let mut restored_seeded = NameClusterer::from_snapshot(seeded_snapshot.clone()).unwrap();
+        assert_eq!(restored_seeded.snapshot(), seeded_snapshot);
+        let next = restored_seeded
+            .add_image(&default_image("KESTREL7"), Some("post-restore"), None)
+            .unwrap();
+        assert_eq!(next.cluster_id.as_deref(), Some("c001"));
+
+        // Legacy snapshot without centroidPatch falls back to representative patch.
+        let legacy_snapshot_val: serde_json::Value = serde_json::to_value(&snapshot).unwrap();
+        let mut legacy_snapshot_val = legacy_snapshot_val;
+        for cluster in legacy_snapshot_val["clusters"].as_array_mut().unwrap() {
+            cluster.as_object_mut().unwrap().remove("centroidPatch");
+        }
+        let legacy_snapshot: ClusterSnapshot = serde_json::from_value(legacy_snapshot_val).unwrap();
+        assert!(legacy_snapshot
+            .clusters
+            .iter()
+            .all(|c| c.centroid_patch.is_empty()));
+        let legacy_restored = NameClusterer::from_snapshot(legacy_snapshot).unwrap();
+        for cluster in legacy_restored.clusters() {
+            assert_eq!(
+                cluster.centroid_patch,
+                cluster.representative_descriptor.patch_f32()
             );
         }
     }

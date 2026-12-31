@@ -43,16 +43,16 @@
 //!   [`OcrRawRecord`] carries only raw OCR evidence, never rewritten text or
 //!   roster/economy fields.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::layout::PixelRect;
 use super::name_cluster::{
-    AssignmentReason, AssignmentStatus, ClusterCandidate, ClusterRecord, CropMetadata,
-    DescriptorMeta, NameClusterConfig, NameClusterError, NameClusterer, NameDescriptor, NameImage,
-    PixelFormat,
+    AssignmentReason, AssignmentStatus, ClusterCandidate, ClusterRecord, ClusterSeedState,
+    ClusterSnapshot, CropMetadata, DescriptorMeta, NameClusterConfig, NameClusterError,
+    NameClusterer, NameDescriptor, NameImage, PixelFormat, PurityPolicy,
 };
 use super::ocr::OcrBbox;
 
@@ -145,6 +145,121 @@ impl NameRole {
     }
 }
 
+/// Distinct role slot preserving multiple assisters per killfeed row.
+///
+/// Serialized as the canonical wire key `killer`, `assister`, `assister2`, ...
+/// or `victim` so Stage 2/Python adapter role strings round-trip exactly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RoleSlot {
+    role: NameRole,
+    assister_index: Option<u32>,
+}
+
+impl RoleSlot {
+    /// Killer slot.
+    pub const fn killer() -> Self {
+        Self {
+            role: NameRole::Killer,
+            assister_index: None,
+        }
+    }
+
+    /// Zero-based assister slot (`0` -> `assister`, `1` -> `assister2`, ...).
+    pub const fn assister(index: u32) -> Self {
+        Self {
+            role: NameRole::Assister,
+            assister_index: Some(index),
+        }
+    }
+
+    /// Victim slot.
+    pub const fn victim() -> Self {
+        Self {
+            role: NameRole::Victim,
+            assister_index: None,
+        }
+    }
+
+    /// Legacy single-role mapping (first assister for `NameRole::Assister`).
+    pub const fn for_role_group(role: NameRole) -> Self {
+        match role {
+            NameRole::Killer => Self::killer(),
+            NameRole::Assister => Self::assister(0),
+            NameRole::Victim => Self::victim(),
+        }
+    }
+
+    /// Underlying broad role group.
+    pub const fn role_group(self) -> NameRole {
+        self.role
+    }
+
+    /// Zero-based assister index (`None` for killer/victim).
+    pub const fn assister_index(self) -> Option<u32> {
+        self.assister_index
+    }
+
+    /// Whether this slot is an assister.
+    pub const fn is_assister(self) -> bool {
+        matches!(self.role, NameRole::Assister)
+    }
+
+    /// Canonical wire key (`killer`/`assister`/`assister2`/.../`victim`).
+    pub fn key(self) -> String {
+        match (self.role, self.assister_index) {
+            (NameRole::Killer, _) => "killer".to_string(),
+            (NameRole::Victim, _) => "victim".to_string(),
+            (NameRole::Assister, Some(index)) if index == 0 => "assister".to_string(),
+            (NameRole::Assister, Some(index)) => format!("assister{}", index + 1),
+            (NameRole::Assister, None) => "assister".to_string(),
+        }
+    }
+
+    /// Parse canonical wire key (returns `None` for unknown/invalid keys).
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "killer" => Some(Self::killer()),
+            "assister" => Some(Self::assister(0)),
+            "victim" => Some(Self::victim()),
+            _ => {
+                let rest = key.strip_prefix("assister")?;
+                let suffix: u32 = rest.parse().ok()?;
+                if suffix >= 2 {
+                    Some(Self::assister(suffix - 1))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for RoleSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.key())
+    }
+}
+
+impl Serialize for RoleSlot {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(&self.key())
+    }
+}
+
+impl<'de> Deserialize<'de> for RoleSlot {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let key = String::deserialize(deserializer)?;
+        Self::from_key(&key)
+            .ok_or_else(|| serde::de::Error::custom(format!("invalid killfeed role key: {key}")))
+    }
+}
+
 /// Explicit role/economy semantics emitted alongside evaluation summaries.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -219,22 +334,92 @@ pub struct RoleBoxes {
     /// Killer name box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub killer: Option<RoleBox>,
-    /// Optional assister name box (independent from killer).
+    /// Optional legacy single-assister box (equivalent to `assisters[0]`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assister: Option<RoleBox>,
+    /// Optional additional assisters (authoritative when non-empty).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assisters: Vec<RoleBox>,
     /// Victim name box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub victim: Option<RoleBox>,
 }
 
 impl RoleBoxes {
-    /// Get the role box for a role.
+    /// Get the role box for a legacy role group (first assister for `Assister`).
     pub fn get(&self, role: NameRole) -> Option<&RoleBox> {
         match role {
             NameRole::Killer => self.killer.as_ref(),
-            NameRole::Assister => self.assister.as_ref(),
+            NameRole::Assister => self.assisters.first().or(self.assister.as_ref()),
             NameRole::Victim => self.victim.as_ref(),
         }
+    }
+
+    /// Get the role box for a specific slot (including multiple assisters).
+    pub fn get_slot(&self, slot: RoleSlot) -> Option<&RoleBox> {
+        match slot.role_group() {
+            NameRole::Killer => self.killer.as_ref(),
+            NameRole::Victim => self.victim.as_ref(),
+            NameRole::Assister => {
+                let index = slot.assister_index().unwrap_or(0) as usize;
+                if !self.assisters.is_empty() {
+                    self.assisters.get(index)
+                } else if index == 0 {
+                    self.assister.as_ref()
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// Present role slots in deterministic killer/assister.../victim order.
+    pub fn ordered_slots(&self) -> Vec<(RoleSlot, &RoleBox)> {
+        let mut out = Vec::new();
+        if let Some(killer) = self.killer.as_ref() {
+            out.push((RoleSlot::killer(), killer));
+        }
+        if !self.assisters.is_empty() {
+            for (index, box_) in self.assisters.iter().enumerate() {
+                out.push((RoleSlot::assister(index as u32), box_));
+            }
+        } else if let Some(assister) = self.assister.as_ref() {
+            out.push((RoleSlot::assister(0), assister));
+        }
+        if let Some(victim) = self.victim.as_ref() {
+            out.push((RoleSlot::victim(), victim));
+        }
+        out
+    }
+
+    fn validate(&self) -> Result<(), KillfeedOcrError> {
+        if let Some(box_) = &self.killer {
+            box_.validate("killer")?;
+        }
+        if let Some(box_) = &self.assister {
+            box_.validate("assister")?;
+        }
+        for (index, box_) in self.assisters.iter().enumerate() {
+            let label = RoleSlot::assister(index as u32).key();
+            box_.validate(&label)?;
+        }
+        if let (Some(legacy), Some(first)) = (self.assister.as_ref(), self.assisters.first()) {
+            if legacy != first {
+                return Err(KillfeedOcrError::InvalidInput(
+                    "roleBoxes assister conflicts with assisters[0]".to_string(),
+                ));
+            }
+        }
+        if self.killer.is_none()
+            && self.assister.is_none()
+            && self.assisters.is_empty()
+            && self.victim.is_none()
+        {
+            return Err(KillfeedOcrError::InvalidInput(
+                "row has no role boxes".to_string(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -273,7 +458,12 @@ pub struct RowStripInput {
 impl RowStripInput {
     /// Strip identifier (`<rowId>:<role>`), keeping roles distinct.
     pub fn strip_id(&self, role: NameRole) -> String {
-        format!("{}:{}", self.row_id, role.as_str())
+        self.strip_id_for_slot(RoleSlot::for_role_group(role))
+    }
+
+    /// Strip identifier for a specific role slot (`assister2`, ...).
+    pub fn strip_id_for_slot(&self, slot: RoleSlot) -> String {
+        format!("{}:{}", self.row_id, slot.key())
     }
 
     fn validate(&self) -> Result<(), KillfeedOcrError> {
@@ -299,19 +489,7 @@ impl RowStripInput {
                 )));
             }
         }
-        for role in NameRole::ALL {
-            if let Some(box_) = self.role_boxes.get(role) {
-                box_.validate(role.as_str())?;
-            }
-        }
-        if self.role_boxes.killer.is_none()
-            && self.role_boxes.assister.is_none()
-            && self.role_boxes.victim.is_none()
-        {
-            return Err(KillfeedOcrError::InvalidInput(
-                "row has no role boxes".to_string(),
-            ));
-        }
+        self.role_boxes.validate()?;
         Ok(())
     }
 }
@@ -470,8 +648,8 @@ pub struct RoleStripCrop {
     pub frame_id: String,
     /// Optional capture timestamp (epoch ms).
     pub timestamp_ms: Option<u64>,
-    /// Role (kept distinct).
-    pub role: NameRole,
+    /// Role slot (kept distinct; multiple assisters supported).
+    pub role: RoleSlot,
     /// Original role box in source pixels.
     pub role_box: PixelRect,
     /// Clipped padded crop box used for descriptor/normalization.
@@ -567,8 +745,13 @@ pub struct StripPlanRecord {
     pub row_id: String,
     /// Optional capture timestamp.
     pub timestamp_ms: Option<u64>,
-    /// Role (never rewritten; assister is not killer).
-    pub role: NameRole,
+    /// Role slot key (never rewritten; anyone assister is not killer).
+    pub role: RoleSlot,
+    /// Broad role group (`killer`/`assister`/`victim`).
+    pub role_group: NameRole,
+    /// Zero-based assister index for assister slots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assister_index: Option<u32>,
     /// Original role box.
     pub role_box: PixelRect,
     /// Clipped padded crop box (`None` for empty-crop low-quality skips).
@@ -631,8 +814,13 @@ pub struct OcrTaskRecord {
     pub cluster_id: String,
     /// Representative strip id to OCR.
     pub strip_id: String,
-    /// Role of the representative strip.
-    pub role: NameRole,
+    /// Role slot of the representative strip.
+    pub role: RoleSlot,
+    /// Broad role group (`killer`/`assister`/`victim`).
+    pub role_group: NameRole,
+    /// Zero-based assister index for assister slots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assister_index: Option<u32>,
     /// Normalized strip digest (raw cache payload digest).
     pub normalized_digest: String,
     /// Normalized strip metadata.
@@ -920,8 +1108,13 @@ pub struct OcrRawRecord {
     pub row_id: String,
     /// Optional capture timestamp.
     pub timestamp_ms: Option<u64>,
-    /// Role (never rewritten here).
-    pub role: NameRole,
+    /// Role slot (never rewritten here).
+    pub role: RoleSlot,
+    /// Broad role group (`killer`/`assister`/`victim`).
+    pub role_group: NameRole,
+    /// Zero-based assister index for assister slots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assister_index: Option<u32>,
     /// Original role box.
     pub role_box: PixelRect,
     /// Clipped padded crop box if available.
@@ -1190,6 +1383,13 @@ impl KillfeedOcrPlannerConfig {
 }
 
 /// Input for seeding a previously cached cluster (across runs).
+///
+/// Pass `prior_size`, `centroid_patch`, and `member_strip_ids` from a
+/// persisted [`ClusterRecord`] for exact centroid/member state replay. Per-strip
+/// ambiguous decisions are not stored in this seed input: they reproduce
+/// deterministically when replaying the same ordered rows, or can be preserved
+/// fully through [`KillfeedOcrPlanner::cluster_snapshot`] /
+/// [`NameClusterer::from_snapshot`].
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SeedClusterInput {
@@ -1207,6 +1407,12 @@ pub struct SeedClusterInput {
     pub ocr_payload: Option<RawOcrPayload>,
     /// Prior cluster size.
     pub prior_size: Option<u32>,
+    /// Exact prior centroid patch from [`ClusterRecord::centroid_patch`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub centroid_patch: Option<Vec<f32>>,
+    /// Prior member strip/item ids for idempotent centroid replay.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub member_strip_ids: Vec<String>,
     /// First seen timestamp.
     pub first_seen_timestamp_ms: Option<u64>,
 }
@@ -1255,6 +1461,8 @@ pub struct PlannerSummary {
     pub representative_reduction_ratio: Option<f64>,
     /// Whether all strip dispositions accounted for exactly.
     pub counts_sum_to_strips: bool,
+    /// Active versioned name-cache purity policy.
+    pub name_cluster_policy: PurityPolicy,
     /// Fixed role/economy semantics.
     pub role_semantics: RoleSemantics,
 }
@@ -1362,7 +1570,7 @@ impl KillfeedOcrPlanner {
             .map(|c| c.prior_size)
     }
 
-    /// Access a session's cluster snapshot (for persistence/diagnostics).
+    /// Access a session's cluster records (for persistence/diagnostics).
     pub fn cluster_records(
         &self,
         session_id: &str,
@@ -1370,6 +1578,14 @@ impl KillfeedOcrPlanner {
         self.sessions
             .get(session_id)
             .map(|s| s.clusterer.clusters())
+            .ok_or_else(|| KillfeedOcrError::InvalidInput(format!("unknown session: {session_id}")))
+    }
+
+    /// Exact clusterer snapshot for a session (full centroids/items/state).
+    pub fn cluster_snapshot(&self, session_id: &str) -> Result<ClusterSnapshot, KillfeedOcrError> {
+        self.sessions
+            .get(session_id)
+            .map(|s| s.clusterer.snapshot())
             .ok_or_else(|| KillfeedOcrError::InvalidInput(format!("unknown session: {session_id}")))
     }
 
@@ -1398,7 +1614,9 @@ impl KillfeedOcrPlanner {
     /// Seed an existing cached cluster (for cross-run/name-cache reuse).
     ///
     /// Payloads are only accepted for the currently active OCR key; mismatched
-    /// keys must be filtered by the caller or will be rejected.
+    /// keys must be filtered by the caller or will be rejected. Supplying
+    /// `centroid_patch`/`member_strip_ids` from `cluster_records()` restores the
+    /// exact running centroid and avoids replay double-counting.
     pub fn seed_cluster(
         &mut self,
         session_id: &str,
@@ -1427,12 +1645,20 @@ impl KillfeedOcrPlanner {
             .sessions
             .get_mut(session_id)
             .ok_or_else(|| KillfeedOcrError::InvalidInput("session missing".to_string()))?;
-        let record = session.clusterer.seed_cluster(
+        let seed_member_ids = input.member_strip_ids.clone();
+        let seed_state = ClusterSeedState {
+            centroid_patch: input.centroid_patch.clone(),
+            prior_size: input.prior_size,
+            member_ids: seed_member_ids.clone(),
+        };
+        let record = session.clusterer.seed_cluster_with_state(
             input.descriptor,
             Some(&item_id),
             input.representative_raw,
+            seed_state,
         )?;
         let cid = record.cluster_id.clone();
+        let seeded_size = record.size;
         let mut roles = BTreeSet::new();
         for role in input.roles_seen {
             roles.insert(role);
@@ -1447,11 +1673,11 @@ impl KillfeedOcrPlanner {
             prior_representative_item_id: source_id,
             representative_strip_id: None,
             roles_seen: roles,
-            member_strip_ids: Vec::new(),
+            member_strip_ids: seed_member_ids,
             ocr_payload: input.ocr_payload,
             payload_origin,
             ocr_task_strip_id: None,
-            prior_size: input.prior_size.unwrap_or(1).max(1),
+            prior_size: seeded_size,
             first_seen_timestamp_ms: input.first_seen_timestamp_ms,
         };
         session.clusters.insert(cid.clone(), state);
@@ -1474,17 +1700,14 @@ impl KillfeedOcrPlanner {
         self.config.strip.validate()?;
         self.ensure_session(&row.session_id)?;
         let mut out = Vec::new();
-        for role in NameRole::ALL {
-            let Some(role_box) = row.role_boxes.get(role) else {
-                continue;
-            };
-            let strip_id = row.strip_id(role);
+        for (slot, role_box) in row.role_boxes.ordered_slots() {
+            let strip_id = row.strip_id_for_slot(slot);
             if self.strip_index.contains_key(&strip_id) {
                 return Err(KillfeedOcrError::InvalidInput(format!(
                     "duplicate strip id: {strip_id}"
                 )));
             }
-            match extract_role_strip(source, row, role, &self.config.strip) {
+            match extract_slot_strip(source, row, slot, &self.config.strip) {
                 Ok(crop) => {
                     let record = self.add_prepared_strip(crop, role_box, row)?;
                     out.push(record);
@@ -1499,7 +1722,9 @@ impl KillfeedOcrPlanner {
                         frame_id: row.frame_id.clone(),
                         row_id: row.row_id.clone(),
                         timestamp_ms: row.timestamp_ms,
-                        role,
+                        role: slot,
+                        role_group: slot.role_group(),
+                        assister_index: slot.assister_index(),
                         role_box: role_box.rect,
                         crop_box: None,
                         role_confidence: role_box.confidence,
@@ -1593,6 +1818,8 @@ impl KillfeedOcrPlanner {
             row_id: crop.row_id.clone(),
             timestamp_ms: crop.timestamp_ms,
             role: crop.role,
+            role_group: crop.role.role_group(),
+            assister_index: crop.role.assister_index(),
             role_box: crop.role_box,
             crop_box: Some(crop.crop_box),
             role_confidence: role_box.confidence,
@@ -1707,8 +1934,10 @@ impl KillfeedOcrPlanner {
             let entry = session.clusters.get_mut(&cid).ok_or_else(|| {
                 KillfeedOcrError::InvalidInput("cluster state missing".to_string())
             })?;
-            entry.roles_seen.insert(crop.role);
-            entry.member_strip_ids.push(strip_id.clone());
+            entry.roles_seen.insert(crop.role.role_group());
+            if !entry.member_strip_ids.contains(&strip_id) {
+                entry.member_strip_ids.push(strip_id.clone());
+            }
             if is_new {
                 if entry.representative_strip_id.is_none() {
                     entry.representative_strip_id = Some(strip_id.clone());
@@ -1888,6 +2117,8 @@ impl KillfeedOcrPlanner {
                     cluster_id: cid.clone(),
                     strip_id: strip_id.to_string(),
                     role: state.record.role,
+                    role_group: state.record.role.role_group(),
+                    assister_index: state.record.role.assister_index(),
                     normalized_digest: normalized.digest.clone(),
                     normalized: normalized.clone(),
                     width_bucket: normalized.width_bucket,
@@ -2143,6 +2374,8 @@ impl KillfeedOcrPlanner {
                 row_id: record.row_id.clone(),
                 timestamp_ms: record.timestamp_ms,
                 role: record.role,
+                role_group: record.role.role_group(),
+                assister_index: record.role.assister_index(),
                 role_box: record.role_box,
                 crop_box: record.crop_box,
                 normalized: state.normalized.as_ref().map(|n| n.info.clone()),
@@ -2255,6 +2488,7 @@ impl KillfeedOcrPlanner {
             pending_strips: pending,
             representative_reduction_ratio: reduction,
             counts_sum_to_strips: dispositions_sum == total,
+            name_cluster_policy: self.config.cluster.purity_policy,
             role_semantics: ROLE_SEMANTICS,
         })
     }
@@ -2647,29 +2881,39 @@ pub fn padded_role_crop_box(
     ))
 }
 
-/// Preprocess one role strip from a source image and row.
+/// Preprocess one legacy role group strip from a source image and row.
 pub fn extract_role_strip(
     source: &NameImage,
     row: &RowStripInput,
     role: NameRole,
     config: &StripNormalizationConfig,
 ) -> Result<RoleStripCrop, KillfeedOcrError> {
+    extract_slot_strip(source, row, RoleSlot::for_role_group(role), config)
+}
+
+/// Preprocess one specific role-slot strip (supports multiple assisters).
+pub fn extract_slot_strip(
+    source: &NameImage,
+    row: &RowStripInput,
+    slot: RoleSlot,
+    config: &StripNormalizationConfig,
+) -> Result<RoleStripCrop, KillfeedOcrError> {
     row.validate()?;
     config.validate()?;
-    let role_box = row.role_boxes.get(role).ok_or_else(|| {
-        KillfeedOcrError::InvalidInput(format!("row has no {} role box", role.as_str()))
+    let role_box = row.role_boxes.get_slot(slot).ok_or_else(|| {
+        KillfeedOcrError::InvalidInput(format!("row has no {} role box", slot.key()))
     })?;
     let crop_box = padded_role_crop_box(source, role_box.rect, config.strip_pad_px)?;
     let crop = source.crop(crop_box)?;
     let descriptor = NameDescriptor::from_image(&crop)?;
     let normalized = normalize_name_strip(&crop, config)?;
     Ok(RoleStripCrop {
-        strip_id: row.strip_id(role),
+        strip_id: row.strip_id_for_slot(slot),
         row_id: row.row_id.clone(),
         session_id: row.session_id.clone(),
         frame_id: row.frame_id.clone(),
         timestamp_ms: row.timestamp_ms,
-        role,
+        role: slot,
         role_box: role_box.rect,
         crop_box,
         descriptor,
@@ -2684,19 +2928,24 @@ pub fn extract_role_strip(
     })
 }
 
-/// Extract all present role strips for a row in `killer`/`assister`/`victim`
-/// order. Empty/invalid-crop role boxes are returned as errors per role so the
-/// caller can keep the remaining roles.
+/// Extract all present role-slot strips for a row in
+/// `killer`/`assister`/`assister2`.../`victim` order. Empty/invalid-crop role
+/// boxes are returned as errors per slot so the caller can keep the remaining
+/// roles.
 pub fn extract_row_role_strips(
     source: &NameImage,
     row: &RowStripInput,
     config: &StripNormalizationConfig,
 ) -> Vec<Result<RoleStripCrop, KillfeedOcrError>> {
+    let slots: Vec<RoleSlot> = row
+        .role_boxes
+        .ordered_slots()
+        .into_iter()
+        .map(|(slot, _)| slot)
+        .collect();
     let mut out = Vec::new();
-    for role in NameRole::ALL {
-        if row.role_boxes.get(role).is_some() {
-            out.push(extract_role_strip(source, row, role, config));
-        }
+    for slot in slots {
+        out.push(extract_slot_strip(source, row, slot, config));
     }
     out
 }
@@ -3148,6 +3397,7 @@ mod tests {
         let boxes = RoleBoxes {
             killer: Some(RoleBox::new(PixelRect::new(8, 6, 24, 20))),
             assister: Some(RoleBox::new(PixelRect::new(48, 6, 24, 20))),
+            assisters: Vec::new(),
             victim: Some(RoleBox::new(PixelRect::new(88, 6, 24, 20))),
         };
         (img, strip_row_builder(session, row_id, frame, ts, boxes))
@@ -3290,12 +3540,13 @@ mod tests {
             RoleBoxes {
                 killer: Some(RoleBox::new(PixelRect::new(10, 10, 20, 20))),
                 assister: None,
+                assisters: Vec::new(),
                 victim: None,
             },
         );
         let crop = extract_role_strip(&src, &row, NameRole::Killer, &cfg).unwrap();
         assert_eq!(crop.strip_id, "r1:killer");
-        assert_eq!(crop.role, NameRole::Killer);
+        assert_eq!(crop.role, RoleSlot::killer());
         assert_eq!(crop.role_box, PixelRect::new(10, 10, 20, 20));
         // padded 24x24 clipped to 8..32, 8..32
         assert_eq!(crop.crop_box, PixelRect::new(8, 8, 24, 24));
@@ -3316,6 +3567,7 @@ mod tests {
             RoleBoxes {
                 killer: Some(RoleBox::new(PixelRect::new(0, 0, 10, 10))),
                 assister: None,
+                assisters: Vec::new(),
                 victim: None,
             },
         );
@@ -3330,6 +3582,7 @@ mod tests {
             RoleBoxes {
                 killer: Some(RoleBox::new(PixelRect::new(150, 150, 10, 10))),
                 assister: None,
+                assisters: Vec::new(),
                 victim: None,
             },
         );
@@ -3346,7 +3599,11 @@ mod tests {
         let crops: Vec<RoleStripCrop> = results.into_iter().map(|r| r.unwrap()).collect();
         assert_eq!(
             crops.iter().map(|c| c.role).collect::<Vec<_>>(),
-            vec![NameRole::Killer, NameRole::Assister, NameRole::Victim]
+            vec![
+                RoleSlot::killer(),
+                RoleSlot::assister(0),
+                RoleSlot::victim()
+            ]
         );
         assert_eq!(
             crops
@@ -3368,8 +3625,8 @@ mod tests {
             crops[1].role_box,
             row.role_boxes.assister.as_ref().unwrap().rect
         );
-        assert_eq!(crops[1].role, NameRole::Assister);
-        assert_ne!(crops[1].role, NameRole::Killer);
+        assert_eq!(crops[1].role, RoleSlot::assister(0));
+        assert_ne!(crops[1].role, RoleSlot::killer());
     }
 
     #[test]
@@ -3414,7 +3671,11 @@ mod tests {
         assert_eq!(recs1.len(), 3);
         assert_eq!(
             recs1.iter().map(|r| r.role).collect::<Vec<_>>(),
-            vec![NameRole::Killer, NameRole::Assister, NameRole::Victim]
+            vec![
+                RoleSlot::killer(),
+                RoleSlot::assister(0),
+                RoleSlot::victim()
+            ]
         );
         assert_eq!(
             recs1
@@ -3434,7 +3695,11 @@ mod tests {
         assert_eq!(tasks.len(), 3);
         assert_eq!(
             tasks.iter().map(|t| t.role).collect::<Vec<_>>(),
-            vec![NameRole::Killer, NameRole::Assister, NameRole::Victim]
+            vec![
+                RoleSlot::killer(),
+                RoleSlot::assister(0),
+                RoleSlot::victim()
+            ]
         );
         assert!(tasks
             .iter()
@@ -3453,6 +3718,7 @@ mod tests {
             RoleBoxes {
                 killer: Some(RoleBox::new(PixelRect::new(48, 6, 24, 20))),
                 assister: None,
+                assisters: Vec::new(),
                 victim: None,
             },
         );
@@ -3485,7 +3751,7 @@ mod tests {
         assert_eq!(tasks.len(), 3);
         let mut seen_roles = Vec::new();
         for task in &tasks {
-            let text = match task.role {
+            let text = match task.role.role_group() {
                 NameRole::Killer => "Alder7",
                 NameRole::Assister => "Brisk",
                 NameRole::Victim => "Cinder42",
@@ -3504,7 +3770,11 @@ mod tests {
         }
         assert_eq!(
             seen_roles,
-            vec![NameRole::Killer, NameRole::Assister, NameRole::Victim]
+            vec![
+                RoleSlot::killer(),
+                RoleSlot::assister(0),
+                RoleSlot::victim()
+            ]
         );
         let final_strips = planner.strip_records();
         assert_eq!(final_strips[0].ocr_disposition, OcrDisposition::OcrCalled);
@@ -3523,13 +3793,13 @@ mod tests {
         // Raw records preserve text/candidates separately, role intact.
         let raw_records = planner.raw_records().unwrap();
         assert_eq!(raw_records.len(), 4);
-        assert_eq!(raw_records[0].role, NameRole::Killer);
+        assert_eq!(raw_records[0].role, RoleSlot::killer());
         assert_eq!(raw_records[0].raw_text.as_deref(), Some("Alder7"));
-        assert_eq!(raw_records[1].role, NameRole::Assister);
+        assert_eq!(raw_records[1].role, RoleSlot::assister(0));
         assert_eq!(raw_records[1].raw_text.as_deref(), Some("Brisk"));
-        assert_eq!(raw_records[2].role, NameRole::Victim);
+        assert_eq!(raw_records[2].role, RoleSlot::victim());
         assert_eq!(raw_records[2].raw_text.as_deref(), Some("Cinder42"));
-        assert_eq!(raw_records[3].role, NameRole::Killer);
+        assert_eq!(raw_records[3].role, RoleSlot::killer());
         assert_eq!(raw_records[3].raw_text.as_deref(), Some("Brisk"));
         assert_eq!(raw_records[3].ocr.source, Some(OcrSource::NameCacheHit));
         assert_eq!(
@@ -3623,6 +3893,8 @@ mod tests {
                     roles_seen: vec![NameRole::Killer],
                     ocr_payload: None,
                     prior_size: Some(1),
+                    centroid_patch: None,
+                    member_strip_ids: Vec::new(),
                     first_seen_timestamp_ms: Some(1),
                 },
             )
@@ -3638,6 +3910,8 @@ mod tests {
                     roles_seen: vec![NameRole::Killer],
                     ocr_payload: None,
                     prior_size: Some(1),
+                    centroid_patch: None,
+                    member_strip_ids: Vec::new(),
                     first_seen_timestamp_ms: Some(2),
                 },
             )
@@ -3653,6 +3927,7 @@ mod tests {
             RoleBoxes {
                 killer: Some(RoleBox::new(PixelRect::new(0, 0, 15, 15))),
                 assister: None,
+                assisters: Vec::new(),
                 victim: None,
             },
         );
@@ -3690,6 +3965,7 @@ mod tests {
             RoleBoxes {
                 killer: Some(RoleBox::new(PixelRect::new(2, 2, 20, 14))),
                 assister: None,
+                assisters: Vec::new(),
                 victim: None,
             },
         );
@@ -3712,6 +3988,7 @@ mod tests {
             RoleBoxes {
                 killer: Some(RoleBox::new(PixelRect::new(100, 100, 10, 10))),
                 assister: None,
+                assisters: Vec::new(),
                 victim: None,
             },
         );
@@ -3870,6 +4147,8 @@ mod tests {
                     roles_seen: vec![NameRole::Killer],
                     ocr_payload: Some(payload),
                     prior_size: Some(2),
+                    centroid_patch: None,
+                    member_strip_ids: Vec::new(),
                     first_seen_timestamp_ms: Some(1),
                 },
             )
@@ -3882,6 +4161,7 @@ mod tests {
             RoleBoxes {
                 killer: Some(RoleBox::new(PixelRect::new(0, 0, 15, 7))),
                 assister: None,
+                assisters: Vec::new(),
                 victim: None,
             },
         );
@@ -4034,6 +4314,7 @@ mod tests {
             RoleBoxes {
                 killer: Some(RoleBox::new(PixelRect::new(0, 0, 7, 7))),
                 assister: None,
+                assisters: Vec::new(),
                 victim: None,
             },
         );
@@ -4102,6 +4383,7 @@ mod tests {
             RoleBoxes {
                 killer: Some(RoleBox::new(PixelRect::new(0, 0, 4, 4))),
                 assister: None,
+                assisters: Vec::new(),
                 victim: None,
             },
         );
@@ -4145,6 +4427,8 @@ mod tests {
                     roles_seen: vec![],
                     ocr_payload: Some(bad_payload),
                     prior_size: None,
+                    centroid_patch: None,
+                    member_strip_ids: Vec::new(),
                     first_seen_timestamp_ms: None,
                 },
             )
@@ -4177,6 +4461,7 @@ mod tests {
             RoleBoxes {
                 killer: Some(RoleBox::new(PixelRect::new(4, 4, 12, 20))),
                 assister: None,
+                assisters: Vec::new(),
                 victim: Some(RoleBox::new(PixelRect::new(40, 4, 120, 20))),
             },
         );
@@ -4226,6 +4511,8 @@ mod tests {
                     roles_seen: vec![NameRole::Victim],
                     ocr_payload: None,
                     prior_size: Some(3),
+                    centroid_patch: None,
+                    member_strip_ids: Vec::new(),
                     first_seen_timestamp_ms: Some(1),
                 },
             )
@@ -4239,6 +4526,7 @@ mod tests {
             RoleBoxes {
                 killer: None,
                 assister: None,
+                assisters: Vec::new(),
                 victim: Some(RoleBox::new(PixelRect::new(0, 0, 15, 5))),
             },
         );
@@ -4384,6 +4672,7 @@ mod tests {
             RoleBoxes {
                 killer: Some(RoleBox::new(PixelRect::new(0, 0, 7, 7))),
                 assister: None,
+                assisters: Vec::new(),
                 victim: None,
             },
         );
@@ -4466,6 +4755,7 @@ mod tests {
             RoleBoxes {
                 killer: Some(RoleBox::new(PixelRect::new(0, 0, 7, 7))),
                 assister: None,
+                assisters: Vec::new(),
                 victim: Some(RoleBox::new(PixelRect::new(0, 0, 7, 7))),
             },
         );
@@ -4492,5 +4782,238 @@ mod tests {
         value["normalized"]["path"] = json!("normalized/abc.png");
         let parsed = parse_raw_ocr_cache_entry(&value).unwrap();
         assert_eq!(parsed, entry);
+    }
+
+    #[test]
+    fn planner_supports_multiple_assisters_with_distinct_slots_and_keys() {
+        let bg = (20, 24, 30);
+        let img = NameImage::rgb_from_fn(160, 32, |x, y| {
+            let in_box = |x0: u32, x1: u32| (x0..x1).contains(&x) && (6..26).contains(&y);
+            let on1 = |gx: u32, gy: u32| (gx / 2 + gy / 2).is_multiple_of(2) || gx == gy;
+            let on2 = |gx: u32, gy: u32| {
+                ((gy / 3).is_multiple_of(2) && !gx.is_multiple_of(4)) || gx == gy / 2
+            };
+            let on3 = |gx: u32, gy: u32| gx % 4 == 1 || gy % 5 == 2 || (gx * 3 + gy) % 11 < 3;
+            let on4 = |gx: u32, gy: u32| (gx / 3 + gy / 3).is_multiple_of(2) || gx == 23 - gy;
+            let glyph = (in_box(8, 32) && on1(x - 8, y - 6))
+                || (in_box(48, 72) && on2(x - 48, y - 6))
+                || (in_box(88, 112) && on3(x - 88, y - 6))
+                || (in_box(128, 152) && on4(x - 128, y - 6));
+            if glyph {
+                (240, 240, 240)
+            } else {
+                bg
+            }
+        })
+        .unwrap();
+        let box1 = RoleBox::new(PixelRect::new(48, 6, 24, 20));
+        let box2 = RoleBox::new(PixelRect::new(88, 6, 24, 20));
+        let boxes = RoleBoxes {
+            killer: Some(RoleBox::new(PixelRect::new(8, 6, 24, 20))),
+            assister: Some(box1.clone()),
+            assisters: vec![box1, box2],
+            victim: Some(RoleBox::new(PixelRect::new(128, 6, 24, 20))),
+        };
+        let row = strip_row_builder("sess", "r1", "f1", 1234, boxes);
+        row.validate().unwrap();
+        assert_eq!(row.strip_id_for_slot(RoleSlot::assister(1)), "r1:assister2");
+
+        // Legacy `assister` conflicting with `assisters[0]` is rejected.
+        let mut bad = row.clone();
+        bad.role_boxes.assister = Some(RoleBox::new(PixelRect::new(0, 0, 4, 4)));
+        assert!(bad.validate().is_err());
+
+        // Slot serialization/key contract.
+        assert_eq!(RoleSlot::killer().key(), "killer");
+        assert_eq!(RoleSlot::assister(0).key(), "assister");
+        assert_eq!(RoleSlot::assister(1).key(), "assister2");
+        assert_eq!(RoleSlot::victim().key(), "victim");
+        assert_eq!(RoleSlot::from_key("assister3"), Some(RoleSlot::assister(2)));
+        assert_eq!(RoleSlot::from_key("assister1"), None);
+        assert_eq!(RoleSlot::from_key("bogus"), None);
+        assert_eq!(
+            serde_json::to_string(&RoleSlot::assister(1)).unwrap(),
+            "\"assister2\""
+        );
+        assert_eq!(
+            serde_json::from_str::<RoleSlot>("\"assister2\"").unwrap(),
+            RoleSlot::assister(1)
+        );
+        assert!(RoleSlot::assister(1).is_assister());
+        assert!(!RoleSlot::killer().is_assister());
+
+        let mut planner = KillfeedOcrPlanner::new(planner_config()).unwrap();
+        let recs = planner.plan_row(&img, &row).unwrap();
+        assert_eq!(recs.len(), 4);
+        assert_eq!(
+            recs.iter().map(|r| r.role).collect::<Vec<_>>(),
+            vec![
+                RoleSlot::killer(),
+                RoleSlot::assister(0),
+                RoleSlot::assister(1),
+                RoleSlot::victim()
+            ]
+        );
+        assert_eq!(
+            recs.iter().map(|r| r.role_group).collect::<Vec<_>>(),
+            vec![
+                NameRole::Killer,
+                NameRole::Assister,
+                NameRole::Assister,
+                NameRole::Victim
+            ]
+        );
+        assert_eq!(
+            recs.iter().map(|r| r.assister_index).collect::<Vec<_>>(),
+            vec![None, Some(0), Some(1), None]
+        );
+        assert_eq!(
+            recs.iter().map(|r| r.strip_id.as_str()).collect::<Vec<_>>(),
+            vec!["r1:killer", "r1:assister", "r1:assister2", "r1:victim"]
+        );
+        assert!(
+            recs.iter()
+                .all(|r| r.name_cache_status == NameCacheStatus::Miss),
+            "{:?}",
+            recs.iter()
+                .map(|r| (
+                    r.role.key(),
+                    r.name_cache_status,
+                    r.top_score,
+                    r.second_score,
+                    r.low_quality,
+                    r.cluster_id.clone()
+                ))
+                .collect::<Vec<_>>()
+        );
+        let cluster_ids: BTreeSet<String> = recs
+            .iter()
+            .map(|r| r.cluster_id.clone().expect("cluster id"))
+            .collect();
+        assert_eq!(cluster_ids.len(), 4);
+        // Assisters remain distinct from killer and from each other.
+        assert_ne!(recs[1].role, recs[0].role);
+        assert_ne!(recs[2].role, recs[0].role);
+        assert_ne!(recs[1].role, recs[2].role);
+        assert_ne!(recs[1].cluster_id, recs[0].cluster_id);
+        assert_ne!(recs[2].cluster_id, recs[1].cluster_id);
+
+        let tasks = planner.pending_ocr_tasks();
+        assert_eq!(tasks.len(), 4);
+        assert_eq!(
+            tasks.iter().map(|t| t.role).collect::<Vec<_>>(),
+            vec![
+                RoleSlot::killer(),
+                RoleSlot::assister(0),
+                RoleSlot::assister(1),
+                RoleSlot::victim()
+            ]
+        );
+        assert_eq!(
+            tasks.iter().map(|t| t.role_group).collect::<Vec<_>>(),
+            vec![
+                NameRole::Killer,
+                NameRole::Assister,
+                NameRole::Assister,
+                NameRole::Victim
+            ]
+        );
+        assert_eq!(
+            tasks.iter().map(|t| t.assister_index).collect::<Vec<_>>(),
+            vec![None, Some(0), Some(1), None]
+        );
+        assert_eq!(
+            tasks
+                .iter()
+                .map(|t| t.strip_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["r1:killer", "r1:assister", "r1:assister2", "r1:victim"]
+        );
+        let raw = planner.raw_records().unwrap();
+        assert_eq!(raw.len(), 4);
+        assert_eq!(
+            raw.iter().map(|r| r.role).collect::<Vec<_>>(),
+            vec![
+                RoleSlot::killer(),
+                RoleSlot::assister(0),
+                RoleSlot::assister(1),
+                RoleSlot::victim()
+            ]
+        );
+    }
+
+    #[test]
+    fn planner_seed_exact_centroid_and_member_ids_replays_without_drift() {
+        let mut first = KillfeedOcrPlanner::new(planner_config()).unwrap();
+        let (img, row1) = row_with_three("sess", "r1", "f1", 1001);
+        let (_img2, row2) = row_with_three("sess", "r2", "f2", 2002);
+        let (_img3, row3) = row_with_three("sess", "r3", "f3", 3003);
+        first.plan_row(&img, &row1).unwrap();
+        first.plan_row(&img, &row2).unwrap();
+        first.plan_row(&img, &row3).unwrap();
+        let first_snapshot = first.cluster_snapshot("sess").unwrap();
+        let records = first.cluster_records("sess").unwrap();
+        assert_eq!(records.len(), 3);
+        assert!(records
+            .iter()
+            .all(|r| r.size == 3 && r.member_ids.len() == 3));
+        assert!(records
+            .iter()
+            .all(|r| r.centroid_patch.len() == super::super::name_cluster::CANVAS_PIXELS));
+
+        let payload = build_ocr_payload(
+            &[OcrCandidate {
+                text: "Seeded".to_string(),
+                confidence: Some(0.9),
+                bbox: None,
+            }],
+            None,
+            &BTreeMap::new(),
+            &first.config().payload_config(&first.ocr_cache_key().key),
+        )
+        .unwrap();
+        let mut second = KillfeedOcrPlanner::new(planner_config()).unwrap();
+        for record in &records {
+            second
+                .seed_cluster(
+                    "sess",
+                    SeedClusterInput {
+                        old_cluster_id: record.cluster_id.clone(),
+                        descriptor: record.representative_descriptor.clone(),
+                        representative_strip_id: Some(record.representative_item_id.clone()),
+                        representative_raw: record.representative_raw.clone(),
+                        roles_seen: vec![NameRole::Killer],
+                        ocr_payload: Some(payload.clone()),
+                        prior_size: Some(record.size),
+                        centroid_patch: Some(record.centroid_patch.clone()),
+                        member_strip_ids: record.member_ids.clone(),
+                        first_seen_timestamp_ms: Some(1),
+                    },
+                )
+                .unwrap();
+        }
+        // Re-plan the exact same rows: no new clusters, no OCR tasks, no
+        // double-counted centroids/sizes/members.
+        second.plan_row(&img, &row1).unwrap();
+        second.plan_row(&img, &row2).unwrap();
+        second.plan_row(&img, &row3).unwrap();
+        let replayed_records = second.cluster_records("sess").unwrap();
+        assert_eq!(replayed_records.len(), records.len());
+        for (before, after) in records.iter().zip(replayed_records.iter()) {
+            assert_eq!(after.size, before.size);
+            assert_eq!(after.member_ids, before.member_ids);
+            assert_eq!(after.centroid_patch, before.centroid_patch);
+            assert_eq!(after.centroid_signature, before.centroid_signature);
+        }
+        let summary = second.summary().unwrap();
+        assert_eq!(summary.name_cache_misses, 0);
+        assert_eq!(summary.ocr_calls, 0);
+        assert_eq!(summary.ocr_tasks_total, 0);
+        assert_eq!(summary.ocr_reused_name_cache, 9);
+        assert_eq!(second.pending_ocr_tasks().len(), 0);
+        assert!(summary.counts_sum_to_strips);
+        // Snapshot restore preserves the exact first-run state too.
+        let restored = NameClusterer::from_snapshot(first_snapshot.clone()).unwrap();
+        assert_eq!(restored.snapshot(), first_snapshot);
     }
 }

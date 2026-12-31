@@ -53,6 +53,14 @@ fn synthetic_raw() -> Vec<u8> {
             }
         }
     }
+    // Second assister pattern at (110,55) (distinct block/checker shape).
+    for y in 55..77u32 {
+        for x in 110..170u32 {
+            if ((x - 110) / 5) % 2 == 0 && ((y - 55) / 4) % 2 == 0 {
+                set(&mut buf, x, y, (150, 220, 240));
+            }
+        }
+    }
     // Victim box at (210,55) intentionally left as blank dark background.
     buf
 }
@@ -537,4 +545,120 @@ fn plan_rejects_invalid_inputs_and_unknown_ocr_targets() {
         .expect("run");
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("cannot both read from stdin"));
+}
+
+#[test]
+fn plan_supports_multiple_assisters_and_exposes_versioned_policy() {
+    let raw = synthetic_raw();
+    let plan = json!({
+        "schema": "killfeed-ocr-plan-input-v1",
+        "schemaVersion": 1,
+        "rows": [{
+            "sessionId": "s1",
+            "frameId": "f1",
+            "rowId": "r1",
+            "timestampMs": 1000,
+            "roleBoxes": {
+                "killer": {"rect": {"x": 10, "y": 10, "w": 80, "h": 22}},
+                "assisters": [
+                    {"rect": {"x": 110, "y": 10, "w": 60, "h": 22}},
+                    {"rect": {"x": 110, "y": 55, "w": 60, "h": 22}}
+                ],
+                "victim": {"rect": {"x": 210, "y": 10, "w": 60, "h": 22}}
+            }
+        }]
+    });
+    let (ok, value, err) = run_plan(&raw, W, H, &plan);
+    assert!(ok, "multi-assister plan failed: {err}");
+    let strips = value["plan"]["stripRecords"].as_array().unwrap();
+    assert_eq!(strips.len(), 4);
+    let roles: Vec<&str> = strips.iter().map(|s| s["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["killer", "assister", "assister2", "victim"]);
+    let groups: Vec<&str> = strips
+        .iter()
+        .map(|s| s["roleGroup"].as_str().unwrap())
+        .collect();
+    assert_eq!(groups, ["killer", "assister", "assister", "victim"]);
+    assert!(strips[0].get("assisterIndex").is_none());
+    assert_eq!(strips[1]["assisterIndex"], 0);
+    assert_eq!(strips[2]["assisterIndex"], 1);
+    assert!(strips[3].get("assisterIndex").is_none());
+    let ids: Vec<&str> = strips
+        .iter()
+        .map(|s| s["stripId"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        ["r1:killer", "r1:assister", "r1:assister2", "r1:victim"]
+    );
+    assert!(strips.iter().all(|s| s["nameCacheStatus"] == "miss"));
+    let clusters: std::collections::BTreeSet<&str> = strips
+        .iter()
+        .map(|s| s["clusterId"].as_str().unwrap())
+        .collect();
+    assert_eq!(clusters.len(), 4);
+    let strip_tasks = value["plan"]["batchPlan"]["tasks"].as_array().unwrap();
+    assert_eq!(strip_tasks.len(), 4);
+    let task_roles: std::collections::BTreeSet<&str> = strip_tasks
+        .iter()
+        .map(|t| t["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        task_roles,
+        ["killer", "assister", "assister2", "victim"]
+            .into_iter()
+            .collect()
+    );
+    let task_by_id = |id: &str| {
+        strip_tasks
+            .iter()
+            .find(|t| t["stripId"] == id)
+            .unwrap_or_else(|| panic!("missing task {id}"))
+    };
+    assert_eq!(task_by_id("r1:assister2")["roleGroup"], "assister");
+    assert_eq!(task_by_id("r1:assister2")["assisterIndex"], 1);
+    let raw_records = value["plan"]["rawRecords"].as_array().unwrap();
+    assert_eq!(raw_records.len(), 4);
+    let raw_roles: Vec<&str> = raw_records
+        .iter()
+        .map(|r| r["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(raw_roles, ["killer", "assister", "assister2", "victim"]);
+    assert_eq!(value["plan"]["summary"]["nameClusterPolicy"], "legacy-v1");
+
+    // Matching legacy `assister` + `assisters[0]` is accepted; conflict rejected.
+    let mut matching = plan.clone();
+    matching["rows"][0]["roleBoxes"]["assister"] =
+        matching["rows"][0]["roleBoxes"]["assisters"][0].clone();
+    let (ok, value_matching, err) = run_plan(&raw, W, H, &matching);
+    assert!(ok, "matching legacy assister accepted: {err}");
+    assert_eq!(
+        value_matching["plan"]["stripRecords"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    let mut conflict = plan.clone();
+    conflict["rows"][0]["roleBoxes"]["assister"] =
+        json!({"rect": {"x": 10, "y": 55, "w": 10, "h": 10}});
+    let (ok, _, err) = run_plan(&raw, W, H, &conflict);
+    assert!(!ok);
+    assert!(err.contains("conflicts with assisters[0]"), "stderr={err}");
+
+    // Versioned conservative policy is configurable through the plan config.
+    let mut conservative = plan.clone();
+    conservative["config"] = json!({
+        "cluster": {"purityPolicy": "conservative-margin-v2"}
+    });
+    let (ok, value_conservative, err) = run_plan(&raw, W, H, &conservative);
+    assert!(ok, "conservative policy plan failed: {err}");
+    assert_eq!(
+        value_conservative["plan"]["summary"]["nameClusterPolicy"],
+        "conservative-margin-v2"
+    );
+    let mut bad_policy = plan.clone();
+    bad_policy["config"] = json!({"cluster": {"purityPolicy": "unknown-v9"}});
+    let (ok, _, _err) = run_plan(&raw, W, H, &bad_policy);
+    assert!(!ok);
 }
