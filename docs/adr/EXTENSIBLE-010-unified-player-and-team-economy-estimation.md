@@ -27,10 +27,15 @@ incrementally from small samples and narrow assumptions:
 
 Those mechanisms were fitted/validated on small/narrow game data (for example 12 demos / 249
 rounds / 498 team-rounds for several fixtures; some calibrations are professional-demo-derived,
-while friends play a different skill/behavior distribution). They are **useful estimates, not
-empirical ground truth**. Their outputs are sometimes team-first, sometimes player-aware, and
-they can disagree because they encode different assumptions, evidence regimes and calibration
-artifacts.
+while friends play a different skill/behavior distribution). **Nothing currently written in the
+economy engine is ground truth in its current form**: existing algorithms, fixtures, thresholds
+and calibrations are provisional heuristics. Retaining them means not blindly deleting useful
+work — they can be worked on, refactored, improved, recombined or replaced piecemeal, not kept
+frozen. More local demos/a larger corpus are useful for semantic review and small validation,
+but not definitive empirical ground truth; prioritize logical reasoning about the problem and
+use the corpus for sanity/semantic checks rather than overfitting it. Existing outputs are
+sometimes team-first, sometimes player-aware, and they can disagree because they encode
+different assumptions, evidence regimes and calibration artifacts.
 
 Meanwhile the killfeed/scoreboard/OCR work will supply new causal evidence: observed killers,
 victims, assisters, weapons/modifiers, deaths, scoreboard snapshots and identities with
@@ -142,6 +147,12 @@ model:
   additive/versioned with rollback/fallback.
 - The companion displays at-a-glance bands and confidence/unknowns, not false precision; raw
   diagnostics remain available in developer panels.
+- **Concrete visualization/interaction target:** the economy sidecar should resemble a
+  scoreboard — one row per player — showing each player's approximate estimated money bands
+  (and related readiness/equipment context) derived from deterministic information from
+  scoreboard / killfeed / GSI capture / previous round outcomes / round lifecycle, alongside
+  team-level summaries. Rows must preserve unknown/unresolved players and confidence rather
+  than inventing exact balances.
 
 ## Gameplay scenarios the estimator must reason about (non-exhaustive)
 
