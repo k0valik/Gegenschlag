@@ -871,7 +871,11 @@ const EconomyCapture = (() => {
               )
             )
           ),
-          field('Image width (px)', numInput('imageWidth', 0, 4096), '8–4096 px or 0 for full source resolution.'),
+          field(
+            'Image width (px)',
+            numInput('imageWidth', 0, 4096),
+            '8–4096 px or 0 for full source resolution (default: full desktop resolution).'
+          ),
           field('Image quality', numInput('imageCompressionQuality', -1, 100), 'OBS compression quality -1–100 (default 80).'),
           field('Max frames (retention)', numInput('maxFrames', 1, 10000), 'Per-session retention cap; oldest frames are evicted first.'),
           field(

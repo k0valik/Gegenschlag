@@ -301,7 +301,7 @@ are ever issued.
 - **Defaults:** timed interval `1000 ms` (1 fps; allowed `250..60000 ms`),
   `captureOnTransitions: true` (extra immediate frame on GSI round/phase/bomb
   transitions, min spacing 250 ms), on-demand `capture.screenshot`, image format
-  `jpg`, scaled width `1280` (configurable `null`/`0` for full source, 8..4096),
+  `jpg`, full source resolution by default (`imageWidth` `null`/`0`; optional explicit scaled width `8..=4096`),
   quality `80`, `maxFrames: 300` per session, `skewToleranceMs: 250`.
 - **Per-session files:** `<dataDir>/sessions/<sessionId>/capture/manifest.json`
   (atomic rewrite) and `capture/frames/frame-<08d>.<ext>` (atomic tmp+rename).

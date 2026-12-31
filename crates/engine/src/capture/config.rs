@@ -10,8 +10,8 @@ use serde_json::{json, Value};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-/// Capture config format tag.
-pub const CAPTURE_CONFIG_FORMAT: u32 = 0;
+/// Capture config format tag (1: full-source-resolution capture default).
+pub const CAPTURE_CONFIG_FORMAT: u32 = 1;
 /// Default local OBS WebSocket port (distinct from OBS's default 4455).
 pub const DEFAULT_WEBSOCKET_PORT: u16 = 4460;
 /// Expected OBS Studio target release.
@@ -28,8 +28,6 @@ pub const MAX_INTERVAL_MS: u64 = 60_000;
 pub const DEFAULT_IMAGE_FORMAT: &str = "jpg";
 /// Allowed image formats (OBS `GetSourceScreenshot` imageFormat values).
 pub const ALLOWED_IMAGE_FORMATS: &[&str] = &["png", "jpg", "jpeg", "bmp"];
-/// Default scaled screenshot width (0/None = full source resolution).
-pub const DEFAULT_IMAGE_WIDTH: u32 = 1280;
 /// Default image compression quality.
 pub const DEFAULT_IMAGE_COMPRESSION_QUALITY: i32 = 80;
 /// Default max retained frames per session.
@@ -174,8 +172,8 @@ pub struct CaptureConfig {
     /// OBS screenshot image format.
     #[serde(default = "default_format")]
     pub image_format: String,
-    /// Optional scaled image width (`null` = full source resolution).
-    #[serde(default = "default_image_width")]
+    /// Optional scaled image width (`null` = full source resolution; default).
+    #[serde(default)]
     pub image_width: Option<u32>,
     /// Optional image compression quality `-1..=100`.
     #[serde(default = "default_image_quality")]
@@ -220,9 +218,6 @@ fn default_true() -> bool {
 }
 fn default_format() -> String {
     DEFAULT_IMAGE_FORMAT.to_string()
-}
-fn default_image_width() -> Option<u32> {
-    Some(DEFAULT_IMAGE_WIDTH)
 }
 fn default_image_quality() -> Option<i32> {
     Some(DEFAULT_IMAGE_COMPRESSION_QUALITY)
@@ -271,7 +266,7 @@ impl Default for CaptureConfig {
             interval_ms: DEFAULT_INTERVAL_MS,
             capture_on_transitions: true,
             image_format: DEFAULT_IMAGE_FORMAT.to_string(),
-            image_width: Some(DEFAULT_IMAGE_WIDTH),
+            image_width: None,
             image_compression_quality: Some(DEFAULT_IMAGE_COMPRESSION_QUALITY),
             max_frames: DEFAULT_MAX_FRAMES,
             skew_tolerance_ms: DEFAULT_SKEW_TOLERANCE_MS,
@@ -333,6 +328,12 @@ impl CaptureConfig {
             match std::fs::read(&path) {
                 Ok(bytes) => match serde_json::from_slice::<CaptureConfig>(&bytes) {
                     Ok(mut cfg) => {
+                        if cfg.format < CAPTURE_CONFIG_FORMAT {
+                            // Pre-1 configs defaulted to a 1280px OBS screenshot scale;
+                            // force full source resolution once instead of keeping that
+                            // downscaled default in persisted user data.
+                            cfg.image_width = None;
+                        }
                         cfg.format = CAPTURE_CONFIG_FORMAT;
                         cfg
                     }
@@ -830,6 +831,7 @@ mod tests {
         assert_eq!(config.obs_web_socket_port, 4460);
         assert_eq!(config.interval_ms, 1000);
         assert_eq!(config.image_format, "jpg");
+        assert_eq!(config.image_width, None);
         assert_eq!(config.max_frames, 300);
         assert_eq!(config.skew_tolerance_ms, 250);
         assert!(config.require_clean_game);
@@ -895,6 +897,29 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+    }
+
+    #[test]
+    fn pre_format_1_config_resets_downscaled_width_to_full_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut old = CaptureConfig::default();
+        old.format = 0;
+        old.image_width = Some(1280);
+        old.save(tmp.path()).unwrap();
+        let (loaded, warning) = CaptureConfig::load_or_create(tmp.path());
+        assert!(warning.is_none(), "unexpected warning: {warning:?}");
+        assert_eq!(loaded.format, CAPTURE_CONFIG_FORMAT);
+        assert_eq!(loaded.image_width, None);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(CaptureConfig::config_path(tmp.path()))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
             assert_eq!(mode, 0o600);
         }
     }

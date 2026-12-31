@@ -1882,7 +1882,7 @@ test('EconomyShape shapes OBS capture status/preflight/frames, config forms and 
   assert.equal(form.obsWebSocketPort, '4460');
   assert.equal(form.intervalMs, '1000');
   assert.equal(form.sourceKind, 'xshm_input_v2');
-  assert.equal(form.imageWidth, '1280');
+  assert.equal(form.imageWidth, '0');
   // Preflight top-level obsExecutable fills the form when the status has none (e.g. managed OBS launch plan).
   const preflightForm = EconomyShape.captureFormFromStatus(
     { ...status, obsExecutable: null },

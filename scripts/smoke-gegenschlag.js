@@ -747,7 +747,7 @@ async function main() {
       displayIndex: 0,
       intervalMs: 500,
       imageFormat: 'jpg',
-      imageWidth: 1280,
+      imageWidth: 0,
       imageCompressionQuality: 80,
       maxFrames: 5,
       skewToleranceMs: 500,

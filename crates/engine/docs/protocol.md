@@ -1052,7 +1052,7 @@ Params `{}`. Result: `CaptureStatus`:
   "displaySelected": null,
   "intervalMs": 1000,
   "imageFormat": "jpg",
-  "imageWidth": 1280,
+  "imageWidth": null,
   "imageCompressionQuality": 80,
   "maxFrames": 300,
   "skewToleranceMs": 250,
@@ -1120,7 +1120,7 @@ stopped/not connected, otherwise `CAPTURE_ALREADY_RUNNING`):
   "intervalMs": 1000,
   "captureOnTransitions": true,
   "imageFormat": "jpg|png|jpeg|bmp",
-  "imageWidth": 1280,
+  "imageWidth": null,
   "imageCompressionQuality": 80,
   "maxFrames": 300,
   "skewToleranceMs": 250,
@@ -1130,7 +1130,7 @@ stopped/not connected, otherwise `CAPTURE_ALREADY_RUNNING`):
 }
 ```
 
-- `imageWidth: 0` clears to full source resolution (`null`); valid explicit width
+- `imageWidth: null`/`0` means full source resolution (default; no OBS downscale); valid explicit width
   `8..=4096`. `intervalMs` `250..=60000`. `maxFrames` `1..=10000`.
   `skewToleranceMs` `0..=60000`. `displayIndex` `0..=15`.
 - `sourceKind` must be in the display-capture allowlist; `game_capture` and

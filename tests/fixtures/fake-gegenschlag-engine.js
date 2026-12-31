@@ -2414,7 +2414,7 @@ const captureDefaultConfig = {
   intervalMs: 1000,
   captureOnTransitions: true,
   imageFormat: 'jpg',
-  imageWidth: 1280,
+  imageWidth: null,
   imageCompressionQuality: 80,
   maxFrames: 300,
   skewToleranceMs: 250,
