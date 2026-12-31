@@ -315,6 +315,42 @@ Also note: existing vetted OCR checkout includes PP-OCRv5 script models (e.g. Cy
 as a possible later option, but those need their own pinning/validation and are not part of the
 initial baseline.
 
+### Rust-port parity and pipeline trace instrumentation (planned)
+
+Do **not** wait for the OCR runtime to validate Python→Rust ports. Use two levels:
+
+1. **Per-stage Python↔Rust parity harness on real local fixtures (implement when each port
+   lands, before moving on).** Commit only the harness + synthetic/redacted tests; raw frames,
+   crops and reports stay ignored under `eval/vision/...`. Feed the same local ROI/frame pixels
+   (or shared JSON pixel buffers) to the Python reference and the Rust module, compare their
+   structured outputs, and record aggregate metrics/reports:
+   - scoreboard detector: presence/level/page/overlay exact matches, score delta, panel/band
+     geometry tolerance (already checked temporarily on 460 ROI crops: 0 presence/level/page/
+     overlay mismatches, max score delta 0.003; make the harness reproducible/committed rather
+     than ephemeral);
+   - killfeed Stage 1 prepass + Stage 2 segmentation: presence/row-band IoU/row-count, role
+     boxes (killer/assister/victim separate), icon class matches/unknowns; compare Rust vs Python
+     against cached real row strips/ROI crops and synthetic tests;
+   - parser/identity/evidence: feed identical OCR JSON/pixel-derived fixtures to Python/Rust
+     references and compare structured outputs/warnings (raw text preserved, assister ≠ killer).
+   Keep pixel decoding/image resampling out of the core port or validate boundary resampling
+   explicitly; real local parity is separate from committed synthetic unit tests.
+2. **End-to-end stage trace/debug dump when the OCR runtime is wired (opt-in/local only).** Add a
+   diagnostic/eval CLI (`--trace-dir` or equivalent) that can dump, per captured frame/row:
+   source frame/ROI hash + geometry → Stage 1 presence/change/row bands → Stage 2 role boxes +
+   icon matches/classes/confidence + name-strip crops → OCR preprocessed-input metadata (size,
+   format, preprocessing/model/tier/backend/version/hash) → raw OCR text/confidence/candidates →
+   parser/identity/evidence/economy output. Inspect it on real screenshots/ROI crops and compare
+   with the Python references. Keep it opt-in/bounded and local-only (no raw real names/crops in
+   git, no heavy debug serialization in normal hot path); support replay from cached OCR so
+   threshold/segmentation tweaks do not rerun the model. Normal production path still processes
+   frames in memory.
+
+The first level catches port mismatches early; the second catches contract/segmentation/OCR
+integration bugs that only appear when stages are wired together. Both are needed; neither
+replaces the other. Existing `gegenschlag-vision` / `gegenschlag-vision-runtime` CLIs should stay
+thin composition roots for these stage dumps once OCR is available.
+
 ### Open questions / follow-ups
 
 - Finish/review Stage 1A: verify visual overlays, presence/row metrics, choose conservative
