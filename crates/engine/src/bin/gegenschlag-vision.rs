@@ -13,7 +13,12 @@ use gegenschlag_engine::core::vision::icon::{validate_icon_manifest, IconTemplat
 use gegenschlag_engine::core::vision::killfeed::{
     extract_killfeed, KillfeedConfig, KillfeedExtraction,
 };
+use gegenschlag_engine::core::vision::killfeed_ocr::{
+    parse_raw_ocr_cache_entry, KillfeedOcrPlanner, KillfeedOcrPlannerConfig, RawOcrCacheEntry,
+    RawOcrCacheKey, RowStripInput, SeedClusterInput, ROLE_SEMANTICS,
+};
 use gegenschlag_engine::core::vision::layout::RoiProfile;
+use gegenschlag_engine::core::vision::name_cluster::NameImage;
 use gegenschlag_engine::core::vision::ocr::{OcrBbox, OcrToken};
 use gegenschlag_engine::core::vision::scoreboard::{
     extract_scoreboard_with_resolver, ScoreboardConfig, ScoreboardExtraction,
@@ -27,6 +32,8 @@ use gegenschlag_engine::core::vision::{
     Frame, ObservationBatch, VisionObservation, VisionValidationLimits,
 };
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::io::{self, Read};
@@ -41,6 +48,7 @@ commands:\n\
   roi --width N --height N [--layout <profile>]\n\
   icon-check --manifest <path>\n\
   scoreboard-detect --input <path|-> --width N --height N [options]\n\
+  killfeed-ocr-plan --input <path|-> --width N --height N --plan <path|-> [options]\n\
 segment options:\n\
   --width N --height N            override frame dimensions\n\
   --ocr-offset X,Y                translate OCR boxes (crop-local OCR input)\n\
@@ -70,7 +78,23 @@ scoreboard-detect output schemaVersion=1:\n\
   {{schemaVersion, algoVersion, tool, input:{{width,height,format,bytes,inputKind,\n\
    roiOrigin:{{x,y}},presenceThreshold}}, detection:<ScoreboardImageDetection>, runtimeMs}}\n\
   Raw bytes are width*height*channels, row-major, origin top-left, no padding.\n\
-  Expected byte length is validated; mismatches exit non-zero with an error."
+  Expected byte length is validated; mismatches exit non-zero with an error.\n\
+killfeed-ocr-plan options (offline raw-pixel + JSON eval seam; no image decoder):\n\
+  --input <path|->                raw row-major pixel bytes (file or stdin)\n\
+  --width N --height N            exact source image dimensions (both > 0)\n\
+  --format rgb8|gray8             raw pixel layout (default rgb8)\n\
+  --plan <path|->                 JSON plan (input schema killfeed-ocr-plan-input-v1)\n\
+  --pretty | --compact            output formatting (pretty default)\n\
+  --output <path>                 write JSON to file instead of stdout\n\
+  Plan JSON: {{schema,schemaVersion,config?,rows:[RowStripInput],seedClusters?:\n\
+    [{{sessionId,seed}}],rawCache?:[RawOcrCacheEntry],ocrResults?:\n\
+    [{{taskId?|stripId?|normalizedDigest?,raw?:probeJSON,error?:string}}]}}\n\
+  config is recursively merged over KillfeedOcrPlannerConfig defaults.\n\
+  Output schemaVersion=1 envelope: {{schemaVersion,algoVersion,input,ocrCacheKey,\n\
+    roleSemantics,plan:{{stripRecords,rawRecords,batchPlan,rawCacheEntries,\n\
+    pendingTasks,summary}},normalizedStrips:[{{stripId,digest,info,luminanceSha256}}],\n\
+    runtimeMs}}. Raw OCR text/evidence stays separate from strips; no resolution or\n\
+  economy fields are produced by this pure planning stage."
     );
     std::process::exit(2);
 }
@@ -105,8 +129,8 @@ struct Args {
     input_kind: Option<String>,
     roi_origin: Option<(i64, i64)>,
     presence_threshold: Option<f64>,
+    plan: Option<String>,
 }
-
 fn parse_args(argv: &[String]) -> Args {
     let mut a = Args {
         pretty: true,
@@ -248,6 +272,10 @@ fn parse_args(argv: &[String]) -> Args {
             }
             "--presence-threshold" => {
                 a.presence_threshold = Some(parse_f64(&next(i)));
+                i += 2;
+            }
+            "--plan" => {
+                a.plan = Some(next(i));
                 i += 2;
             }
             "--help" | "-h" => usage(),
@@ -1010,7 +1038,9 @@ fn handle_scoreboard_detect(args: &Args) -> Result<Value, String> {
         }
     };
     let origin = args.roi_origin.unwrap_or((0, 0));
-    let threshold = args.presence_threshold.unwrap_or(DEFAULT_PRESENCE_THRESHOLD);
+    let threshold = args
+        .presence_threshold
+        .unwrap_or(DEFAULT_PRESENCE_THRESHOLD);
     let config = ScoreboardDetectorConfig {
         presence_threshold: threshold,
     };
@@ -1018,9 +1048,7 @@ fn handle_scoreboard_detect(args: &Args) -> Result<Value, String> {
     let expected = (width as usize)
         .checked_mul(height as usize)
         .and_then(|n| n.checked_mul(format.channels()))
-        .ok_or_else(|| {
-            format!("invalid image dimensions {width}x{height}: byte size overflow")
-        })?;
+        .ok_or_else(|| format!("invalid image dimensions {width}x{height}: byte size overflow"))?;
     if pixels.len() != expected {
         return Err(format!(
             "invalid image bytes for {width}x{height} {format_name}: require {expected} bytes, got {}",
@@ -1031,8 +1059,7 @@ fn handle_scoreboard_detect(args: &Args) -> Result<Value, String> {
     let started = std::time::Instant::now();
     let detection =
         detect_scoreboard_image(&image, input_kind, origin, &config).map_err(|e| e.to_string())?;
-    let runtime_ms =
-        (started.elapsed().as_secs_f64() * 10_000.0).round_ties_even() / 10.0;
+    let runtime_ms = (started.elapsed().as_secs_f64() * 10_000.0).round_ties_even() / 10.0;
     let detection_value = serde_json::to_value(&detection).map_err(|e| e.to_string())?;
     Ok(json!({
         "schemaVersion": 1,
@@ -1048,6 +1075,335 @@ fn handle_scoreboard_detect(args: &Args) -> Result<Value, String> {
             "presenceThreshold": threshold
         },
         "detection": detection_value,
+        "runtimeMs": runtime_ms
+    }))
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex::encode(hasher.finalize())
+}
+
+fn merge_json(base: &mut Value, overlay: &Value) {
+    match (base, overlay) {
+        (Value::Object(base_map), Value::Object(overlay_map)) => {
+            for (key, value) in overlay_map {
+                match base_map.get_mut(key) {
+                    Some(existing) if existing.is_object() && value.is_object() => {
+                        merge_json(existing, value);
+                    }
+                    _ => {
+                        base_map.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        (base_value, overlay_value) => {
+            *base_value = overlay_value.clone();
+        }
+    }
+}
+
+fn killfeed_plan_schema_check(plan: &Value) -> Result<(), String> {
+    let obj = plan
+        .as_object()
+        .ok_or_else(|| "killfeed plan must be a JSON object".to_string())?;
+    if let Some(schema) = obj.get("schema") {
+        if schema.as_str() != Some("killfeed-ocr-plan-input-v1") {
+            return Err(format!(
+                "unsupported killfeed plan schema: {schema} (expected killfeed-ocr-plan-input-v1)"
+            ));
+        }
+    }
+    if let Some(version) = obj.get("schemaVersion") {
+        if version.as_u64() != Some(1) {
+            return Err(format!(
+                "unsupported killfeed plan schemaVersion: {version} (expected 1)"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn handle_killfeed_ocr_plan(args: &Args) -> Result<Value, String> {
+    let started = std::time::Instant::now();
+    let input = args
+        .input
+        .as_deref()
+        .ok_or_else(|| "killfeed-ocr-plan requires --input <path|->".to_string())?;
+    let plan_path = args
+        .plan
+        .as_deref()
+        .ok_or_else(|| "killfeed-ocr-plan requires --plan <path|->".to_string())?;
+    if input == "-" && plan_path == "-" {
+        return Err("--input and --plan cannot both read from stdin".to_string());
+    }
+    let width = args
+        .width
+        .ok_or_else(|| "killfeed-ocr-plan requires --width N".to_string())?;
+    let height = args
+        .height
+        .ok_or_else(|| "killfeed-ocr-plan requires --height N".to_string())?;
+    if width == 0 || height == 0 {
+        return Err(format!(
+            "invalid image dimensions {width}x{height}: width and height must be non-zero"
+        ));
+    }
+    let format_name = args.format.as_deref().unwrap_or("rgb8");
+    let (format, channels) = match format_name {
+        "rgb8" => (
+            gegenschlag_engine::core::vision::name_cluster::PixelFormat::Rgb8,
+            3usize,
+        ),
+        "gray8" => (
+            gegenschlag_engine::core::vision::name_cluster::PixelFormat::Gray8,
+            1usize,
+        ),
+        other => {
+            return Err(format!(
+                "invalid pixel format {other:?}: expected rgb8 or gray8"
+            ))
+        }
+    };
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(channels))
+        .ok_or_else(|| format!("invalid image dimensions {width}x{height}: byte size overflow"))?;
+    let pixels = read_bytes(input)?;
+    if pixels.len() != expected {
+        return Err(format!(
+            "invalid image bytes for {width}x{height} {format_name}: require {expected} bytes, got {}",
+            pixels.len()
+        ));
+    }
+    let image = match format {
+        gegenschlag_engine::core::vision::name_cluster::PixelFormat::Rgb8 => {
+            NameImage::rgb(width, height, pixels.clone()).map_err(|e| e.to_string())?
+        }
+        gegenschlag_engine::core::vision::name_cluster::PixelFormat::Gray8 => {
+            NameImage::gray(width, height, pixels.clone()).map_err(|e| e.to_string())?
+        }
+    };
+
+    let plan_text = read_text(plan_path)?;
+    let plan: Value =
+        serde_json::from_str(&plan_text).map_err(|e| format!("invalid killfeed plan JSON: {e}"))?;
+    killfeed_plan_schema_check(&plan)?;
+    let obj = plan.as_object().expect("validated plan object");
+    let mut config_value =
+        serde_json::to_value(KillfeedOcrPlannerConfig::default()).map_err(|e| e.to_string())?;
+    if let Some(config) = obj.get("config") {
+        if !config.is_object() {
+            return Err("plan config must be a JSON object".to_string());
+        }
+        merge_json(&mut config_value, config);
+    }
+    let config: KillfeedOcrPlannerConfig = serde_json::from_value(config_value)
+        .map_err(|e| format!("invalid killfeed OCR planner config: {e}"))?;
+    let mut planner = KillfeedOcrPlanner::new(config).map_err(|e| e.to_string())?;
+
+    if let Some(seed_value) = obj.get("seedClusters") {
+        let seeds = seed_value
+            .as_array()
+            .ok_or_else(|| "plan seedClusters must be an array".to_string())?;
+        for (idx, seed_item) in seeds.iter().enumerate() {
+            let seed_obj = seed_item.as_object().ok_or_else(|| {
+                format!("plan seedClusters[{idx}] must be an object with sessionId and seed")
+            })?;
+            let session_id = seed_obj
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("plan seedClusters[{idx}] missing sessionId"))?;
+            let seed_val = seed_obj
+                .get("seed")
+                .ok_or_else(|| format!("plan seedClusters[{idx}] missing seed"))?;
+            let seed: SeedClusterInput = serde_json::from_value(seed_val.clone())
+                .map_err(|e| format!("invalid seedClusters[{idx}].seed: {e}"))?;
+            planner
+                .seed_cluster(session_id, seed)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+
+    let rows_value = obj
+        .get("rows")
+        .ok_or_else(|| "plan requires a rows array".to_string())?;
+    let rows = rows_value
+        .as_array()
+        .ok_or_else(|| "plan rows must be an array".to_string())?;
+    for (idx, row_value) in rows.iter().enumerate() {
+        let row: RowStripInput = serde_json::from_value(row_value.clone())
+            .map_err(|e| format!("invalid plan rows[{idx}]: {e}"))?;
+        planner
+            .plan_row(&image, &row)
+            .map_err(|e| format!("plan rows[{idx}]: {e}"))?;
+    }
+
+    let mut raw_cache: BTreeMap<RawOcrCacheKey, _> = BTreeMap::new();
+    if let Some(cache_value) = obj.get("rawCache") {
+        let entries = cache_value
+            .as_array()
+            .ok_or_else(|| "plan rawCache must be an array".to_string())?;
+        for (idx, entry_value) in entries.iter().enumerate() {
+            let entry = parse_raw_ocr_cache_entry(entry_value)
+                .map_err(|e| format!("plan rawCache[{idx}]: {e}"))?;
+            let key = entry.cache_key();
+            if raw_cache.insert(key.clone(), entry.payload).is_some() {
+                return Err(format!(
+                    "plan rawCache[{idx}] duplicates cache key {}",
+                    key.storage_id()
+                ));
+            }
+        }
+    }
+    let batch_plan = planner
+        .resolve_pending_with_raw_cache(&raw_cache)
+        .map_err(|e| e.to_string())?;
+
+    let mut cache_entries: Vec<RawOcrCacheEntry> = Vec::new();
+    let mut applied_results: Vec<Value> = Vec::new();
+    if let Some(results_value) = obj.get("ocrResults") {
+        let entries = results_value
+            .as_array()
+            .ok_or_else(|| "plan ocrResults must be an array".to_string())?;
+        let misses = &batch_plan.tasks;
+        let mut matched: BTreeMap<usize, &Value> = BTreeMap::new();
+        for (idx, entry) in entries.iter().enumerate() {
+            let entry_obj = entry
+                .as_object()
+                .ok_or_else(|| format!("plan ocrResults[{idx}] must be an object"))?;
+            let has_raw = entry_obj.contains_key("raw");
+            let has_error = entry_obj.contains_key("error");
+            if has_raw == has_error {
+                return Err(format!(
+                    "plan ocrResults[{idx}] requires exactly one of raw or error"
+                ));
+            }
+            let mut matches: Vec<usize> = Vec::new();
+            if let Some(task_id) = entry_obj.get("taskId").and_then(Value::as_str) {
+                for (i, task) in misses.iter().enumerate() {
+                    if task.task_id == task_id && !matches.contains(&i) {
+                        matches.push(i);
+                    }
+                }
+            }
+            if let Some(strip_id) = entry_obj.get("stripId").and_then(Value::as_str) {
+                for (i, task) in misses.iter().enumerate() {
+                    if task.strip_id == strip_id && !matches.contains(&i) {
+                        matches.push(i);
+                    }
+                }
+            }
+            if let Some(digest) = entry_obj.get("normalizedDigest").and_then(Value::as_str) {
+                for (i, task) in misses.iter().enumerate() {
+                    if task.normalized_digest == digest && !matches.contains(&i) {
+                        matches.push(i);
+                    }
+                }
+            }
+            if matches.len() != 1 {
+                return Err(format!(
+                    "plan ocrResults[{idx}] must match exactly one pending OCR task (matched {})",
+                    matches.len()
+                ));
+            }
+            let miss_idx = matches[0];
+            if matched.insert(miss_idx, entry).is_some() {
+                return Err(format!(
+                    "plan ocrResults[{idx}] targets a task already matched by another entry"
+                ));
+            }
+        }
+        for (miss_idx, task) in misses.iter().enumerate() {
+            let Some(entry) = matched.get(&miss_idx) else {
+                continue;
+            };
+            let entry_obj = entry.as_object().expect("validated object");
+            if let Some(raw_value) = entry_obj.get("raw") {
+                let cache_entry = planner
+                    .apply_probe_ocr_json(task, raw_value)
+                    .map_err(|e| format!("plan ocrResults for {}: {e}", task.strip_id))?;
+                if let Some(cache_entry) = cache_entry {
+                    cache_entries.push(cache_entry);
+                    applied_results.push(json!({
+                        "taskId": task.task_id,
+                        "stripId": task.strip_id,
+                        "role": task.role,
+                        "mode": "probeJson",
+                        "rawCacheEntryProduced": true
+                    }));
+                } else {
+                    applied_results.push(json!({
+                        "taskId": task.task_id,
+                        "stripId": task.strip_id,
+                        "role": task.role,
+                        "mode": "probeJson",
+                        "rawCacheEntryProduced": false
+                    }));
+                }
+            } else {
+                let error_text = entry_obj
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "ocrResults error must be a string".to_string())?;
+                planner
+                    .apply_ocr_result(task, &[], Some(error_text), &BTreeMap::new())
+                    .map_err(|e| format!("plan ocrResults for {}: {e}", task.strip_id))?;
+                applied_results.push(json!({
+                    "taskId": task.task_id,
+                    "stripId": task.strip_id,
+                    "role": task.role,
+                    "mode": "error",
+                    "rawCacheEntryProduced": false
+                }));
+            }
+        }
+    }
+
+    let strip_records = planner.strip_records();
+    let raw_records = planner.raw_records().map_err(|e| e.to_string())?;
+    let pending_tasks = planner.pending_ocr_tasks();
+    let summary = planner.summary().map_err(|e| e.to_string())?;
+    let mut normalized_strips: Vec<Value> = Vec::new();
+    for record in &strip_records {
+        if let Some(normalized) = planner.normalized_strip(&record.strip_id) {
+            let mut hasher = Sha256::new();
+            hasher.update(&normalized.luminance);
+            normalized_strips.push(json!({
+                "stripId": record.strip_id,
+                "digest": normalized.info.digest,
+                "info": normalized.info,
+                "luminanceSha256": hex::encode(hasher.finalize())
+            }));
+        }
+    }
+    let runtime_ms = (started.elapsed().as_secs_f64() * 10_000.0).round_ties_even() / 10.0;
+    Ok(json!({
+        "schemaVersion": 1,
+        "algoVersion": "killfeed-ocr-plan-v1",
+        "tool": "crates/engine/src/bin/gegenschlag-vision.rs killfeed-ocr-plan",
+        "input": {
+            "width": width,
+            "height": height,
+            "format": format_name,
+            "bytes": image.pixels.len(),
+            "rows": rows.len(),
+            "planSha256": sha256_hex(plan_text.as_bytes()),
+            "pixelsSha256": sha256_hex(&pixels)
+        },
+        "ocrCacheKey": planner.ocr_cache_key(),
+        "roleSemantics": ROLE_SEMANTICS,
+        "plan": {
+            "stripRecords": strip_records,
+            "rawRecords": raw_records,
+            "batchPlan": batch_plan,
+            "rawCacheEntries": cache_entries,
+            "appliedOcrResults": applied_results,
+            "pendingTasks": pending_tasks,
+            "summary": summary
+        },
+        "normalizedStrips": normalized_strips,
         "runtimeMs": runtime_ms
     }))
 }
@@ -1069,6 +1425,7 @@ fn main() {
         "roi" => handle_roi(&args),
         "icon-check" => handle_icon_check(&args),
         "scoreboard-detect" => handle_scoreboard_detect(&args),
+        "killfeed-ocr-plan" => handle_killfeed_ocr_plan(&args),
         other => Err(format!("unknown command: {other}")),
     };
     match result {
