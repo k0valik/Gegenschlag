@@ -36,6 +36,13 @@ uncertainty rather than raw OCR.
   carried weapons, and another player may pick one up and save it for the team; therefore a death
   must not automatically decrement the team's known weapon inventory. Multiple evidence sources
   should collapse to one death claim, not multiple loss events.
+- **Assister vs killer:** a kill row may contain a killer, optional assister, and victim. The
+  assister is semantically distinct from the killer: assists do **not** award kill-reward money,
+  so the economy projection must never count an assister as a killer, emit a kill-reward event for
+  the assister, or collapse the assister name into the killer field. Preserve killer, assister,
+  and victim separately (including nullability/unknown/ambiguity) through segmentation, OCR,
+  identity resolution, and round facts; use assister evidence only for assist stats/cross-checks
+  or explicitly supported future features until a verified rule says otherwise.
 - **Survivor / carry-over inference:** only a player whose round state is established as survived
   (not merely “not seen dying”; absence of a death observation is `unknown`, see
   [EXTENSIBLE-007](EXTENSIBLE-007-unknowns-cross-checks-and-demo-calibration.md)) with last
@@ -127,6 +134,8 @@ new evidence arrives (late OCR, scoreboard snapshot, manual correction).
   round start” or exact purchase money.
 - Enemy kill evidence also helps match kill counts/round outcomes and economy income estimates
   when GSI misses kill events during gaps.
+- Kill-reward income belongs to the killer only; assists are tracked separately and pay no kill
+  reward. Do not infer extra kills or income from an assister field.
 - What if the weapon was picked up earlier in the round? It still informs current carried weapon
   at kill time and probable final state; do not assume original owner/purchase. If the original
   owner died earlier and another player later appears with that weapon type, model as possible

@@ -107,7 +107,10 @@ Normalize every recognized snapshot into row observations, then group them into 
   round end.
 - Assists are separate from killer/victim. Keep assister evidence if recognized (for future
   features/validation), but do not require it for kill propagation and do not turn assists into
-  extra kills.
+  extra kills. A CS2 assist pays no kill-reward money, so never collapse an assister into the
+  killer role or let economy estimation treat an assist as a kill; preserve killer, assister,
+  and victim as distinct fields/boxes with independent unknown/ambiguous states (see
+  [EXTENSIBLE-005](EXTENSIBLE-005-kill-evidence-to-round-facts-and-economy.md)).
 - Teamkill/suicide/world/fall/environment/bomb death cases need explicit handling: killer/victim
   may be same or absent; bomb-explosion deaths may not appear as ordinary killfeed rows; do not
   invent a killer where OCR shows none. Teamkills can have money penalties; environment/suicide
