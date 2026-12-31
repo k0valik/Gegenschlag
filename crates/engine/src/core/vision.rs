@@ -11,6 +11,7 @@
 pub mod icon;
 pub mod killfeed;
 pub mod killfeed_ocr;
+pub mod killfeed_segment;
 pub mod layout;
 pub mod name_cluster;
 pub mod ocr;

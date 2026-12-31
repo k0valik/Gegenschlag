@@ -58,10 +58,15 @@ REF_ICON_CSS_HEIGHT = 24.0
 REF_FRAME_HEIGHT = 1080.0
 REF_ROW_HEIGHT = 22.0
 
-DEFAULT_MIN_ICON_SCORE = 0.58
+DEFAULT_MIN_ICON_SCORE = 0.68
 DEFAULT_MARGIN = 0.04
 DEFAULT_ASPECT_TOL = 0.40
 DEFAULT_HUD_SCALE = 1.0
+# Pair-merged icon candidates (disjoint silhouettes of one glyph) need a much
+# stronger match than single components, because merging unrelated background
+# or text fragments can create accidental long-weapon shapes.
+DEFAULT_MERGED_MIN_SCORE = 0.78
+DEFAULT_MERGED_GAIN = 0.10
 
 
 def round3(v: float) -> float:
@@ -573,26 +578,22 @@ def _rects_overlap(a: dict, b: dict, pad: int = 0) -> bool:
     )
 
 
-def detect_plus_marker(comp: dict, model: dict) -> tuple[bool, float]:
-    """Detect the isolated killfeed '+' assist separator glyph.
+def _touches_strip_edge(comp: dict, H: int) -> bool:
+    """True for components touching the top/bottom row-strip border.
 
-    Works on both the full cross shape (when the mask captures it) and the
-    horizontal-bar-only fragment (when only the bright bar passes threshold):
-    the raw luma / column-background contrast is checked for a vertical stem
-    crossing a horizontal bar, which letters like 't'/'f'/'d' do not satisfy.
+    Killfeed glyphs/icons sit inside the row band; components clipped by or
+    bleeding into the strip edge are background/adjacent-row noise (e.g. stray
+    `y=1` pixels in faded rows).
     """
-    w, h = comp["w"], comp["h"]
-    if w < 3 or w > 10 or h < 2 or h > 10:
-        return False, 0.0
-    grid = [[0] * w for _ in range(h)]
-    x0, y0 = comp["x0"], comp["y0"]
-    for x, y in comp["pts"]:
-        grid[y - y0][x - x0] = 1
-    fill = comp["area"] / float(w * h)
-    if fill > 0.55:
-        return False, 0.0
-    if w > 7 or h > 6:
-        return False, 0.0
+    guard = max(1, int(round(H * 0.05)))
+    return comp["y0"] <= guard or comp["y1"] >= H - 1
+
+
+def _plus_runs_at(model: dict, cx: int, cy: int):
+    """Measure the raw-luma horizontal/vertical stroke runs through (cx, cy).
+
+    Returns (h_span, v_span, left_arm, right_arm, up_arm, down_arm).
+    """
     W, H = model["W"], model["H"]
     luma = model["luma"]
     col_bg = model["col_bg"]
@@ -600,37 +601,71 @@ def detect_plus_marker(comp: dict, model: dict) -> tuple[bool, float]:
     def contrast(px: int, py: int) -> int:
         if px < 0 or px >= W or py < 0 or py >= H:
             return -999
-        l = luma[py * W + px]
-        return l - col_bg[px]
+        return luma[py * W + px] - col_bg[px]
 
-    def runs_at(cx: int, cy: int) -> tuple[int, int, int, int]:
-        # contiguous horizontal span through (cx, cy)
-        if contrast(cx, cy) < 8:
-            return 0, 0, 0, 0
-        xl = cx
-        while xl > 0 and contrast(xl - 1, cy) >= 8 and luma[cy * W + xl - 1] >= 65:
-            xl -= 1
-        xr = cx
-        while xr + 1 < W and contrast(xr + 1, cy) >= 8 and luma[cy * W + xr + 1] >= 65:
-            xr += 1
-        yt = cy
-        while yt > 0 and contrast(cx, yt - 1) >= 8 and luma[(yt - 1) * W + cx] >= 65:
-            yt -= 1
-        yb = cy
-        while yb + 1 < H and contrast(cx, yb + 1) >= 8 and luma[(yb + 1) * W + cx] >= 65:
-            yb += 1
-        return xr - xl + 1, yb - yt + 1, cx - xl, yb - cy
+    if contrast(cx, cy) < 8 or luma[cy * W + cx] < 65:
+        return 0, 0, 0, 0, 0, 0
+    xl = cx
+    while xl > 0 and contrast(xl - 1, cy) >= 8 and luma[cy * W + xl - 1] >= 65:
+        xl -= 1
+    xr = cx
+    while xr + 1 < W and contrast(xr + 1, cy) >= 8 and luma[cy * W + xr + 1] >= 65:
+        xr += 1
+    yt = cy
+    while yt > 0 and contrast(cx, yt - 1) >= 8 and luma[(yt - 1) * W + cx] >= 65:
+        yt -= 1
+    yb = cy
+    while yb + 1 < H and contrast(cx, yb + 1) >= 8 and luma[(yb + 1) * W + cx] >= 65:
+        yb += 1
+    return xr - xl + 1, yb - yt + 1, cx - xl, xr - cx, cy - yt, yb - cy
 
-    candidates = []  # (cx, cy)
+
+def _plus_run_ok(r) -> bool:
+    hs, vs, la, ra, ua, da = r
+    if hs < 4 or vs < 4 or hs > 10 or vs > 9:
+        return False
+    if min(la, ra, ua, da) < 1:
+        return False
+    # Reject letter-like asymmetric crossings (e.g. a 'd' stem at one edge).
+    if max(la, ra) * 3 > (hs - 1) * 2 + 1:
+        return False
+    if max(ua, da) * 3 > (vs - 1) * 2 + 1:
+        return False
+    return True
+
+
+def detect_plus_marker(comp: dict, model: dict) -> tuple[bool, float]:
+    """Detect the isolated killfeed '+' assist separator glyph.
+
+    Works on both the full cross shape (when the mask captures it) and the
+    horizontal-bar-only fragment (when only the bright bar passes threshold):
+    the raw luma / column-background contrast is checked for a vertical stem
+    crossing a horizontal bar, with balanced arms and near-square shape so
+    letters like 't'/'d'/'k' are not mistaken for a plus.
+    """
+    w, h = comp["w"], comp["h"]
+    if w < 3 or w > 9 or h < 3 or h > 8:
+        return False, 0.0
+    if not (0.65 <= w / float(h) <= 1.9):
+        return False, 0.0
+    fill = comp["area"] / float(w * h)
+    if fill > 0.68:
+        return False, 0.0
+    grid = [[0] * w for _ in range(h)]
+    x0, y0 = comp["x0"], comp["y0"]
+    for x, y in comp["pts"]:
+        grid[y - y0][x - x0] = 1
     row_cov = [sum(r) for r in grid]
     col_cov = [sum(grid[y][x] for y in range(h)) for x in range(w)]
-    # Full-cross path: near-full row and column crossing near the center.
-    if h >= 5 and w >= 4:
+
+    candidates: list[tuple[int, int]] = []  # (cx, cy)
+    # Full-cross path: near-full row and column crossing near the centre.
+    if h >= 4 and w >= 4:
         full_rows = [r for r in range(h) if row_cov[r] >= max(3, int(math.ceil(0.9 * w)))]
         full_cols = [c for c in range(w) if col_cov[c] >= max(3, int(math.ceil(0.9 * h)))]
         for r in full_rows:
             for c in full_cols:
-                if not (0.25 * h <= r <= 0.75 * h and 0.25 * w <= c <= 0.75 * w):
+                if not (0.3 * (h - 1) <= r <= 0.7 * (h - 1) and 0.3 * (w - 1) <= c <= 0.7 * (w - 1)):
                     continue
                 if grid[r][0] and grid[r][w - 1] and grid[0][c] and grid[h - 1][c]:
                     candidates.append((x0 + c, y0 + r))
@@ -641,28 +676,39 @@ def detect_plus_marker(comp: dict, model: dict) -> tuple[bool, float]:
             xs = [x for x in range(w) if grid[r][x]]
             if xs:
                 candidates.append((x0 + (min(xs) + max(xs)) // 2, y0 + r))
+    # Blurred/merged plus recovery: faded rows can fuse the small plus with
+    # noise into a dense square-ish blob whose mask lacks a clean full cross,
+    # but the raw luma still contains a centred long-bar cross. Keep this very
+    # narrow (only larger square blobs, strong symmetrical arms) so letters
+    # are not mistaken for a plus.
+    if not candidates and 8 <= w <= 9 and 6 <= h <= 7 and 0.5 <= fill <= 0.68:
+        found = None
+        for yy in range(y0 + int(h * 0.35), y0 + int(h * 0.65) + 1):
+            for xx in range(x0 + int(w * 0.25), x0 + int(w * 0.75) + 1):
+                r = _plus_runs_at(model, xx, yy)
+                hs, vs, la, ra, ua, da = r
+                if not (8 <= hs <= 10 and 4 <= vs <= 6 and la >= 3 and ra >= 3 and ua >= 2 and da >= 2):
+                    continue
+                if max(la, ra) * 3 > (hs - 1) * 2 + 1 or max(ua, da) * 3 > (vs - 1) * 2 + 1:
+                    continue
+                found = (xx, yy)
+                break
+            if found:
+                break
+        if found:
+            candidates.append(found)
     best = 0.0
     for cx, cy in candidates:
-        hs, vs, left_arm, down_arm = runs_at(cx, cy)
-        # Also test immediate x neighbours (stem may be 1px off bar centre).
-        for dx in (-1, 0, 1):
-            if dx == 0:
-                continue
-            hs2, vs2, la2, da2 = runs_at(cx + dx, cy)
-            if vs2 > vs:
-                hs, vs, left_arm, down_arm = hs2, vs2, la2, da2
-        if hs < 4 or vs < 4:
+        s1 = _plus_runs_at(model, cx, cy)
+        # Test immediate x neighbours too (stem may be 1px off bar centre).
+        best_r = s1 if _plus_run_ok(s1) else None
+        for dx in (-1, 1):
+            s2 = _plus_runs_at(model, cx + dx, cy)
+            if _plus_run_ok(s2) and (best_r is None or s2[1] > best_r[1]):
+                best_r = s2
+        if best_r is None:
             continue
-        if left_arm < 1 or down_arm < 1:
-            continue
-        # require at least one pixel above the bar too
-        above = 0
-        yy = cy - 1
-        while yy >= 0 and contrast(cx, yy) >= 8 and luma[yy * W + cx] >= 65:
-            above += 1
-            yy -= 1
-        if above < 1:
-            continue
+        hs, vs = best_r[0], best_r[1]
         score = 0.5 * ramp(hs, 4, 6) + 0.5 * ramp(vs, 4, 6)
         best = max(best, min(1.0, score))
     if best <= 0.0:
@@ -706,6 +752,16 @@ def _unknown_icon_match(scores: list[tuple[float, str]], templates: TemplateSet,
     }
 
 
+def _accept_merged_match(
+    score: float, best_single: float, merged_min_score: float
+) -> bool:
+    """Gate pair-merged icon candidates against accidental long-shape merges."""
+    return (
+        score >= merged_min_score
+        and score >= best_single + DEFAULT_MERGED_GAIN
+    )
+
+
 def segment_row(
     im: Image.Image,
     templates: TemplateSet,
@@ -729,9 +785,12 @@ def segment_row(
     ambiguities: list[str] = []
 
     # --- isolated neutral/white icon components + template anchors -----------
-    # Some weapon glyphs are visually disjoint pieces (e.g. stock + receiver);
-    # evaluate single component boxes and near-adjacent pairs, then keep
-    # non-overlapping high-scoring anchors.
+    # Some weapon/modifier glyphs are visually disjoint pieces (e.g. stock +
+    # receiver, pistol slide + grip, grenade body + handle); evaluate single
+    # component boxes and near-adjacent pairs, then keep non-overlapping
+    # high-scoring anchors. Pair-merged boxes must match much more strongly than
+    # either piece alone, so unrelated background fragments cannot fuse into
+    # accidental long-weapon shapes.
     piece_min_h = max(4, int(round(0.30 * expected_icon_h)))
     pieces = [
         c
@@ -741,8 +800,18 @@ def segment_row(
         and c["w"] <= max_icon_w
         and c["area"] >= max(8, int(round(0.03 * expected_icon_h * expected_icon_h)))
         and not _is_line_noise(c, W)
+        and not _touches_strip_edge(c, H)
     ]
     pieces.sort(key=lambda c: c["x0"])
+    piece_best_cache: dict[tuple, float] = {}
+
+    def _best_piece_score(comp: dict) -> float:
+        key = (comp["x0"], comp["y0"], comp["x1"], comp["y1"])
+        if key not in piece_best_cache:
+            sc, _box = match_patch_best(model, comp, templates, aspect_tol, W, H)
+            piece_best_cache[key] = sc[0][0] if sc else 0.0
+        return piece_best_cache[key]
+
     merge_gap = max(4, int(round(0.30 * expected_icon_h)))
     cand_boxes = []
     seen_boxes = set()
@@ -751,6 +820,42 @@ def segment_row(
         if key not in seen_boxes:
             seen_boxes.add(key)
             cand_boxes.append(c)
+        # A low-saturation icon core on a coloured plate can be a subset of a
+        # brighter full-mask component (e.g. white skull + red-tinted burst).
+        # Offer the containing compact mask component as an extra candidate.
+        for m in model["comps"]:
+            if not (
+                m["x0"] <= c["x0"]
+                and m["x1"] >= c["x1"]
+                and m["y0"] <= c["y0"]
+                and m["y1"] >= c["y1"]
+            ):
+                continue
+            if (m["x0"], m["y0"], m["x1"], m["y1"]) == key:
+                continue
+            if _touches_strip_edge(m, H) or _is_line_noise(m, W):
+                continue
+            if m["w"] > max_icon_w or m["h"] > max(icon_min_h + 4, int(round(expected_icon_h * 1.4))):
+                continue
+            if m["area"] < c["area"] or m["area"] > 4 * c["area"]:
+                continue
+            mkey = (m["x0"], m["y0"], m["x1"], m["y1"])
+            if mkey in seen_boxes:
+                continue
+            seen_boxes.add(mkey)
+            cand_boxes.append(
+                {
+                    "x0": m["x0"],
+                    "y0": m["y0"],
+                    "x1": m["x1"],
+                    "y1": m["y1"],
+                    "w": m["w"],
+                    "h": m["h"],
+                    "area": m["area"],
+                    "pts": m["pts"],
+                    "mask_expanded": True,
+                }
+            )
     for i in range(len(pieces)):
         a = pieces[i]
         for j in range(i + 1, len(pieces)):
@@ -768,6 +873,9 @@ def segment_row(
             y1 = max(a["y1"], b["y1"])
             if (x1 - x0 + 1) > max_icon_w or (y1 - y0 + 1) > max(icon_min_h + 4, int(round(expected_icon_h * 1.4))):
                 continue
+            merged = {"x0": x0, "y0": y0, "x1": x1, "y1": y1}
+            if _touches_strip_edge(merged, H):
+                continue
             key = (x0, y0, x1, y1)
             if key in seen_boxes:
                 continue
@@ -784,8 +892,10 @@ def segment_row(
                     "area": len(pts),
                     "pts": pts,
                     "merged": True,
+                    "merged_best_single": max(_best_piece_score(a), _best_piece_score(b)),
                 }
             )
+    merged_min_score = max(DEFAULT_MERGED_MIN_SCORE, min_icon_score + DEFAULT_MERGED_GAIN)
     anchor_cands = []
     for comp in cand_boxes:
         if (
@@ -798,6 +908,10 @@ def segment_row(
         scores, box = match_patch_best(model, comp, templates, aspect_tol, W, H)
         m = classify_icon_match(scores, templates, min_icon_score, margin)
         if m is not None and m["decision"] in ("matched", "ambiguous"):
+            if comp.get("merged") and not _accept_merged_match(
+                m["score"], comp.get("merged_best_single", 0.0), merged_min_score
+            ):
+                continue
             anchor_cands.append(
                 {
                     "comp": comp,
@@ -811,6 +925,46 @@ def segment_row(
         if any(_rects_overlap(cand["rect"], kept["rect"], 0) for kept in anchors):
             continue
         anchors.append(cand)
+
+    anchor_rects = [a["rect"] for a in anchors]
+    unk_icon_comps: list[dict] = []
+    for c in model["icon_comps"]:
+        if c["h"] < unknown_icon_h or c["w"] < 5 or c["w"] > max_icon_w:
+            continue
+        if _touches_strip_edge(c, H):
+            continue
+        if c["area"] < max(30, int(round(0.12 * expected_icon_h * expected_icon_h))):
+            continue
+        # A component that is already a normal text glyph (not just a
+        # tall-narrow fragment) must stay name text, not become an unknown icon
+        # -- unless it is a tall wide blob with no tightly adjacent normal
+        # glyphs (background/occluded icon-like blob, not a name fragment).
+        if _is_glyph_comp(c, W, max_content_comp_w, max_glyph_h):
+            detached_blob = False
+            if c["h"] >= max_glyph_h and c["w"] >= 15:
+                tight_gap = max(2, int(round(0.2 * expected_icon_h)))
+                tight_neighbors = 0
+                for o in model["comps"]:
+                    if (o["x0"], o["y0"], o["x1"], o["y1"]) == (c["x0"], c["y0"], c["x1"], c["y1"]):
+                        continue
+                    if o["area"] < 4 or o["h"] > max_glyph_h - 2:
+                        continue
+                    if o["y1"] < c["y0"] or o["y0"] > c["y1"]:
+                        continue
+                    gap = (
+                        c["x0"] - o["x1"] - 1
+                        if o["x1"] < c["x0"]
+                        else o["x0"] - c["x1"] - 1
+                    )
+                    if gap <= tight_gap:
+                        tight_neighbors += 1
+                if tight_neighbors == 0:
+                    detached_blob = True
+            if not detached_blob:
+                continue
+        if any(_rects_overlap(rect_dict(c["x0"], c["y0"], c["w"], c["h"]), r, 1) for r in anchor_rects):
+            continue
+        unk_icon_comps.append(c)
 
     text_comps: list[dict] = []
     anchor_icons: list[dict] = []
@@ -831,17 +985,26 @@ def segment_row(
                     text_mask[x][y] = 0
         raw_text_comps = components_from_mask(text_mask, W, H)
         tall_narrow_h = max(14, int(round(expected_icon_h * 0.9)))
-        glyphs = [
-            c
-            for c in raw_text_comps
-            if _is_glyph_comp(c, W, max_content_comp_w, max_glyph_h)
-            or (
+
+        def _glyph_ok(c: dict) -> bool:
+            crect = rect_dict(c["x0"], c["y0"], c["w"], c["h"])
+            if any(
+                _rects_overlap(crect, rect_dict(u["x0"], u["y0"], u["w"], u["h"]), 0)
+                for u in unk_icon_comps
+            ):
+                return False
+            return _is_glyph_comp(c, W, max_content_comp_w, max_glyph_h) or (
                 c["area"] >= 3
                 and not _is_line_noise(c, W)
                 and c["w"] <= 10
                 and c["h"] <= tall_narrow_h
+                and not (
+                    c["h"] >= 8
+                    and c["area"] / float(c["w"] * c["h"]) > 0.68
+                )
             )
-        ]
+
+        glyphs = [c for c in raw_text_comps if _glyph_ok(c)]
         # Units for right-anchored content-chain expansion around the seed icon.
         units = []
         for c in glyphs:
@@ -862,13 +1025,7 @@ def segment_row(
                 }
             )
         # Also allow tall low-saturation icon blobs to delimit content if unmatched.
-        for c in model["icon_comps"]:
-            if c["h"] < unknown_icon_h or c["w"] < 5 or c["w"] > max_icon_w:
-                continue
-            if c["area"] < max(30, int(round(0.12 * expected_icon_h * expected_icon_h))):
-                continue
-            if any(_rects_overlap(rect_dict(c["x0"], c["y0"], c["w"], c["h"]), a["rect"], 1) for a in anchors):
-                continue
+        for c in unk_icon_comps:
             units.append(
                 {
                     "kind": "unknown_icon",
@@ -970,39 +1127,42 @@ def segment_row(
         ambiguities.append("no_icon_anchor")
         # Fallback: right-anchored chain over filtered glyphs + unknown icons.
         tall_narrow_h = max(14, int(round(expected_icon_h * 0.9)))
-        glyphs = [
-            c
-            for c in model["comps"]
-            if _is_glyph_comp(c, W, max_content_comp_w, max_glyph_h)
-            or (
+
+        def _glyph_ok(c: dict) -> bool:
+            crect = rect_dict(c["x0"], c["y0"], c["w"], c["h"])
+            if any(
+                _rects_overlap(crect, rect_dict(u["x0"], u["y0"], u["w"], u["h"]), 0)
+                for u in unk_icon_comps
+            ):
+                return False
+            return _is_glyph_comp(c, W, max_content_comp_w, max_glyph_h) or (
                 c["area"] >= 3
                 and not _is_line_noise(c, W)
                 and c["w"] <= 10
                 and c["h"] <= tall_narrow_h
+                and not (
+                    c["h"] >= 8
+                    and c["area"] / float(c["w"] * c["h"]) > 0.68
+                )
             )
-        ]
+
+        glyphs = [c for c in model["comps"] if _glyph_ok(c)]
         units = [
             {"kind": "text", "id": id(c), "comp": c, "x0": c["x0"], "x1": c["x1"], "y0": c["y0"], "y1": c["y1"]}
             for c in glyphs
         ]
-        for c in model["icon_comps"]:
-            if (
-                c["h"] >= unknown_icon_h
-                and 5 <= c["w"] <= max_icon_w
-                and c["area"] >= max(30, int(round(0.12 * expected_icon_h * expected_icon_h)))
-                and not any(_is_line_noise(c, W) for _ in (c,))
-            ):
-                units.append(
-                    {
-                        "kind": "unknown_icon",
-                        "id": id(c),
-                        "comp": c,
-                        "x0": c["x0"],
-                        "x1": c["x1"],
-                        "y0": c["y0"],
-                        "y1": c["y1"],
-                    }
-                )
+        for c in unk_icon_comps:
+            units.append(
+                {
+                    "kind": "unknown_icon",
+                    "id": id(c),
+                    "comp": c,
+                    "x0": c["x0"],
+                    "x1": c["x1"],
+                    "y0": c["y0"],
+                    "y1": c["y1"],
+                }
+            )
         if units:
             seed_unit = max(units, key=lambda u: (u["x1"], u["y1"] - u["y0"]))
             seed_cy = (seed_unit["y0"] + seed_unit["y1"]) / 2.0
@@ -1210,8 +1370,41 @@ def segment_row(
         rect_src = shift_rect(rect_row, row_rect_source["x"], row_rect_source["y"]) if row_rect_source else None
         return rect_row, rect_roi, rect_src
 
+    def _role_bbox(comps: list[dict]) -> dict | None:
+        if not comps:
+            return None
+        line_comps = [
+            c
+            for c in comps
+            if c["h"] <= max_glyph_h - 1 and not _touches_strip_edge(c, H) and c["area"] >= 3
+        ]
+        if not line_comps:
+            line_comps = [
+                c
+                for c in comps
+                if c["h"] <= max_glyph_h and not _touches_strip_edge(c, H) and c["area"] >= 3
+            ]
+        boxes = []
+        if line_comps:
+            ly0 = min(c["y0"] for c in line_comps)
+            ly1 = max(c["y1"] for c in line_comps)
+            for c in comps:
+                if c["y1"] < ly0 or c["y0"] > ly1:
+                    continue
+                cy0 = max(c["y0"], ly0)
+                cy1 = min(c["y1"], ly1)
+                if cy1 >= cy0:
+                    boxes.append((c["x0"], cy0, c["x1"], cy1))
+        if not boxes:
+            boxes = [(c["x0"], c["y0"], c["x1"], c["y1"]) for c in comps]
+        x0 = min(b[0] for b in boxes)
+        y0 = min(b[1] for b in boxes)
+        x1 = max(b[2] for b in boxes)
+        y1 = max(b[3] for b in boxes)
+        return rect_dict(x0, y0, x1 - x0 + 1, y1 - y0 + 1)
+
     def role_obj(role: str, comps: list[dict], base_conf: float):
-        bbox = union_bbox(comps)
+        bbox = _role_bbox(comps)
         if bbox is None:
             return {
                 "role": role,
@@ -1700,6 +1893,16 @@ def _shape_unknown(px, n):
             px[x, y] = 255
 
 
+def _shape_splitgun(px, n):
+    # Wide two-piece silhouette (disconnected stock/barrel blocks) to test
+    # pair-merged icon candidates from a genuinely split glyph.
+    for y in range(24, 40):
+        for x in range(2, 26):
+            px[x, y] = 255
+        for x in range(30, 62):
+            px[x, y] = 255
+
+
 def _draw_fake_name(draw: ImageDraw.ImageDraw, x0: int, y: int, n_chars: int, color, scale=1):
     """Draw blocky synthetic glyph blocks (no fonts); returns rightmost x."""
     x = x0
@@ -1831,6 +2034,17 @@ def run_self_test() -> int:
                     "modifierFlags": ["suicide"],
                 },
             ),
+            _save_synth_template(
+                root,
+                "splitgun",
+                _shape_splitgun,
+                {
+                    "iconClass": "weapon",
+                    "canonicalWeaponId": "splitgun",
+                    "semanticGroup": "rifle",
+                    "isWeapon": True,
+                },
+            ),
         ]
         manifest = {
             "format": 1,
@@ -1942,7 +2156,123 @@ def run_self_test() -> int:
         assert any(ic.get("unknown") for ic in seg6["icons"]), seg6["icons"]
         assert "unknown_separator_icon" in seg6["layout"]["ambiguityFlags"]
         checks += 3
-        # 7) Determinism.
+        # 7) Explicit multi-assister support: killer + a1 + a2 stay distinct.
+        im_ma = Image.new("RGB", (320, 22), (45, 48, 55))
+        dr = ImageDraw.Draw(im_ma)
+        mk_end = _draw_fake_name(dr, 8, 8, 4, (210, 170, 80))
+        _draw_plus_glyph(dr, mk_end + 5, 8)
+        m1_start = mk_end + 13
+        m1_end = _draw_fake_name(dr, m1_start, 8, 4, (110, 155, 230))
+        _draw_plus_glyph(dr, m1_end + 5, 8)
+        m2_start = m1_end + 13
+        m2_end = _draw_fake_name(dr, m2_start, 8, 4, (210, 170, 80))
+        mw_end = _draw_fake_icon(im_ma, mask_by_id["ak47"], m2_end + 5, 5, 12)
+        _draw_fake_name(dr, mw_end + 4, 8, 5, (110, 155, 230))
+        seg_ma = segment_row(im_ma, templates, expected_icon_h=12.0)
+        assert seg_ma["layout"]["classification"] == "assisted_kill", seg_ma["layout"]
+        assert seg_ma["layout"]["assistCount"] == 2
+        assert len(seg_ma["roles"]["assisters"]) == 2
+        assert len(seg_ma["assistMarkers"]) == 2
+        mk = seg_ma["roles"]["killer"]["rectRow"]
+        ma1 = seg_ma["roles"]["assisters"][0]["rectRow"]
+        ma2 = seg_ma["roles"]["assisters"][1]["rectRow"]
+        mv = seg_ma["roles"]["victim"]["rectRow"]
+        assert mk["x"] + mk["w"] <= ma1["x"] <= ma2["x"] and ma2["x"] + ma2["w"] <= mv["x"]
+        assert all(m["token"] == "+" and m["separateFromNames"] for m in seg_ma["assistMarkers"])
+        checks += 6
+        # 8) Letter-like 'd' stroke must not be classified as '+' (false
+        # second assister regression); a real cross still is.
+        im_pp = Image.new("RGB", (60, 22), (55, 48, 40))
+        pat = ["....#.", "...##.", "######", "#...#.", "#...#.", "#...##"]
+        for yy, row in enumerate(pat):
+            for xx, ch in enumerate(row):
+                if ch == "#":
+                    im_pp.putpixel((5 + xx, 8 + yy), (230, 225, 210))
+        for yy, row in enumerate(["..#..", "..#..", "#####", "..#..", "..#.."]):
+            for xx, ch in enumerate(row):
+                if ch == "#":
+                    im_pp.putpixel((30 + xx, 9 + yy), (235, 235, 235))
+        model_pp = build_row_model(im_pp)
+        comps_pp = [c for c in model_pp["comps"] if c["area"] >= 5]
+        assert len(comps_pp) >= 2, comps_pp
+        letter_comp = min(comps_pp, key=lambda c: c["x0"])
+        plus_comp = max(comps_pp, key=lambda c: c["x0"])
+        assert detect_plus_marker(letter_comp, model_pp)[0] is False
+        assert detect_plus_marker(plus_comp, model_pp)[0] is True
+        # Thick low-res plus (fill > 0.55) is still accepted.
+        im_th = Image.new("RGB", (30, 22), (50, 45, 40))
+        for yy, row in enumerate(["..#+.", "..##.", "#####", "#####", "..##."]):
+            for xx, ch in enumerate(row):
+                if ch in "#+":
+                    im_th.putpixel((6 + xx, 8 + yy), (235, 235, 235))
+        model_th = build_row_model(im_th)
+        thick_comp = max(model_th["comps"], key=lambda c: c["area"])
+        assert detect_plus_marker(thick_comp, model_th)[0] is True
+        checks += 4
+        # 9) Pair-merged candidate gating helper + genuinely split silhouette.
+        assert not _accept_merged_match(0.65, 0.55, 0.78)
+        assert not _accept_merged_match(0.72, 0.65, 0.78)
+        assert _accept_merged_match(0.95, 0.75, 0.78)
+        im_sg = Image.new("RGB", (190, 22), (45, 48, 55))
+        dr = ImageDraw.Draw(im_sg)
+        _draw_fake_name(dr, 8, 8, 4, (210, 170, 80))
+        sg_end = _draw_fake_icon(im_sg, mask_by_id["splitgun"], 45, 5, 12)
+        _draw_fake_name(dr, sg_end + 4, 8, 4, (110, 155, 230))
+        seg_sg = segment_row(im_sg, templates, expected_icon_h=12.0)
+        sg_icons = [ic for ic in seg_sg["icons"] if ic.get("rawIconId") == "splitgun"]
+        assert len(sg_icons) == 1, seg_sg["icons"]
+        assert sg_icons[0]["score"] >= 0.78
+        max_single = max(
+            (
+                max(
+                    (
+                        sc
+                        for sc, tid in (
+                            match_patch_best(
+                                build_row_model(im_sg), p, templates, DEFAULT_ASPECT_TOL, im_sg.width, im_sg.height
+                            )[0]
+                        )
+                        if tid == "splitgun"
+                    ),
+                    default=0.0,
+                )
+                for p in [c for c in build_row_model(im_sg)["icon_comps"] if c["area"] >= 8]
+            ),
+            default=0.0,
+        )
+        assert max_single < sg_icons[0]["score"] - 0.05 or max_single < DEFAULT_MERGED_MIN_SCORE
+        checks += 5
+        # 10) Stray top-border glyph outlier does not stretch role bbox.
+        im_st = Image.new("RGB", (190, 22), (50, 48, 45))
+        dr = ImageDraw.Draw(im_st)
+        _draw_fake_name(dr, 8, 8, 4, (210, 170, 80))
+        st_end = _draw_fake_icon(im_st, mask_by_id["ak47"], 45, 5, 12)
+        st_v = st_end + 4
+        _draw_fake_name(dr, st_v, 8, 5, (110, 155, 230))
+        for yy in range(1, 7):
+            im_st.putpixel((st_v + 8, yy), (190, 190, 190))
+            im_st.putpixel((st_v + 9, yy), (190, 190, 190))
+        seg_st = segment_row(im_st, templates, expected_icon_h=12.0)
+        vr = seg_st["roles"]["victim"]["rectRow"]
+        assert vr is not None and vr["y"] >= 6 and vr["h"] <= 10, vr
+        checks += 2
+        # 11) Detached wide-tall low-sat blob is an unknown icon token, not name text.
+        im_bl = Image.new("RGB", (220, 22), (45, 48, 55))
+        dr = ImageDraw.Draw(im_bl)
+        _draw_fake_name(dr, 8, 8, 4, (210, 170, 80))
+        bl_w_end = _draw_fake_icon(im_bl, mask_by_id["ak47"], 38, 5, 12)
+        # detached wide-tall low-saturation blob between weapon and victim
+        for yy in range(4, 17):
+            for xx in range(bl_w_end + 5, bl_w_end + 27):
+                im_bl.putpixel((xx, yy), (185, 185, 185))
+        _draw_fake_name(dr, bl_w_end + 31, 8, 4, (110, 155, 230))
+        seg_bl = segment_row(im_bl, templates, expected_icon_h=12.0, min_icon_score=0.80)
+        unk_bl = [ic for ic in seg_bl["icons"] if ic.get("unknown")]
+        assert len(unk_bl) == 1, seg_bl["icons"]
+        assert seg_bl["roles"]["victim"]["rectRow"]["x"] >= bl_w_end + 30, seg_bl["roles"]["victim"]
+        assert seg_bl["layout"]["classification"] == "normal_kill"
+        checks += 3
+        # 12) Determinism.
         seg_a = segment_row(im, templates, expected_icon_h=12.0)
         seg_b = segment_row(im, templates, expected_icon_h=12.0)
         assert json.dumps(seg_a, sort_keys=True) == json.dumps(seg_b, sort_keys=True)
