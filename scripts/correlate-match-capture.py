@@ -272,19 +272,24 @@ def correlate_capture(capture_dir: Path, demo_path: Path | None, gt_index: Path)
         offset = None
         if selected.get("live_start_ms") is not None and first_ms is not None:
             offset = first_ms - selected["live_start_ms"]
+        covers_warmup_start = first_mphase == "warmup" or first_rphase == "warmup"
         covers_start = bool(
-            first_round is not None and int(first_round) <= 1 and offset is not None and offset <= 15000
+            covers_warmup_start
+            or (first_round is not None and int(first_round) <= 1 and offset is not None and offset <= 15000)
         )
         notes = []
         if not covers_start:
             notes.append(
                 "retained capture does not cover match start "
-                f"(first frame round={first_round}, phase={first_rphase}; "
+                f"(first frame mapPhase={first_mphase}, round={first_round}, phase={first_rphase}; "
                 "late start or frame retention eviction)"
             )
         if last_mphase == "gameover" or last_round is not None:
+            start_span = (
+                f"round {first_round}" if first_round is not None else f"mapPhase {first_mphase}"
+            )
             notes.append(
-                f"retained frames span round {first_round}..{last_round} "
+                f"retained frames span {start_span}..round {last_round} "
                 f"({first_rphase}..{last_rphase}, last mapPhase={last_mphase})"
             )
         coverage = {
@@ -449,6 +454,72 @@ def self_test() -> int:
         check(Path(cap / "payloads.match.ndjson").is_file(), "writes match payload slice")
         written = json.loads((cap / "match-link.json").read_text(encoding="utf-8"))
         check(written["payloadsFile"] == "payloads.match.ndjson", "match-link records match payload file")
+    # Warmup-first frame counts as covering match start; late live frame does not.
+    match_lines = [
+        line(1, 1000, "de_nuke", "warmup", 0),
+        line(2, 2000, "de_nuke", "live", 0),
+        line(3, 3000, "de_nuke", "live", 1, 1, 0),
+        line(4, 6000, "de_nuke", "gameover", 2, 2, 0),
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        cap = Path(tmp) / "cap"
+        (cap / "capture").mkdir(parents=True)
+        (cap / "payloads.ndjson").write_text("\n".join(match_lines) + "\n", encoding="utf-8")
+        (cap / "match-link.json").write_text(json.dumps({"sessionId": "test", "map": "de_nuke", "mode": "competitive"}), encoding="utf-8")
+        (cap / "capture" / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "frames": [
+                        {
+                            "frameId": 1,
+                            "capturedAtMs": 1500,
+                            "correlation": {
+                                "payloadSeq": 1,
+                                "round": None,
+                                "roundPhase": None,
+                                "mapPhase": "warmup",
+                            },
+                        },
+                        {
+                            "frameId": 2,
+                            "capturedAtMs": 3500,
+                            "correlation": {
+                                "payloadSeq": 3,
+                                "round": 1,
+                                "roundPhase": "freezetime",
+                                "mapPhase": "live",
+                            },
+                        },
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        warmup_cov = correlate_capture(cap, None, Path(tmp) / "none.json")["captureCoverage"]
+        check(warmup_cov["coverMatchStart"] is True, "warmup-first retained frame covers match start")
+        check(warmup_cov["firstRound"] is None and warmup_cov["firstMapPhase"] == "warmup", "warmup frame keeps None round")
+        # Replace with a frame that starts late at round 2 / live; must not claim match start.
+        (cap / "capture" / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "frames": [
+                        {
+                            "frameId": 1,
+                            "capturedAtMs": 4500,
+                            "correlation": {
+                                "payloadSeq": 3,
+                                "round": 2,
+                                "roundPhase": "live",
+                                "mapPhase": "live",
+                            },
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        late_cov = correlate_capture(cap, None, Path(tmp) / "none.json")["captureCoverage"]
+        check(late_cov["coverMatchStart"] is False, "late live frame does not cover match start")
     ok = all(flag for flag, _ in checks)
     print(f"correlate-match-capture self-test: {sum(1 for f, _ in checks if f)}/{len(checks)} checks")
     return 0 if ok else 1
