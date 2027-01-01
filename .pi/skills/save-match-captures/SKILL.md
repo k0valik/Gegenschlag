@@ -35,6 +35,7 @@ and CS2 is the Steam snap install.
   - `eval/gsi-captures/<sessionId>/` — GSI files + `capture/` + `match-link.json`
     (+ correlated `payloads.match.ndjson`)
 - Correlation helper: `scripts/correlate-match-capture.py`
+- Read-only archive anomaly audit: `scripts/audit-match-archive.py`
 
 Both `demos/` and `eval/` are gitignored; never `git add` raw match files, frames, logs, or names.
 
@@ -145,6 +146,41 @@ Both `demos/` and `eval/` are gitignored; never `git add` raw match files, frame
    match capture when `coverMatchStart` is false or the first retained frame is mid-match; record
    the actual round/phase span in `match-link.json`.
 
+   **Run the automated archive anomaly audit** after correlation and frame trimming:
+
+   ```bash
+   python3 scripts/audit-match-archive.py --capture eval/gsi-captures/<sessionId>
+   ```
+
+   This reads the archived files only and writes the derived `archive-audit.json`. It checks:
+   - frame IDs/files/byte sizes, monotonic screenshot/payload timestamps, and cadence outliers;
+   - missing/non-monotonic frame correlation, excessive `outside_tolerance`, `stale`, or
+     `boundary_ambiguous` rates, and high frame-to-GSI anchor ages;
+   - raw payload sequence/count, sparse GSI receipt gaps, and whether the match payload file is an
+     unchanged slice of the raw payloads;
+   - linked demo ground truth (map/mode/health/final score/round count), including combined final
+     score/round coverage across split-session fragments;
+   - derived `payload.received` events versus raw payload metadata (effective-round differences,
+     omitted scores, retained map after map-less payloads, duplicate gameover events);
+   - OBS request failures and request/frame pairing, scoped to this capture's time window;
+   - split-session fragments sharing a demo, so a mid-match fragment is not mistaken for a whole
+     match with missing start coverage.
+
+   Review every warning/error and include a concise summary in the import report. Common sparse-GSI
+   timing profiles are reported as informational metrics; warnings are reserved for extreme rates,
+   large gaps, or structural inconsistencies. These are review flags, not proof of corruption: sparse CS2 GSI commonly makes frame timing approximate, and
+   `events.ndjson` is a normalized runtime view rather than a raw payload mirror. In particular,
+   an effective 1-based round can differ from raw `map.round`, and a map-less post-game payload can
+   retain the previous map in derived state. `payloads.ndjson` remains authoritative.
+
+   The archived `gegenschlag.log` is app-lifetime and normally contains requests from many older
+   sessions; never interpret its total request count as this match's capture count. If prior
+   `archive-audit.json` reports exist, compare metrics for a sudden regression (for example new
+   missing correlations or unmatched OBS requests). For unexpected outliers, inspect the relevant
+   runtime module (`capture`, `capture_context`, session tracking, or `derive`) and record an
+   actionable follow-up in `GGSC_TODO.md`; do not auto-fix runtime code or rewrite raw archived data
+   as part of the import.
+
 9. **Targeted corpus indexing (default for a newly saved match):** after correlation updates
    `match-link.json`, process only this capture session and merge its ROI crops/frame records/
    activity groups/overview pages into the existing corpus output:
@@ -172,7 +208,8 @@ Both `demos/` and `eval/` are gitignored; never `git add` raw match files, frame
 10. **Report** what was archived: demo path/size, session ID/map/score/rounds, match payload
     match window (`seq`/line range + `payloads.match.ndjson`, starting at map/warmup),
     captured frame count/range, capture coverage caveats (`coverMatchStart`, first/last round),
-    `match-link.json` path, and whether targeted ground-truth/corpus indexing was refreshed.
+    `match-link.json` path, archive-audit status/outliers and `archive-audit.json` path, and whether
+    targeted ground-truth/corpus indexing was refreshed.
     Explicitly state that no OCR, calibration, evaluation, or test suite was run on the new
     capture.
 
