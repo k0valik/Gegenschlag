@@ -90,30 +90,17 @@ Both `demos/` and `eval/` are gitignored; never `git add` raw match files, frame
    - archived `meta.json` sessionId matches directory name
    - every manifest frame `filePath` exists and has matching `bytes`; report frame count/range
    - do not print token values while checking; never copy/commit secrets.
-7. **Optional local indexing (allowed, not required right away):** after the raw archive is
-   complete you may refresh the gitignored indexes. For a newly added match, use the targeted
-   single-demo / single-capture merge path so unchanged demos/screenshots are not reparsed:
+7. **Targeted demo ground truth (default for a newly saved match):** after the raw archive is
+   complete, parse only the new demo and merge it into the existing gitignored index:
 
    ```bash
    node scripts/vision-demo-groundtruth.js --demo demos/<match>.dem
-   python3 crates/engine/scripts/vision/corpus_catalog.py --capture <sessionId>
    ```
 
-   `--demo` parses only that demo and merges it into the existing ground-truth index; `--capture`
-   (alias `--session`) processes only that capture session's ROI crops/metadata and merges them
-   into the existing corpus index (old session records and overview sheets are preserved).
-   If there is no existing index/output yet, or you changed schema/ROI/extractor/parser logic and
-   need a full verification rebuild, run the full commands instead:
-
-   ```bash
-   node scripts/vision-demo-groundtruth.js
-   python3 crates/engine/scripts/vision/corpus_catalog.py
-   ```
-
-   These only refresh `eval/vision/ground-truth/` (demo facts/links) and `eval/vision/corpus/`
-   (frame/ROI index/contact sheets). They are allowed local prep, not calibration/evaluation.
-   Skip them if the user asked for raw-only or the machine is busy; do not run OCR, calibration
-   scripts, benchmarks, or test suites.
+   `--demo` parses only that demo (~1 s for a normal demo) and preserves unchanged demo
+   records/files. This must run before step 8: correlation uses the demo ground truth (map +
+   round count) to select the right run in the raw payloads. Skip indexing if the user asked for
+   raw-only or the machine is busy.
 
 8. **Correlate the match payloads + capture coverage** (always do this for the archive):
 
@@ -135,27 +122,53 @@ Both `demos/` and `eval/` are gitignored; never `git add` raw match files, frame
    It updates `match-link.json` with:
    - `payloadsFile: "payloads.match.ndjson"` and `matchWindow` (`startSeq`/`endSeq`, 1-based
      `startLine`/`endLine`, matched vs raw line counts, excluded before/after, start/end phases,
-     max round, live start time, run count);
+     max round, live start time, run count, start round);
    - `captureCoverage` from `capture/manifest.json` correlation (`payloadSeq`/round/phase/
      timestamps): matched vs session frames, first/last retained frame round/phase, offset from
-     live start, and `coverMatchStart`.
+     live start, and `coverMatchStart` (a warmup-first frame counts as covering match start).
 
    **OBS captures may start late or lose early frames to retention/eviction.** Never claim a full
    match capture when `coverMatchStart` is false or the first retained frame is mid-match; record
    the actual round/phase span in `match-link.json`. Keep raw `payloads.ndjson` untouched as the
    full session snapshot; match-scoped evals should use `payloads.match.ndjson`.
 
-9. **Report** what was archived: demo path/size, session ID/map/score/rounds, match payload
-   match window (`seq`/line range + `payloads.match.ndjson`, starting at map/warmup),
-   captured frame count/range, capture coverage caveats (`coverMatchStart`, first/last round),
-   `match-link.json` path, and whether ground-truth/corpus indexing was refreshed. Explicitly
-   state that no OCR, calibration, evaluation, or test suite was run on the new capture.
+9. **Targeted corpus indexing (default for a newly saved match):** after correlation updates
+   `match-link.json`, process only this capture session and merge its ROI crops/frame records/
+   activity groups/overview pages into the existing corpus output:
+
+   ```bash
+   python3 crates/engine/scripts/vision/corpus_catalog.py --capture <sessionId>
+   ```
+
+   `--capture` (alias `--session`) skips unchanged sessions/screenshots; old session frame
+   records and overview sheets are preserved, while global rankings/candidate sheets and summary
+   are refreshed. Do not run the full rebuild just to add one match. Full parsing remains the
+   default and should be used when there is no existing index/output yet, or after changing
+   schema/ROI/extractor/parser logic or when explicitly verifying a full rebuild:
+
+   ```bash
+   node scripts/vision-demo-groundtruth.js
+   python3 crates/engine/scripts/vision/corpus_catalog.py
+   ```
+
+   These commands only refresh gitignored `eval/vision/ground-truth/` and
+   `eval/vision/corpus/`. They are allowed local prep, not calibration/evaluation; do not run
+   OCR, calibration scripts, benchmarks, or test suites on the fresh capture unless separately
+   requested.
+
+10. **Report** what was archived: demo path/size, session ID/map/score/rounds, match payload
+    match window (`seq`/line range + `payloads.match.ndjson`, starting at map/warmup),
+    captured frame count/range, capture coverage caveats (`coverMatchStart`, first/last round),
+    `match-link.json` path, and whether targeted ground-truth/corpus indexing was refreshed.
+    Explicitly state that no OCR, calibration, evaluation, or test suite was run on the new
+    capture.
 
 ## Do not
 
 - Do not run OCR/probe scripts, scoreboard/economy calibrations, model evaluations/benchmarks,
   demo parser validation suites, or smoke/test suites automatically as part of saving. Only the
-  optional ground-truth/corpus indexing above is allowed without asking.
+  targeted ground-truth/corpus indexing above (or a requested full verification rebuild) is
+  allowed without asking.
 - Do not delete or overwrite earlier captures/demos, and do not rewrite raw `payloads.ndjson`
   or capture frames when correlating; write the match slice and metadata beside them.
 - Do not commit anything under `demos/` or `eval/`.
