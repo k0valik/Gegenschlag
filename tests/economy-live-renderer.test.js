@@ -1791,6 +1791,40 @@ test('EconomyShape shapes OBS capture status/preflight/frames, config forms and 
   assert.equal(status.displaySelected, 'Display 1');
   assert.equal(status.sourceKind, 'xshm_input_v2');
   assert.equal(status.maxFrames, 300);
+  assert.equal(status.auto.enabled, false);
+  assert.equal(status.auto.state, 'off');
+  assert.equal(status.auto.graceMs, 8000);
+  const armedStatus = EconomyShape.shapeCaptureStatus({
+    ...slice3CaptureStatus,
+    auto: {
+      enabled: true,
+      state: 'capturing',
+      graceMs: 6000,
+      origin: 'auto',
+      matchInfo: {
+        sessionId: 'sess-1',
+        map: 'de_inferno',
+        mode: 'competitive',
+        startPhase: 'warmup',
+        startRound: 0,
+        startedAtMs: NOW,
+        partialStart: false
+      },
+      graceDeadlineMs: null,
+      startReason: 'warmup_start',
+      stopReason: null,
+      lastError: null,
+      retryAtMs: null
+    }
+  });
+  assert.equal(armedStatus.auto.enabled, true);
+  assert.equal(armedStatus.auto.state, 'capturing');
+  assert.equal(armedStatus.auto.graceMs, 6000);
+  assert.equal(armedStatus.auto.origin, 'auto');
+  assert.equal(armedStatus.auto.matchInfo.map, 'de_inferno');
+  assert.equal(armedStatus.auto.startReason, 'warmup_start');
+  assert.equal(EconomyShape.captureAutoStateLabel('capturing'), 'Auto capturing');
+  assert.equal(EconomyShape.captureAutoStateLabel('grace'), 'Stopping after gameover');
   assert.equal(status.guard.cleanGame, true);
   assert.equal(status.safety.displayCaptureOnly, true);
   assert.equal(status.safety.gameInjection, false);
@@ -1894,17 +1928,34 @@ test('EconomyShape shapes OBS capture status/preflight/frames, config forms and 
   assert.equal(form.intervalMs, '1000');
   assert.equal(form.sourceKind, 'xshm_input_v2');
   assert.equal(form.imageWidth, '0');
+  assert.equal(form.autoStart, false);
+  assert.equal(form.autoStopGraceMs, '8000');
+  const armedForm = EconomyShape.captureFormFromStatus(armedStatus);
+  assert.equal(armedForm.autoStart, true);
+  assert.equal(armedForm.autoStopGraceMs, '6000');
   // Preflight top-level obsExecutable fills the form when the status has none (e.g. managed OBS launch plan).
   const preflightForm = EconomyShape.captureFormFromStatus(
     { ...status, obsExecutable: null },
     { ...preflight, obsExecutable: '/opt/obs/bin/obs' }
   );
   assert.equal(preflightForm.obsExecutable, '/opt/obs/bin/obs');
-  const parsed = EconomyShape.captureFormToInput({ ...form, intervalMs: '750', imageWidth: '0', maxFrames: '40' });
+  const parsed = EconomyShape.captureFormToInput({
+    ...form,
+    intervalMs: '750',
+    imageWidth: '0',
+    maxFrames: '40',
+    autoStart: true,
+    autoStopGraceMs: '6000'
+  });
   assert.equal(parsed.ok, true);
   assert.equal(parsed.input.intervalMs, 750);
   assert.equal(parsed.input.imageWidth, 0);
   assert.equal(parsed.input.maxFrames, 40);
+  assert.equal(parsed.input.autoStart, true);
+  assert.equal(parsed.input.autoStopGraceMs, 6000);
+  const badGrace = EconomyShape.captureFormToInput({ ...form, autoStopGraceMs: '10' });
+  assert.equal(badGrace.ok, false);
+  assert.ok(badGrace.errors.some(item => /Auto-stop grace \(ms\) must be between 500 and 60000/.test(item)));
   const bad = EconomyShape.captureFormToInput({ ...form, intervalMs: '10', sourceKind: 'game_capture' });
   assert.equal(bad.ok, false);
   assert.ok(bad.errors.some(item => /Interval \(ms\) must be between 250 and 60000/.test(item)));
@@ -1980,7 +2031,25 @@ test('EconomyLive renders OBS capture status, settings, frames and confirmation/
     },
     economyLiveCaptureConfigure: async input => {
       calls.push(['configure', input]);
-      currentCapture = { ...idleCapture, ...input, sourceKind: input.sourceKind || 'xshm_input_v2' };
+      const prevAuto = currentCapture.auto || {
+        enabled: false,
+        state: 'off',
+        graceMs: 8000,
+        origin: null,
+        matchInfo: null,
+        graceDeadlineMs: null,
+        startReason: null,
+        stopReason: null,
+        lastError: null,
+        retryAtMs: null
+      };
+      const auto = { ...prevAuto };
+      if (input.autoStart !== undefined) {
+        auto.enabled = input.autoStart === true;
+        auto.state = auto.enabled ? (currentCapture.running ? 'manual_capturing' : 'armed') : 'off';
+      }
+      if (input.autoStopGraceMs !== undefined) auto.graceMs = input.autoStopGraceMs;
+      currentCapture = { ...idleCapture, ...input, auto, sourceKind: input.sourceKind || 'xshm_input_v2' };
       return { ...currentCapture, changed: true };
     },
     economyLiveCaptureStart: async () => {
@@ -2037,6 +2106,11 @@ test('EconomyLive renders OBS capture status, settings, frames and confirmation/
     'Skew tolerance (ms)',
     'Capture on transitions',
     'Require clean game (HLAE guard)',
+    'Auto-stop grace (ms)',
+    'Auto OBS',
+    'Auto OBS off',
+    'Auto-start OBS capture',
+    'Auto lifecycle',
     'Apply capture settings',
     'Start capture',
     'Stop capture',
@@ -2086,6 +2160,25 @@ test('EconomyLive renders OBS capture status, settings, frames and confirmation/
   assert.equal(configureCall[1].captureOnTransitions, false);
   assert.equal(state.economyLive.capture.formDirty, false);
   assert.match(state.economyLive.capture.notice, /configuration saved/);
+
+  // Top-section auto toggle updates OBS armed/off pills immediately.
+  const autoInput = () =>
+    descendants(live.view()).find(n => n.tag === 'input' && n.attrs && n.attrs['data-econ-focus'] === 'capture.autoStart');
+  assert.ok(autoInput(), 'top auto OBS toggle is rendered');
+  assert.equal(autoInput().attrs.checked, false);
+  live.captureSetAutoStart(true);
+  await flushAsync(4);
+  assert.equal(state.economyLive.capture.status.auto.enabled, true);
+  assert.equal(state.economyLive.capture.status.auto.state, 'armed');
+  assert.equal(autoInput().attrs.checked, true);
+  const autoOnText = treeText(live.view());
+  assert.ok(autoOnText.includes('Auto OBS armed'));
+  assert.ok(autoOnText.includes('OBS armed'));
+  live.captureSetAutoStart(false);
+  await flushAsync(4);
+  assert.equal(state.economyLive.capture.status.auto.enabled, false);
+  assert.equal(autoInput().attrs.checked, false);
+  assert.ok(treeText(live.view()).includes('OBS off'));
 
   // Start with explicit confirmation
   live.captureRequestAction('start');

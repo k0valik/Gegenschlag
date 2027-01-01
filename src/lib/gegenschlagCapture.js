@@ -180,6 +180,12 @@ function normalizeCaptureConfigureInput(raw) {
   if (hasOwn(src, 'startTimeoutMs') && src.startTimeoutMs !== undefined && src.startTimeoutMs !== null) {
     out.startTimeoutMs = parseIntValue(src.startTimeoutMs, 'startTimeoutMs', { min: 1000, max: 120000 });
   }
+  if (hasOwn(src, 'autoStart') && src.autoStart !== undefined && src.autoStart !== null) {
+    out.autoStart = parseBool(src.autoStart, 'autoStart');
+  }
+  if (hasOwn(src, 'autoStopGraceMs') && src.autoStopGraceMs !== undefined && src.autoStopGraceMs !== null) {
+    out.autoStopGraceMs = parseIntValue(src.autoStopGraceMs, 'autoStopGraceMs', { min: 500, max: 60000 });
+  }
   return out;
 }
 

@@ -1066,9 +1066,38 @@ Params `{}`. Result: `CaptureStatus`:
   "framesSkipped": 0,
   "lastFrame": null,
   "lastError": null,
+  "auto": {
+    "enabled": false,
+    "state": "off|armed|starting|capturing|grace|stopping|manual_capturing|suppressed|error",
+    "graceMs": 8000,
+    "origin": "manual|auto|null",
+    "matchInfo": {
+      "sessionId": "20261225T101500000Z-ab12cd",
+      "map": "de_dust2",
+      "mode": "competitive",
+      "startPhase": "warmup|live",
+      "startRound": 1,
+      "startedAtMs": 1766658100000,
+      "partialStart": false
+    },
+    "graceDeadlineMs": null,
+    "startReason": "warmup_start|live_partial_start|manual_start|...",
+    "stopReason": "gameover_grace|map_removed_grace|manual_stop|...",
+    "lastError": null,
+    "retryAtMs": null
+  },
   "warnings": [{ "code": "OBS_VERSION_UNEXPECTED", "message": "..." }]
 }
 ```
+
+`auto` is the explicit GSI-driven OBS capture lifecycle (ADR-012). It is default **off**
+(`autoStart: false`) and opt-in only; GSI ingestion/session logging stays active independently of
+this toggle. When enabled, capture starts on the first map-bearing supported-mode
+(`competitive`/`premier`) payload at map `warmup` or `live` (a `live` start is marked
+`partialStart: true`), ignores map-less/menu/loading payloads, enters `grace` on `gameover`, and
+stops at grace expiry or map removal/menu removal (or on stale GSI/safety timeout). Manual
+`capture.stop` suppresses auto-restart until the next supported match boundary. `origin` shows
+whether a running capture was manual or automatic.
 
 #### `capture.preflight`
 
@@ -1127,13 +1156,19 @@ stopped/not connected, otherwise `CAPTURE_ALREADY_RUNNING`):
   "skewToleranceMs": 250,
   "requireCleanGame": true,
   "requestTimeoutMs": 5000,
-  "startTimeoutMs": 45000
+  "startTimeoutMs": 45000,
+  "autoStart": false,
+  "autoStopGraceMs": 8000
 }
 ```
 
 - `imageWidth: null`/`0` means full source resolution (default; no OBS downscale); valid explicit width
   `8..=4096`. `intervalMs` `250..=60000`. `maxFrames` `1..=10000`.
-  `skewToleranceMs` `0..=60000`. `displayIndex` `0..=15`.
+  `skewToleranceMs` `0..=60000`. `displayIndex` `0..=15`. `autoStart` defaults `false`
+  (explicit opt-in); `autoStopGraceMs` `500..=60000` (default `8000`). While capture is
+  running, only `autoStart`/`autoStopGraceMs` may be changed (other fields still return
+  `CAPTURE_ALREADY_RUNNING`); disabling auto while an auto-owned capture is running stops it,
+  while a manual capture continues untouched.
 - `sourceKind` must be in the display-capture allowlist; `game_capture` and
   `window_capture` are rejected with `CAPTURE_CONFIG_INVALID`.
 - Persists `<dataDir>/capture.json` atomically (owner-only `0600` on Unix).
@@ -1156,13 +1191,17 @@ cursor capture. Result: `CaptureStatus` (`state:"running"`, `running:true`,
 `CAPTURE_OBS_REQUEST_FAILED`, `CAPTURE_UNSAFE_SOURCE`,
 `CAPTURE_DISPLAY_NOT_FOUND`, `CAPTURE_FORMAT_UNSUPPORTED`,
 `CAPTURE_PLATFORM_UNSUPPORTED`. Emits `capture.status` (and a `warning` event on
-start failure).
+start failure). `capture.start` is always an explicit manual start
+(`auto.origin: "manual"`, `auto.state: "manual_capturing"` when lifecycle is
+active; automatic capture starts internally via the GSI lifecycle).
 
 #### `capture.stop`
 
 Params `{}`. Stops the timed loop, closes WebSocket, and terminates a managed
 OBS process (best-effort graceful signal/kill; forced fallback). Idempotent.
-Result: `CaptureStatus` (`state:"stopped"`). Emits `capture.status`.
+Result: `CaptureStatus` (`state:"stopped"`). Emits `capture.status`. A manual
+stop while an auto-enabled match is active suppresses automatic restart for
+that match (`auto.state:"suppressed"`) until the next supported match boundary.
 
 #### `capture.screenshot`
 
@@ -1832,6 +1871,7 @@ Data dir resolution: `--data-dir <dir>` > `GEGENSCHLAG_DATA_DIR` env >
       latest.json                # optional derived resume snapshot
       capture/
         manifest.json            # atomic frame manifest {format:0, sessionId, frames:[FrameRecord]}
+        lifecycle.json           # compact auto/manual start/stop metadata (ADR-012)
         frames/
           frame-00000001.jpg     # atomic captured frames (png/jpg/bmp), retention-capped
 ```

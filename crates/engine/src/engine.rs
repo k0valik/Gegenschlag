@@ -20,6 +20,7 @@ use crate::store::{
     PayloadLogEntry, SessionMeta, SessionStore,
 };
 use gegenschlag_engine::capture::config::CaptureConfig;
+use gegenschlag_engine::capture::lifecycle::CaptureMatchSignal;
 use gegenschlag_engine::capture::obs::ProvisionRequest;
 use gegenschlag_engine::capture::store::encode_data_uri;
 use gegenschlag_engine::capture::CaptureStore;
@@ -1046,7 +1047,7 @@ impl Engine {
 
         let mut deferred_warnings: Vec<WarningItem> = Vec::new();
         let mut session_id_for_latest: Option<String> = None;
-        let mut capture_sample: Option<(String, GsiFrameSample)> = None;
+        let mut capture_sample: Option<(String, GsiFrameSample, CaptureMatchSignal)> = None;
         let mut capture_transition = false;
         if let Some(session) = self.session.as_mut() {
             let seq = session.meta.payload_count + 1;
@@ -1097,6 +1098,16 @@ impl Engine {
                 session.meta.side = Some(side.as_str().to_string());
             }
             session.meta.rounds_seen = session.tracker.rounds_seen.len() as u32;
+            let map_removed = cleaned_raw.get("map").is_none() && session.tracker.saw_map;
+            let match_signal = CaptureMatchSignal {
+                session_id: Some(session.meta.session_id.clone()),
+                map: session.tracker.map_name.clone(),
+                mode: session.tracker.mode.clone(),
+                map_phase: session.tracker.map_phase.clone(),
+                round: session.tracker.round_number,
+                map_removed,
+                received_at_ms: payload.received_at_ms,
+            };
             capture_sample = Some((
                 session.meta.session_id.clone(),
                 Self::build_capture_frame_sample(
@@ -1105,6 +1116,7 @@ impl Engine {
                     &session.tracker,
                     &cleaned_raw,
                 ),
+                match_signal,
             ));
             let meta_clone = session.meta.clone();
             if let Err(err) = self.store.write_meta(&meta_clone) {
@@ -1123,8 +1135,8 @@ impl Engine {
         for warning in deferred_warnings {
             self.queue_warning(warning);
         }
-        if let Some((session_id, sample)) = capture_sample {
-            self.capture.update_gsi_sample(&session_id, sample);
+        if let Some((session_id, sample, signal)) = capture_sample {
+            self.capture.update_gsi_sample(&session_id, sample, signal);
             if capture_transition {
                 self.capture.notify_transition();
             }
@@ -2269,16 +2281,10 @@ impl Engine {
         preflight_result(&self.capture_config, &self.data_dir)
     }
 
-    /// Handle `capture.configure` (requires stopped capture).
+    /// Handle `capture.configure`. While capture is running, only the
+    /// auto-lifecycle fields (`autoStart`/`autoStopGraceMs`) may be changed.
     pub async fn capture_configure(&mut self, params: Value) -> Result<Value, ProtocolError> {
         let status = self.capture.status();
-        if status.running || status.connected {
-            return Err(ProtocolError::new(
-                "CAPTURE_ALREADY_RUNNING",
-                "stop capture before changing configuration",
-                None,
-            ));
-        }
         let parsed: CaptureConfigureParams = serde_json::from_value(params).map_err(|err| {
             ProtocolError::invalid_request(format!("invalid capture.configure params: {err}"))
         })?;
@@ -2288,6 +2294,18 @@ impl Engine {
         candidate
             .validate()
             .map_err(|err| capture_error_to_protocol(&err))?;
+        if status.running || status.connected {
+            let mut non_auto = self.capture_config.clone();
+            non_auto.auto_start = candidate.auto_start;
+            non_auto.auto_stop_grace_ms = candidate.auto_stop_grace_ms;
+            if non_auto != candidate {
+                return Err(ProtocolError::new(
+                    "CAPTURE_ALREADY_RUNNING",
+                    "stop capture before changing configuration",
+                    None,
+                ));
+            }
+        }
         candidate
             .save(&self.data_dir)
             .map_err(|err| capture_error_to_protocol(&err))?;
@@ -2418,9 +2436,8 @@ impl Engine {
             .collect();
         if shared_consistent {
             for value in &mut frame_values {
-                if let Some(correlation) = value
-                    .get_mut("correlation")
-                    .and_then(Value::as_object_mut)
+                if let Some(correlation) =
+                    value.get_mut("correlation").and_then(Value::as_object_mut)
                 {
                     correlation.remove("assumptions");
                 }

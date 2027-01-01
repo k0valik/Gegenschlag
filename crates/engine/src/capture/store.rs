@@ -130,6 +130,24 @@ impl CaptureStore {
         Ok(self.capture_dir(session_id)?.join("manifest.json"))
     }
 
+    /// Lifecycle metadata path for a session.
+    pub fn lifecycle_path(&self, session_id: &str) -> CaptureResult<PathBuf> {
+        Ok(self.capture_dir(session_id)?.join("lifecycle.json"))
+    }
+
+    /// Atomically persist compact start/stop lifecycle metadata for a session.
+    pub fn write_lifecycle(
+        &self,
+        session_id: &str,
+        metadata: &crate::capture::lifecycle::CaptureLifecycleMetadata,
+    ) -> CaptureResult<()> {
+        let path = self.lifecycle_path(session_id)?;
+        let bytes = serde_json::to_vec_pretty(metadata)
+            .map_err(|e| CaptureError::Store(format!("serialize lifecycle metadata: {e}")))?;
+        atomic_write(&path, &bytes)
+            .map_err(|e| CaptureError::Store(format!("write {}: {e}", path.display())))
+    }
+
     /// Read a session manifest if present.
     pub fn load_manifest(&self, session_id: &str) -> CaptureResult<Option<FrameManifest>> {
         let path = self.manifest_path(session_id)?;

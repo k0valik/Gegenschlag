@@ -22,6 +22,7 @@
 pub mod config;
 pub mod error;
 pub mod guard;
+pub mod lifecycle;
 pub mod mock;
 pub mod obs;
 pub mod store;
@@ -34,6 +35,10 @@ pub use config::{
 };
 pub use error::{CaptureError, CaptureResult};
 pub use guard::{run_guard, GuardReport};
+pub use lifecycle::{
+    is_supported_auto_mode, AutoAction, AutoCaptureMatch, AutoCapturePhase, CaptureAutoLifecycle,
+    CaptureAutoStatus, CaptureLifecycleMetadata, CaptureMatchSignal, CaptureOrigin,
+};
 pub use obs::{
     BoxFuture, CaptureProvider, CapturedImage, ObsCaptureProvider, ProvisionRequest,
     ProvisionedObs, ScreenshotRequest,

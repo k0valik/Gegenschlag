@@ -308,8 +308,22 @@ are ever issued.
   (e.g. `RUST_LOG=debug`); otherwise `capture.start` is refused with `CAPTURE_DEBUG_MODE_REQUIRED`
   and no screenshot files are written. Normal/friend runtime should process frames in memory once
   that pipeline exists; until then raw capture is explicitly a debug/replay collection mode.
+- **GSI-driven automatic lifecycle (ADR-012):** `capture.json` has explicit opt-in
+  `autoStart: false` (default off) and `autoStopGraceMs: 8000` (`500..=60000`). GSI
+  ingestion/session persistence always runs independently; the lifecycle only consumes incoming
+  GSI match signals. With `autoStart: true`, capture starts on the first map-bearing payload at
+  supported mode (`competitive`/`premier`) map phase `warmup` or `live` (live joins are marked
+  `partialStart: true`), ignores map-less/menu/loading payloads, enters `grace` on `gameover`,
+  and stops at grace expiry or earlier on map removal/menu (or stale GSI/safety timeout). A
+  new supported match during grace resets to that match; manual stop suppresses auto-restart
+  until the next match; manual captures are not auto-stopped. Start failures use bounded
+  backoff; `CAPTURE_DEBUG_MODE_REQUIRED` does not retry-loop. Current raw persistence remains
+  debug-only (`RUST_LOG`) until the in-memory frame path exists. Status is exposed in
+  `CaptureStatus.auto`; compact per-session start/stop metadata is written atomically to
+  `<sessionDir>/capture/lifecycle.json`.
 - **Per-session files:** `<dataDir>/sessions/<sessionId>/capture/manifest.json`
-  (atomic rewrite) and `capture/frames/frame-<08d>.<ext>` (atomic tmp+rename).
+  (atomic rewrite), `capture/lifecycle.json` (compact auto/manual start/stop metadata), and
+  `capture/frames/frame-<08d>.<ext>` (atomic tmp+rename).
   Oldest frames/files are evicted beyond `maxFrames` after manifest write; a
   corrupt manifest is quarantined to `manifest.json.invalid.<ms>` and reset with
   a `CAPTURE_MANIFEST_RECOVERED` warning. Missing active session -> timed

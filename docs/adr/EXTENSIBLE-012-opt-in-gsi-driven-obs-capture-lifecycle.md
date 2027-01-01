@@ -1,6 +1,6 @@
 # EXTENSIBLE ADR-012: Opt-in GSI-driven OBS capture lifecycle (auto-start/stop)
 
-Status: **Extensible** — proposal, not implemented/locked
+Status: **Extensible** — implemented 2027-01-01 (see implementation note below); tuning markers remain open
 Date: 2027-01-01
 Related: [EXTENSIBLE-002](EXTENSIBLE-002-killfeed-capture-pipeline-and-cadence.md),
 [EXTENSIBLE-006](EXTENSIBLE-006-scoreboard-capture-and-shared-intake.md),
@@ -151,6 +151,26 @@ deliberately not locked. Keep the invariant parts: explicit one-time opt-in/defa
 map/match lifecycle triggers (warmup included, menu ignored), lenient but bounded stop after
 gameover, no main-menu recording, no frame-exact end correlation requirement, visible status and
 recorded lifecycle metadata, with post-hoc match-window trimming retained as a safety net.
+
+## Implementation note (2027-01-01)
+
+Implemented as the sidecar-local pure state machine `capture::lifecycle`
+(`crates/engine/src/capture/lifecycle.rs`), wired from `Engine::process_payload`
+(`CaptureMatchSignal`) into the existing capture worker and opt-in config
+fields `autoStart` (default `false`) + `autoStopGraceMs` (default `8000` ms,
+`500..=60000`). GSI ingestion/session logging is independent and always runs;
+the lifecycle only decides when OBS capture starts/stops. Supported initial
+modes are `competitive` and `premier`. Warmup/live start, partial-start marking,
+gameover grace, map-removal/menu shortening, stale/max-duration guards, rematch
+reset during grace, manual-capture non-ownership, manual-stop suppression until
+the next match, bounded retry backoff and `CAPTURE_DEBUG_MODE_REQUIRED`
+non-looping behavior are covered by unit tests plus a mock-OBS engine
+integration test. Status is surfaced in `CaptureStatus.auto` and the Economy
+page top status pills + auto OBS toggle; per-session compact metadata is written
+to `capture/lifecycle.json`. Current raw frame persistence remains gated by the
+debug-only `RUST_LOG` policy and retention cap; managed OBS pre-warm while armed
+is deferred (first-frame phase/partial-start is recorded instead). Post-hoc
+match-window trimming remains as the archive fallback.
 
 ## Appendix (implementation prerequisite): bounded `capture.frames` response + deduped assumptions
 

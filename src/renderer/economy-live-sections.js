@@ -170,20 +170,45 @@ const EconomyLiveSections = (() => {
       });
     }
 
-    function statusPillsRow(view) {
+    function statusPillsRow(view, st) {
       if (!view?.statusPills?.length) return null;
-      return h(
-        'div',
-        { class: 'econ-status-pills', role: 'status', 'aria-label': 'Live companion status' },
-        ...view.statusPills.map(pill =>
+      const cap = st?.capture || null;
+      const capStatus = cap?.status || st?.status?.capture || null;
+      const autoEnabled = capStatus?.auto?.enabled === true || capStatus?.autoStart === true;
+      const captureSupported = cap?.supported !== false && st?.status?.captureSupported !== false;
+      const sidecarOnline = !st?.status || st.status.phase === 'running' || st.status.running === true || !!capStatus;
+      const autoDisabled = !captureSupported || !sidecarOnline || !!cap?.busy || typeof capture?.setAutoStart !== 'function';
+      const autoToggle = h(
+        'label',
+        {
+          class: 'econ-auto-toggle',
+          title: autoDisabled
+            ? 'Auto-start OBS capture is unavailable right now.'
+            : 'Opt-in: start OBS capture on supported match warmup/live and stop after gameover grace. GSI logging stays on independently.'
+        },
+        h('input', {
+          type: 'checkbox',
+          checked: autoEnabled,
+          disabled: autoDisabled,
+          'aria-label': 'Auto-start OBS recording',
+          'data-econ-focus': 'capture.autoStart',
+          onchange: event => capture?.setAutoStart?.(event.target.checked)
+        }),
+        h('span', {}, 'Auto OBS')
+      );
+      const nodes = [];
+      for (const pill of view.statusPills) {
+        nodes.push(
           h(
             'span',
             { class: `econ-status-pill tone-${pill.tone}`, title: pill.detail || pill.label },
             h('span', { class: 'econ-pill-dot', 'aria-hidden': 'true' }),
             pill.label
           )
-        )
-      );
+        );
+        if (pill.key === 'gsi') nodes.push(autoToggle);
+      }
+      return h('div', { class: 'econ-status-pills', role: 'status', 'aria-label': 'Live companion status' }, ...nodes);
     }
 
     function toneBadge(info, fallbackLabel = '') {
@@ -1454,7 +1479,7 @@ const EconomyLiveSections = (() => {
         'div',
         { class: 'page econ-page econ-companion-page' },
         pageHead(st, viewCompanion),
-        statusPillsRow(viewCompanion),
+        statusPillsRow(viewCompanion, st),
         ...bannerCards(st),
         sessionStrip(st),
         st.loading && !shaped && !st.status?.engineMissing

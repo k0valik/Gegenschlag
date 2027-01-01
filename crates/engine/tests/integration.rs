@@ -1698,6 +1698,224 @@ fn capture_obs_mock_end_to_end_correlation_retention_replay_and_timed_capture() 
 }
 
 #[test]
+fn capture_auto_lifecycle_warmup_grace_manual_suppression_and_gsi_continuity() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let password = "auto-capture-test-pw";
+    let mock = rt
+        .block_on(gegenschlag_engine::capture::mock::MockObsServer::start(
+            password,
+        ))
+        .unwrap();
+    let mock_port = mock.port();
+
+    let tmp = TempDir::new().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    let mut engine =
+        EngineProcess::spawn_with_env(&data_args(&tmp, true), &[("RUST_LOG", "debug")]);
+    let (_configured, port, _bound) = configure_cfg(&mut engine, &cfg_dir);
+
+    // Default config is explicit opt-in off.
+    let default_status = engine.send_request("capture.status", json!({}));
+    assert_eq!(default_status["result"]["auto"]["enabled"], false);
+    assert_eq!(default_status["result"]["auto"]["state"], "off");
+    assert_eq!(default_status["result"]["auto"]["graceMs"], 8000);
+
+    let configured = engine.send_request(
+        "capture.configure",
+        json!({
+            "launchMode": "existing",
+            "obsWebSocketPort": mock_port,
+            "webSocketPassword": password,
+            "intervalMs": 250,
+            "captureOnTransitions": false,
+            "imageFormat": "png",
+            "imageWidth": 64,
+            "skewToleranceMs": 5000,
+            "maxFrames": 30,
+            "requireCleanGame": true,
+            "autoStart": true,
+            "autoStopGraceMs": 600
+        }),
+    );
+    assert_eq!(configured["ok"], true, "configure: {configured}");
+    assert_eq!(configured["result"]["running"], false);
+    assert_eq!(configured["result"]["auto"]["enabled"], true);
+    assert_eq!(configured["result"]["auto"]["state"], "armed");
+    assert_eq!(configured["result"]["auto"]["graceMs"], 600);
+
+    // Map-less/menu payloads keep GSI/session logging alive but never start OBS.
+    let mut menu = fixture_value("live_player");
+    menu.as_object_mut().unwrap().remove("map");
+    menu.as_object_mut().unwrap().remove("round");
+    menu["player"]["activity"] = json!("menu");
+    assert_eq!(post_json(port, &menu), 200);
+    thread::sleep(Duration::from_millis(400));
+    let idle_status = engine.send_request("capture.status", json!({}));
+    assert_eq!(idle_status["result"]["auto"]["state"], "armed");
+    assert_eq!(idle_status["result"]["running"], false);
+
+    // Warmup begins a supported match -> auto start and warmup frame.
+    let warmup = fixture_value("warmup");
+    assert_eq!(post_json(port, &warmup), 200);
+    let capturing = engine.wait_for_event_where("capture.status", Duration::from_secs(5), |e| {
+        e["params"]["running"] == true
+            && e["params"]["auto"]["state"] == "capturing"
+            && e["params"]["auto"]["origin"] == "auto"
+    });
+    assert_eq!(capturing["params"]["auto"]["startReason"], "warmup_start");
+    let warmup_frame = engine.wait_for_event_where("capture.frame", Duration::from_secs(4), |e| {
+        e["params"]["correlation"]["mapPhase"] == "warmup"
+    });
+    let session_id = warmup_frame["params"]["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(warmup_frame["params"]["trigger"], "timed");
+
+    // Live phase keeps the same capture running and captures live frames.
+    let live = fixture_value("live_player");
+    assert_eq!(post_json(port, &live), 200);
+    let live_frame = engine.wait_for_event_where("capture.frame", Duration::from_secs(4), |e| {
+        e["params"]["correlation"]["mapPhase"] == "live" && e["params"]["sessionId"] == session_id
+    });
+    assert_eq!(live_frame["params"]["correlation"]["map"], "de_dust2");
+
+    // Gameover enters grace, keeps capturing briefly, then auto-stops.
+    let mut gameover = fixture_value("live_player");
+    gameover["map"]["phase"] = json!("gameover");
+    gameover["round"]["phase"] = json!("over");
+    assert_eq!(post_json(port, &gameover), 200);
+    let grace = engine.wait_for_event_where("capture.status", Duration::from_secs(4), |e| {
+        e["params"]["auto"]["state"] == "grace" && e["params"]["running"] == true
+    });
+    assert!(grace["params"]["auto"]["graceDeadlineMs"].is_u64());
+    let stopped = engine.wait_for_event_where("capture.status", Duration::from_secs(5), |e| {
+        e["params"]["running"] == false
+            && e["params"]["auto"]["state"] == "armed"
+            && e["params"]["auto"]["stopReason"] == "gameover_grace"
+    });
+    assert_eq!(stopped["params"]["connected"], false);
+
+    // Lifecycle metadata persisted with auto start/stop reasons and first frame.
+    let lifecycle_path = tmp
+        .path()
+        .join("data/sessions")
+        .join(&session_id)
+        .join("capture/lifecycle.json");
+    let lifecycle: Value =
+        serde_json::from_str(&std::fs::read_to_string(&lifecycle_path).unwrap()).unwrap();
+    assert_eq!(lifecycle["autoStarted"], true);
+    assert_eq!(lifecycle["origin"], "auto");
+    assert_eq!(lifecycle["startPhase"], "warmup");
+    assert_eq!(lifecycle["stopReason"], "gameover_grace");
+    assert_eq!(lifecycle["stopWasManual"], false);
+    assert!(lifecycle["startedAtMs"].is_u64());
+    assert!(lifecycle["stoppedAtMs"].is_u64());
+    assert!(lifecycle["firstFrameAtMs"].is_u64());
+
+    // GSI ingestion/session logging continues while auto capture is idle; no
+    // main-menu payload triggers a new OBS start.
+    let payload_count_before = engine.send_request("gsi.status", json!({}))["result"]
+        ["payloadCount"]
+        .as_u64()
+        .unwrap();
+    let menu_after = menu.clone();
+    assert_eq!(post_json(port, &menu_after), 200);
+    wait_for_snapshot(&mut engine, |_| true);
+    let payload_count_after = engine.send_request("gsi.status", json!({}))["result"]
+        ["payloadCount"]
+        .as_u64()
+        .unwrap();
+    assert!(payload_count_after > payload_count_before);
+    thread::sleep(Duration::from_millis(400));
+    let after_menu = engine.send_request("capture.status", json!({}));
+    assert_eq!(after_menu["result"]["auto"]["state"], "armed");
+    assert_eq!(after_menu["result"]["running"], false);
+
+    // Confirm no outside-match/menu frame was persisted in the first session.
+    let manifest: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            tmp.path()
+                .join("data/sessions")
+                .join(&session_id)
+                .join("capture/manifest.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let frames = manifest["frames"].as_array().unwrap();
+    assert!(frames.len() >= 2, "warmup/live frames persisted");
+    for frame in frames {
+        let phase = frame["correlation"]["mapPhase"].as_str().unwrap_or("");
+        assert!(
+            matches!(phase, "warmup" | "live" | "gameover"),
+            "unexpected outside-match frame phase: {phase}"
+        );
+    }
+
+    // Back-to-back new match starts automatically again (new session/map).
+    let mut next_warmup = warmup.clone();
+    next_warmup["map"]["name"] = json!("de_mirage");
+    assert_eq!(post_json(port, &next_warmup), 200);
+    let recapturing = engine.wait_for_event_where("capture.status", Duration::from_secs(5), |e| {
+        e["params"]["running"] == true
+            && e["params"]["auto"]["state"] == "capturing"
+            && e["params"]["auto"]["matchInfo"]["map"] == "de_mirage"
+    });
+    assert_eq!(
+        recapturing["params"]["auto"]["matchInfo"]["startPhase"],
+        "warmup"
+    );
+
+    // Manual stop suppresses auto-restart for the rest of that match.
+    let manual_stop = engine.send_request("capture.stop", json!({}));
+    assert_eq!(manual_stop["ok"], true, "manual stop: {manual_stop}");
+    assert_eq!(manual_stop["result"]["auto"]["state"], "suppressed");
+    assert_eq!(manual_stop["result"]["running"], false);
+    let mut live_next = live.clone();
+    live_next["map"]["name"] = json!("de_mirage");
+    assert_eq!(post_json(port, &live_next), 200);
+    thread::sleep(Duration::from_millis(500));
+    let suppressed = engine.send_request("capture.status", json!({}));
+    assert_eq!(suppressed["result"]["auto"]["state"], "suppressed");
+    assert_eq!(suppressed["result"]["running"], false);
+
+    // A later new match begins and auto-start becomes eligible again.
+    let mut later_warmup = warmup.clone();
+    later_warmup["map"]["name"] = json!("de_ancient");
+    assert_eq!(post_json(port, &later_warmup), 200);
+    let restarted = engine.wait_for_event_where("capture.status", Duration::from_secs(5), |e| {
+        e["params"]["running"] == true
+            && e["params"]["auto"]["state"] == "capturing"
+            && e["params"]["auto"]["matchInfo"]["map"] == "de_ancient"
+    });
+    assert_eq!(restarted["params"]["auto"]["origin"], "auto");
+
+    // Non-auto config changes are still rejected while capture is running...
+    let busy = engine.send_request("capture.configure", json!({"intervalMs": 300}));
+    assert_eq!(busy["ok"], false);
+    assert_eq!(busy["error"]["code"], "CAPTURE_ALREADY_RUNNING");
+    // ...but turning auto off is allowed at any time and stops auto-owned capture.
+    let disabled = engine.send_request("capture.configure", json!({"autoStart": false}));
+    assert_eq!(disabled["ok"], true, "disable auto: {disabled}");
+    assert_eq!(disabled["result"]["auto"]["enabled"], false);
+    assert_eq!(disabled["result"]["auto"]["state"], "off");
+    assert_eq!(disabled["result"]["running"], false);
+    assert_eq!(disabled["result"]["auto"]["stopReason"], "auto_disabled");
+
+    let (code, stderr, history) = engine.finish();
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert!(!stderr.contains(password));
+    assert!(!serde_json::to_string(&history).unwrap().contains(password));
+    drop(mock);
+    rt.shutdown_background();
+}
+
+#[test]
 fn capture_start_requires_non_empty_rust_log_debug_mode() {
     let tmp = TempDir::new().unwrap();
     let mut engine = EngineProcess::spawn(&data_args(&tmp, true));

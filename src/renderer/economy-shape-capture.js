@@ -19,6 +19,8 @@ const EconomyShapeCapture = (() => {
     sourceKind: '',
     displayIndex: '0',
     intervalMs: '2000',
+    autoStart: false,
+    autoStopGraceMs: '8000',
     imageFormat: 'jpg',
     imageWidth: '0',
     imageCompressionQuality: '80',
@@ -71,6 +73,20 @@ const EconomyShapeCapture = (() => {
     stopped: 'Stopped',
     error: 'Error',
     blocked: 'Blocked',
+    unknown: 'Unknown'
+  };
+
+  const AUTO_STATES = ['off', 'armed', 'starting', 'capturing', 'grace', 'stopping', 'manual_capturing', 'suppressed', 'error'];
+  const AUTO_STATE_LABELS = {
+    off: 'Off',
+    armed: 'Armed',
+    starting: 'Starting…',
+    capturing: 'Auto capturing',
+    grace: 'Stopping after gameover',
+    stopping: 'Stopping…',
+    manual_capturing: 'Manual capture',
+    suppressed: 'Paused until next match',
+    error: 'Error',
     unknown: 'Unknown'
   };
 
@@ -292,6 +308,37 @@ const EconomyShapeCapture = (() => {
     };
   }
 
+  function shapeCaptureAuto(raw) {
+    const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const stateRaw = clean(src.state, 30).toLowerCase() || 'off';
+    const state = AUTO_STATES.includes(stateRaw) ? stateRaw : 'unknown';
+    const originRaw = clean(src.origin, 20).toLowerCase();
+    const origin = originRaw === 'manual' || originRaw === 'auto' ? originRaw : null;
+    const matchRaw = src.matchInfo && typeof src.matchInfo === 'object' && !Array.isArray(src.matchInfo) ? src.matchInfo : null;
+    return {
+      enabled: src.enabled === true,
+      state,
+      graceMs: pickNumber(src.graceMs) ?? 8000,
+      origin,
+      matchInfo: matchRaw
+        ? {
+            sessionId: clean(matchRaw.sessionId, 128) || null,
+            map: clean(matchRaw.map, 60) || null,
+            mode: clean(matchRaw.mode, 40) || null,
+            startPhase: clean(matchRaw.startPhase, 30) || null,
+            startRound: pickNumber(matchRaw.startRound),
+            startedAtMs: pickNumber(matchRaw.startedAtMs),
+            partialStart: matchRaw.partialStart === true
+          }
+        : null,
+      graceDeadlineMs: pickNumber(src.graceDeadlineMs),
+      startReason: clean(src.startReason, 80) || null,
+      stopReason: clean(src.stopReason, 80) || null,
+      lastError: clean(src.lastError, 500) || null,
+      retryAtMs: pickNumber(src.retryAtMs)
+    };
+  }
+
   function shapeCaptureStatus(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const src = raw;
@@ -332,6 +379,7 @@ const EconomyShapeCapture = (() => {
       captureOnTransitions: src.captureOnTransitions !== false,
       requireCleanGame: src.requireCleanGame !== false,
       guard: normalizeGuard(src.guard),
+      auto: shapeCaptureAuto(src.auto),
       sessionId: clean(src.sessionId, 128) || null,
       framesCaptured: pickNumber(src.framesCaptured) ?? 0,
       framesEvicted: pickNumber(src.framesEvicted) ?? 0,
@@ -386,6 +434,8 @@ const EconomyShapeCapture = (() => {
               ? configSrc.webSocketPasswordConfigured
               : null,
         intervalMs: pickNumber(configSrc.intervalMs),
+        autoStart: pickBool(configSrc.autoStart),
+        autoStopGraceMs: pickNumber(configSrc.autoStopGraceMs),
         imageFormat: clean(configSrc.imageFormat, 16) || null,
         maxFrames: pickNumber(configSrc.maxFrames),
         skewToleranceMs: pickNumber(configSrc.skewToleranceMs),
@@ -423,6 +473,18 @@ const EconomyShapeCapture = (() => {
       form.imageCompressionQuality = String(st.imageCompressionQuality);
     }
     if (st.maxFrames !== null && st.maxFrames !== undefined) form.maxFrames = String(st.maxFrames);
+    if (st.auto && typeof st.auto === 'object') {
+      form.autoStart = st.auto.enabled === true;
+      if (st.auto.graceMs !== null && st.auto.graceMs !== undefined) form.autoStopGraceMs = String(st.auto.graceMs);
+    } else if (typeof st.autoStart === 'boolean') {
+      form.autoStart = st.autoStart;
+    }
+    if (pfConfig?.autoStart !== null && pfConfig?.autoStart !== undefined && st.auto?.enabled === undefined) {
+      form.autoStart = pfConfig.autoStart === true;
+    }
+    if (pfConfig?.autoStopGraceMs !== null && pfConfig?.autoStopGraceMs !== undefined && st.auto?.graceMs === undefined) {
+      form.autoStopGraceMs = String(pfConfig.autoStopGraceMs);
+    }
     if (st.skewToleranceMs !== null && st.skewToleranceMs !== undefined) form.skewToleranceMs = String(st.skewToleranceMs);
     if (typeof st.captureOnTransitions === 'boolean') form.captureOnTransitions = st.captureOnTransitions;
     if (typeof st.requireCleanGame === 'boolean') form.requireCleanGame = st.requireCleanGame;
@@ -472,6 +534,9 @@ const EconomyShapeCapture = (() => {
     if (quality !== null) input.imageCompressionQuality = quality;
     const maxFrames = formInt(src.maxFrames, 'Max frames', 1, 10000, errors);
     if (maxFrames !== null) input.maxFrames = maxFrames;
+    input.autoStart = src.autoStart === true;
+    const autoStopGraceMs = formInt(src.autoStopGraceMs, 'Auto-stop grace (ms)', 500, 60000, errors);
+    if (autoStopGraceMs !== null) input.autoStopGraceMs = autoStopGraceMs;
     const skew = formInt(src.skewToleranceMs, 'Skew tolerance (ms)', 0, 60000, errors);
     if (skew !== null) input.skewToleranceMs = skew;
     input.captureOnTransitions = src.captureOnTransitions !== false;
@@ -495,6 +560,10 @@ const EconomyShapeCapture = (() => {
     return STATE_LABELS[state] || STATE_LABELS.unknown;
   }
 
+  function captureAutoStateLabel(state) {
+    return AUTO_STATE_LABELS[state] || AUTO_STATE_LABELS.unknown;
+  }
+
   function captureLaunchModeLabel(mode) {
     return mode === 'existing' ? 'Existing OBS WebSocket server' : 'Managed (sidecar launches isolated OBS)';
   }
@@ -515,6 +584,7 @@ const EconomyShapeCapture = (() => {
     normalizeWarningList,
     normalizeGuard,
     normalizeCorrelation,
+    shapeCaptureAuto,
     shapeCaptureStatus,
     shapeCapturePreflight,
     shapeCaptureFrame,
@@ -524,6 +594,7 @@ const EconomyShapeCapture = (() => {
     captureFormToInput,
     captureErrorMessage,
     captureStateLabel,
+    captureAutoStateLabel,
     captureLaunchModeLabel,
     captureTriggerLabel,
     isSafeImageDataUri

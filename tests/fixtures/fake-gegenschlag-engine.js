@@ -2412,6 +2412,8 @@ const captureDefaultConfig = {
   sourceKind: null,
   displayIndex: 0,
   intervalMs: 1000,
+  autoStart: false,
+  autoStopGraceMs: 8000,
   captureOnTransitions: true,
   imageFormat: 'jpg',
   imageWidth: null,
@@ -2495,6 +2497,18 @@ function ensureInitialCaptureStatus() {
     framesSkipped: 0,
     lastFrame: null,
     lastError: scenario === 'capture-error' ? 'simulated capture error' : null,
+    auto: {
+      enabled: captureConfig.autoStart === true,
+      state: captureConfig.autoStart === true ? 'armed' : 'off',
+      graceMs: captureConfig.autoStopGraceMs,
+      origin: null,
+      matchInfo: null,
+      graceDeadlineMs: null,
+      startReason: null,
+      stopReason: null,
+      lastError: null,
+      retryAtMs: null
+    },
     warnings: scenario === 'capture-error' ? [{ code: 'CAPTURE_OBS_CONNECT_FAILED', message: 'could not connect to OBS' }] : []
   };
 }
@@ -2530,6 +2544,13 @@ function captureStatusWithConfig() {
     requireCleanGame: captureConfig.requireCleanGame,
     guard
   });
+  if (captureStatus.auto && typeof captureStatus.auto === 'object') {
+    captureStatus.auto.enabled = captureConfig.autoStart === true;
+    captureStatus.auto.graceMs = captureConfig.autoStopGraceMs;
+    if (!captureConfig.autoStart) captureStatus.auto.state = 'off';
+    else if (captureStatus.running && captureStatus.auto.origin === 'manual') captureStatus.auto.state = 'manual_capturing';
+    else if (!captureStatus.running && captureStatus.auto.state === 'off') captureStatus.auto.state = 'armed';
+  }
 }
 
 function captureConfigInvalid(message) {
@@ -2634,6 +2655,16 @@ function applyCaptureConfigure(params) {
       return { error: captureConfigInvalid('startTimeoutMs must be 1000..=120000') };
     }
     next.startTimeoutMs = params.startTimeoutMs;
+  }
+  if (params.autoStart !== undefined) {
+    if (typeof params.autoStart !== 'boolean') return { error: captureConfigInvalid('autoStart must be a boolean') };
+    next.autoStart = params.autoStart;
+  }
+  if (params.autoStopGraceMs !== undefined) {
+    if (!Number.isInteger(params.autoStopGraceMs) || params.autoStopGraceMs < 500 || params.autoStopGraceMs > 60000) {
+      return { error: captureConfigInvalid('autoStopGraceMs must be 500..=60000') };
+    }
+    next.autoStopGraceMs = params.autoStopGraceMs;
   }
   for (const field of ['profileName', 'collectionName', 'sceneName', 'sourceName']) {
     if (params[field] !== undefined) {
@@ -4049,6 +4080,8 @@ function handleLine(line) {
         obsWebSocketPort: captureConfig.obsWebSocketPort,
         webSocketPasswordConfigured: captureConfig.webSocketPasswordConfigured,
         intervalMs: captureConfig.intervalMs,
+        autoStart: captureConfig.autoStart,
+        autoStopGraceMs: captureConfig.autoStopGraceMs,
         imageFormat: captureConfig.imageFormat,
         maxFrames: captureConfig.maxFrames,
         skewToleranceMs: captureConfig.skewToleranceMs,
@@ -4058,9 +4091,13 @@ function handleLine(line) {
     return;
   }
   if (method === 'capture.configure') {
-    if (captureStatus.running || captureStatus.connected) {
-      fail(id, 'CAPTURE_ALREADY_RUNNING', 'stop capture before changing configuration');
-      return;
+    const wasRunning = captureStatus.running || captureStatus.connected;
+    if (wasRunning) {
+      const keys = Object.keys(params || {});
+      if (!keys.every(key => key === 'autoStart' || key === 'autoStopGraceMs')) {
+        fail(id, 'CAPTURE_ALREADY_RUNNING', 'stop capture before changing configuration');
+        return;
+      }
     }
     const before = JSON.stringify(captureConfig);
     const applied = applyCaptureConfigure(params || {});
@@ -4071,6 +4108,21 @@ function handleLine(line) {
     Object.assign(captureConfig, applied.next);
     const changed = JSON.stringify(captureConfig) !== before;
     captureStatusWithConfig();
+    if (wasRunning) {
+      if (!captureConfig.autoStart && captureStatus.auto?.origin === 'auto') {
+        stopCaptureTimer();
+        captureStatus.running = false;
+        captureStatus.connected = false;
+        captureStatus.obsRunning = false;
+        captureStatus.state = 'stopped';
+        captureStatus.auto.origin = null;
+        captureStatus.auto.state = 'off';
+        captureStatus.auto.stopReason = 'auto_disabled';
+      }
+      ok(id, { ...captureStatusView(), changed });
+      emitCaptureStatusEvent();
+      return;
+    }
     captureStatus.state = 'idle';
     captureStatus.lastError = null;
     captureStatus.warnings = [];
@@ -4139,6 +4191,12 @@ function handleLine(line) {
     captureStatus.sessionId = hasSession ? SESSION_ID : null;
     captureStatus.lastError = null;
     captureStatus.warnings = versionWarnings;
+    if (captureStatus.auto) {
+      captureStatus.auto.origin = 'manual';
+      captureStatus.auto.state = 'manual_capturing';
+      captureStatus.auto.startReason = 'manual_start';
+      captureStatus.auto.stopReason = null;
+    }
     ok(id, captureStatusView());
     emitCaptureStatusEvent();
     for (const warning of versionWarnings) emitCaptureWarning(warning.code, warning.message);
@@ -4154,6 +4212,11 @@ function handleLine(line) {
     captureStatus.connected = false;
     captureStatus.obsRunning = false;
     captureStatus.state = 'stopped';
+    if (captureStatus.auto) {
+      captureStatus.auto.origin = null;
+      captureStatus.auto.state = captureConfig.autoStart ? 'armed' : 'off';
+      captureStatus.auto.stopReason = 'manual_stop';
+    }
     ok(id, captureStatusView());
     emitCaptureStatusEvent();
     return;

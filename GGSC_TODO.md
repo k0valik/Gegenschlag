@@ -118,15 +118,16 @@ are consolidated here so the current backlog lives in one place.
       CS2/SDL3/PulseAudio Bluetooth device/profile shutdown deadlock. Optional future A/B: run one
       session with the app fully closed, or avoid Bluetooth profile changes during play / use
       non-BT audio for CS2 if it recurs.
-- [ ] Detect match/game start from GSI and optionally auto-start/auto-stop OBS capture per
-      [ADR-012](docs/adr/EXTENSIBLE-012-opt-in-gsi-driven-obs-capture-lifecycle.md): one persistent
-      opt-in toggle (default off), start at supported map/warmup/live match beginning (include
-      warmup; mark mid-match late starts partial), stop after a short lenient gameover grace
-      without requiring frame-exact end correlation, and never keep recording the main menu.
-      Keep it explicitly opt-in/configurable for friend installs, respect recording/CS2-ownership
-      conflicts, debounce/avoid duplicate starts across GSI reconnects/session splits, surface
-      clear status/errors and lifecycle metadata, and combine with the in-memory frame/OCR path so
-      unattended capture does not grow disk usage.
+- [x] Detect match/game start from GSI and optionally auto-start/auto-stop OBS capture per
+      [ADR-012](docs/adr/EXTENSIBLE-012-opt-in-gsi-driven-obs-capture-lifecycle.md): implemented
+      sidecar pure lifecycle + `CaptureStatus.auto`, persistent `autoStart` (default off) /
+      `autoStopGraceMs` (8000 ms), Economy top-pill toggle/status and capture settings entry.
+      Warmup/live starts (live marked partial), gameover grace, map-removal/menu shortening,
+      stale/max-duration guards, rematch reset, manual-capture non-ownership, manual-stop match
+      suppression, bounded retry backoff and per-session `capture/lifecycle.json` metadata are
+      covered by unit/integration tests. GSI ingestion/logging stays independent and always on;
+      raw persistence remains debug-only (`RUST_LOG`) until the in-memory frame/OCR path exists.
+      OBS pre-warm while armed is deferred/optional (first-frame phase + partial-start recorded).
 
 ## Synthetic GSI corpus from demos + economy validation (planned agent pass)
 

@@ -314,6 +314,36 @@ const EconomyCapture = (() => {
     }
   }
 
+  async function setAutoStart(st, ctx, enabled) {
+    const cap = ensure(st);
+    const api = ctx?.api;
+    if (!api || typeof api.economyLiveCaptureConfigure !== 'function' || cap.busy) return;
+    cap.busy = 'auto';
+    cap.error = '';
+    cap.notice = '';
+    ctx.paint?.();
+    try {
+      const result = await api.economyLiveCaptureConfigure({ autoStart: enabled === true });
+      applyCaptureStatus(st, result);
+      const autoEnabled = cap.status?.auto?.enabled === true;
+      if (!cap.formDirty) cap.form = Shape?.captureFormFromStatus ? Shape.captureFormFromStatus(cap.status, cap.preflight) : cap.form;
+      else cap.form = { ...cap.form, autoStart: autoEnabled };
+      cap.notice = autoEnabled
+        ? 'Auto-start OBS capture armed: capture will start on supported match warmup/live and stop after gameover grace. GSI stays live.'
+        : 'Auto-start OBS capture disabled.';
+      ctx.toast?.(cap.notice, 'ok');
+      if (result?.running === false && result?.connected === false && cap.frames.length) {
+        await refreshFrames(st, ctx, { quiet: true });
+      }
+    } catch (error) {
+      cap.error = errorText(error);
+      ctx.toast?.(cap.error, 'error');
+    } finally {
+      cap.busy = '';
+      ctx.paint?.();
+    }
+  }
+
   function guardBlocked(st) {
     const cap = ensure(st);
     return !!(cap.guard?.startBlocked || st.status?.captureGuard?.startBlocked);
@@ -752,6 +782,48 @@ const EconomyCapture = (() => {
               ),
               kvRow('Capture on transitions', status.captureOnTransitions ? 'Yes' : 'No', null),
               kvRow('Require clean game', status.requireCleanGame ? 'Yes' : 'No', null),
+              kvRow(
+                'Capture origin',
+                status.auto?.origin ? (status.auto.origin === 'auto' ? 'Auto (GSI lifecycle)' : 'Manual') : '',
+                null,
+                { unknown: 'Not capturing' }
+              ),
+              kvRow('Auto-start OBS capture', status.auto?.enabled ? 'Enabled' : 'Off', null),
+              kvRow(
+                'Auto lifecycle',
+                status.auto ? (Shape?.captureAutoStateLabel ? Shape.captureAutoStateLabel(status.auto.state) : status.auto.state) : '',
+                null,
+                { unknown: 'Off' }
+              ),
+              kvRow(
+                'Auto match',
+                status.auto?.matchInfo
+                  ? `${status.auto.matchInfo.map || '?'} · ${status.auto.matchInfo.mode || '?'} · start ${status.auto.matchInfo.startPhase || '?'}${status.auto.matchInfo.partialStart ? ' (partial / joined mid-match)' : ''}`
+                  : '',
+                null,
+                { unknown: 'None' }
+              ),
+              kvRow(
+                'Auto grace stop',
+                status.auto?.graceDeadlineMs
+                  ? `${Shape?.formatClock ? Shape.formatClock(status.auto.graceDeadlineMs) : new Date(status.auto.graceDeadlineMs).toLocaleTimeString()} (${Math.max(0, Math.ceil((status.auto.graceDeadlineMs - Date.now()) / 1000))}s remaining)`
+                  : '',
+                null,
+                { unknown: 'Not in grace' }
+              ),
+              kvRow('Auto start reason', status.auto?.startReason || '', null, { unknown: 'None' }),
+              kvRow('Auto stop reason', status.auto?.stopReason || '', null, { unknown: 'None' }),
+              kvRow(
+                'Auto retry at',
+                status.auto?.retryAtMs
+                  ? Shape?.formatClock
+                    ? Shape.formatClock(status.auto.retryAtMs)
+                    : new Date(status.auto.retryAtMs).toLocaleTimeString()
+                  : '',
+                null,
+                { unknown: 'No retry scheduled' }
+              ),
+              kvRow('Auto error', status.auto?.lastError || '', null, { unknown: 'None' }),
               kvRow('Capture session', status.sessionId || '', null, { unknown: 'No active session' }),
               kvRow(
                 'Frames captured / evicted / skipped',
@@ -855,7 +927,12 @@ const EconomyCapture = (() => {
             numInput('displayIndex', 0, 15),
             'Monitor index to capture (OBS display properties are enumerated by the sidecar).'
           ),
-          field('Interval (ms)', numInput('intervalMs', 250, 60000, 50), 'Timed capture interval, 250–60000 ms (default 1000 ms).'),
+          field('Interval (ms)', numInput('intervalMs', 250, 60000, 50), 'Timed capture interval, 250–60000 ms (default 2000 ms).'),
+          field(
+            'Auto-stop grace (ms)',
+            numInput('autoStopGraceMs', 500, 60000, 250),
+            'Post-gameover grace before automatic stop, 500–60000 ms (default 8000 ms).'
+          ),
           field(
             'Image format',
             h(
@@ -1162,6 +1239,7 @@ const EconomyCapture = (() => {
       selectFrame: frameId => selectFrame(st(), callCtx(), frameId),
       runPreflight: () => runPreflight(st(), callCtx()),
       applyConfig: () => applyConfig(st(), callCtx()),
+      setAutoStart: enabled => setAutoStart(st(), callCtx(), enabled),
       requestAction: action => requestAction(st(), callCtx(), action),
       confirmAction: () => confirmAction(st(), callCtx()),
       cancelAction: () => cancelAction(st(), callCtx()),

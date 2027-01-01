@@ -902,6 +902,7 @@ const EconomyLive = (() => {
     captureRefreshFrames: (quiet = false) => captureCtx()?.refreshFrames(quiet),
     capturePreflight: () => captureCtx()?.runPreflight(),
     captureApplyConfig: () => captureCtx()?.applyConfig(),
+    captureSetAutoStart: enabled => captureCtx()?.setAutoStart(enabled),
     captureSelectFrame: frameId => captureCtx()?.selectFrame(frameId),
     captureRequestAction: action => captureCtx()?.requestAction(action),
     captureConfirmAction: () => captureCtx()?.confirmAction(),

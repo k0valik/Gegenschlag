@@ -1418,6 +1418,34 @@
 .econ-status-pill.tone-off {
   color: var(--dim);
 }
+.econ-auto-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.4;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+.econ-auto-toggle input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.econ-auto-toggle:has(input:checked) {
+  color: var(--win);
+  border-color: color-mix(in srgb, var(--win) 45%, transparent);
+  background: color-mix(in srgb, var(--win) 8%, transparent);
+}
+.econ-auto-toggle:has(input:disabled) {
+  opacity: 0.55;
+  cursor: default;
+}
 .econ-companion {
   display: flex;
   flex-direction: column;

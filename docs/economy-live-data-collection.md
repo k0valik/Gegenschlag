@@ -56,12 +56,15 @@ uploads or network calls are involved.
    - Confirm the GSI card shows a listener on `127.0.0.1:3791` and starts receiving payloads after
      joining a match (status becomes Live / Waiting for CS2 until the first payload).
 
-OBS capture is not required for economy GSI collection. It is a separate subsystem that must be
-started explicitly from the Economy page after the sidecar is running (it does not auto-start just
-because CS2 is running); captured frames require a working OBS launch/connection and an active GSI
-session. Planned direction: [ADR-012](adr/EXTENSIBLE-012-opt-in-gsi-driven-obs-capture-lifecycle.md)
-adds an explicit one-time opt-in toggle for live GSI-driven auto-start at match warmup/start and
-lenient auto-stop after gameover, so the app stops recording before the main menu.
+OBS capture is not required for economy GSI collection. It is a separate subsystem; GSI
+ingestion/session logging always runs independently. Captured frames still require a working OBS
+launch/connection and an active GSI session, and raw persistence remains debug-only (`RUST_LOG`)
+until the in-memory frame path exists. [ADR-012](adr/EXTENSIBLE-012-opt-in-gsi-driven-obs-capture-lifecycle.md)
+is implemented as an explicit one-time opt-in toggle (`autoStart`, default off) in the Economy top
+status row / capture settings: when enabled it starts OBS at supported match warmup/live, avoids
+main-menu/map-less payloads, stops after a short gameover grace (or map-removal/grace/stale
+guard), records compact `capture/lifecycle.json` metadata, and keeps manual start/stop overrides.
+The archive correlation/trim flow remains a defensive fallback for unexpected spills.
 
 ## What is collected automatically
 
@@ -80,6 +83,7 @@ The app passes `--data-dir <userData>/gegenschlag` to the sidecar. On Linux that
       latest.json                  # optional derived resume snapshot
       capture/
         manifest.json              # OBS frame manifest, if capture was used
+        lifecycle.json             # compact manual/auto capture start/stop metadata
         frames/frame-*.jpg         # captured frames, if capture was used
 ```
 

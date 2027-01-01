@@ -1097,6 +1097,9 @@ const EconomyShapeCompanion = (() => {
     }
 
     const capRaw = captureStatus || status?.capture || null;
+    const autoRaw = capRaw && typeof capRaw.auto === 'object' && capRaw.auto ? capRaw.auto : null;
+    const autoEnabled = autoRaw?.enabled === true || capRaw?.autoStart === true;
+    const autoState = cleanString(autoRaw?.state || 'off', 32).toLowerCase();
     if (status && status.captureSupported === false) {
       pills.push(statusPill('obs', 'off', 'OBS n/a', 'OBS capture is not supported by this sidecar build'));
     } else if (!capRaw) {
@@ -1108,13 +1111,46 @@ const EconomyShapeCompanion = (() => {
         pills.push(
           statusPill('obs', 'ok', 'OBS live', `Capturing display frames${capRaw.framesCaptured ? ` (${capRaw.framesCaptured})` : ''}`)
         );
-      else if (stateName === 'error' || stateName === 'blocked')
-        pills.push(statusPill('obs', 'bad', 'OBS error', capRaw.lastError || 'OBS capture needs attention'));
+      else if (stateName === 'error' || stateName === 'blocked' || (autoEnabled && autoState === 'error'))
+        pills.push(statusPill('obs', 'bad', 'OBS error', capRaw.lastError || autoRaw?.lastError || 'OBS capture needs attention'));
+      else if (autoEnabled && ['starting'].includes(autoState))
+        pills.push(statusPill('obs', 'warn', 'OBS starting', 'Automatic capture is starting OBS'));
+      else if (autoEnabled && ['grace', 'stopping'].includes(autoState))
+        pills.push(statusPill('obs', 'warn', 'OBS stopping', 'Automatic capture is stopping after match end'));
       else if (stateName === 'starting' || stateName === 'stopping')
         pills.push(statusPill('obs', 'warn', stateName === 'starting' ? 'OBS starting' : 'OBS stopping', 'OBS capture is changing state'));
+      else if (autoEnabled && autoState === 'armed')
+        pills.push(statusPill('obs', 'ok', 'OBS armed', 'Auto capture is armed; starts on supported match warmup/live'));
+      else if (autoEnabled && autoState === 'suppressed')
+        pills.push(statusPill('obs', 'warn', 'OBS paused', 'Auto capture is paused until the next supported match'));
+      else if (autoEnabled && autoState === 'capturing') pills.push(statusPill('obs', 'ok', 'OBS live', 'Automatic capture is active'));
       else if (stateName === 'needs_screen_selection' || stateName === 'waiting_for_source')
         pills.push(statusPill('obs', 'warn', 'OBS check', 'Select the capture screen in OBS'));
       else pills.push(statusPill('obs', 'off', 'OBS off', 'OBS display capture is off'));
+    }
+    if (status && status.captureSupported !== false && capRaw) {
+      if (!autoEnabled) {
+        pills.push(statusPill('obsAuto', 'off', 'Auto OBS off', 'Automatic OBS capture is disabled'));
+      } else if (autoState === 'armed') {
+        pills.push(statusPill('obsAuto', 'ok', 'Auto OBS armed', 'Waiting for a supported GSI match warmup/live'));
+      } else if (autoState === 'starting') {
+        pills.push(statusPill('obsAuto', 'warn', 'Auto OBS starting', 'Starting OBS for a supported match'));
+      } else if (autoState === 'capturing') {
+        const map = autoRaw?.matchInfo?.map || '';
+        pills.push(statusPill('obsAuto', 'ok', 'Auto OBS live', `Auto capture active${map ? ` on ${map}` : ''}`));
+      } else if (autoState === 'grace') {
+        pills.push(statusPill('obsAuto', 'warn', 'Auto OBS grace', 'Post-gameover grace before stopping'));
+      } else if (autoState === 'stopping') {
+        pills.push(statusPill('obsAuto', 'warn', 'Auto OBS stopping', 'Stopping automatic capture'));
+      } else if (autoState === 'manual_capturing') {
+        pills.push(statusPill('obsAuto', 'ok', 'Auto OBS manual', 'Manual capture is running; auto will not stop it'));
+      } else if (autoState === 'suppressed') {
+        pills.push(statusPill('obsAuto', 'warn', 'Auto OBS paused', 'Manual stop suppressed auto-start until the next match'));
+      } else if (autoState === 'error') {
+        pills.push(statusPill('obsAuto', 'bad', 'Auto OBS error', autoRaw?.lastError || 'Automatic OBS capture failed'));
+      } else {
+        pills.push(statusPill('obsAuto', 'off', 'Auto OBS', 'Automatic OBS capture status unknown'));
+      }
     }
 
     const lastPayloadAtMs = shaped?.gsi?.lastPayloadAtMs ?? status?.gsi?.lastPayloadAtMs ?? null;

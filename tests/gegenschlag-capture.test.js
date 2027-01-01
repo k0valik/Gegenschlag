@@ -95,6 +95,8 @@ test('capture normalizers whitelist safe fields and reject unsafe/invalid config
     requireCleanGame: false,
     requestTimeoutMs: '4000',
     startTimeoutMs: '30000',
+    autoStart: true,
+    autoStopGraceMs: '10000',
     unknownField: 'ignored',
     cs2Dir: '/evil'
   });
@@ -118,7 +120,9 @@ test('capture normalizers whitelist safe fields and reject unsafe/invalid config
     skewToleranceMs: 300,
     requireCleanGame: false,
     requestTimeoutMs: 4000,
-    startTimeoutMs: 30000
+    startTimeoutMs: 30000,
+    autoStart: true,
+    autoStopGraceMs: 10000
   });
   assert.equal(clean.unknownField, undefined);
   assert.equal(clean.cs2Dir, undefined);
@@ -142,7 +146,10 @@ test('capture normalizers whitelist safe fields and reject unsafe/invalid config
     [{ sceneName: 'bad..name' }, /sceneName must be 1..=64 chars/],
     [{ sourceName: 'bad/name' }, /sourceName must be 1..=64 chars/],
     [{ obsExecutable: 5 }, /obsExecutable must be a string/],
-    [{ obsExecutable: 'a\0b' }, /control characters/]
+    [{ obsExecutable: 'a\0b' }, /control characters/],
+    [{ autoStart: 'yes' }, /autoStart must be true or false/],
+    [{ autoStopGraceMs: 499 }, /autoStopGraceMs must be 500..=60000/],
+    [{ autoStopGraceMs: 60001 }, /autoStopGraceMs must be 500..=60000/]
   ];
   for (const [input, pattern] of invalidCases) {
     assert.throws(
@@ -410,6 +417,8 @@ test('capture service gates on obs-capture, caches status/frames, emits events a
     imageFormat: 'png',
     imageWidth: 0,
     maxFrames: 2,
+    autoStart: true,
+    autoStopGraceMs: 6000,
     webSocketPassword: 'super-secret-obs-password'
   });
   assert.equal(configured.changed, true);
@@ -417,9 +426,14 @@ test('capture service gates on obs-capture, caches status/frames, emits events a
   assert.equal(configured.imageFormat, 'png');
   assert.equal(configured.imageWidth, null);
   assert.equal(configured.maxFrames, 2);
+  assert.equal(configured.auto.enabled, true);
+  assert.equal(configured.auto.state, 'armed');
+  assert.equal(configured.auto.graceMs, 6000);
   assert.equal(JSON.stringify(configured).includes('super-secret-obs-password'), false);
   assert.equal(svc.getStatus().capture.intervalMs, 500);
   assert.equal(svc.getStatus().capture.maxFrames, 2);
+  assert.equal(svc.getStatus().capture.auto.enabled, true);
+  assert.equal(svc.getStatus().capture.auto.graceMs, 6000);
   assert.equal(
     events.some(event => event.channel === 'economyLive:captureStatus' && event.payload.intervalMs === 500),
     true
@@ -432,6 +446,16 @@ test('capture service gates on obs-capture, caches status/frames, emits events a
   const running = await svc.captureStart();
   assert.equal(running.running, true);
   assert.equal(running.state, 'running');
+  assert.equal(running.auto.state, 'manual_capturing');
+  assert.equal(running.auto.origin, 'manual');
+  const disabledWhileRunning = await svc.captureConfigure({ autoStart: false });
+  assert.equal(disabledWhileRunning.auto.enabled, false);
+  assert.equal(disabledWhileRunning.auto.state, 'off');
+  assert.equal(disabledWhileRunning.running, true, 'manual capture continues when auto toggle is turned off');
+  const reenabled = await svc.captureConfigure({ autoStart: true });
+  assert.equal(reenabled.auto.enabled, true);
+  assert.equal(reenabled.auto.state, 'manual_capturing');
+  assert.equal(reenabled.running, true);
   const frame = await svc.captureScreenshot();
   assert.equal(frame.frameId, 1);
   assert.equal(frame.sessionId, 'sess-fake-001');
@@ -462,6 +486,8 @@ test('capture service gates on obs-capture, caches status/frames, emits events a
   const stopped = await svc.captureStop();
   assert.equal(stopped.state, 'stopped');
   assert.equal(stopped.running, false);
+  assert.equal(stopped.auto.state, 'armed');
+  assert.equal(stopped.auto.origin, null);
 
   const allEvents = JSON.stringify(events);
   const allLogs = logs.join('\n');

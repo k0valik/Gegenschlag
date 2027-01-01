@@ -38,6 +38,12 @@ pub const DEFAULT_MAX_FRAMES: usize = 6000;
 pub const DEFAULT_SKEW_TOLERANCE_MS: u64 = 250;
 /// Default OBS WebSocket request timeout.
 pub const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 5_000;
+/// Default post-gameover grace period before auto-stopping capture.
+pub const DEFAULT_AUTO_STOP_GRACE_MS: u64 = 8_000;
+/// Minimum allowed auto-stop grace period.
+pub const MIN_AUTO_STOP_GRACE_MS: u64 = 500;
+/// Maximum allowed auto-stop grace period.
+pub const MAX_AUTO_STOP_GRACE_MS: u64 = 60_000;
 /// Default OBS startup/connect timeout.
 pub const DEFAULT_START_TIMEOUT_MS: u64 = 45_000;
 /// Default private OBS profile name.
@@ -195,6 +201,12 @@ pub struct CaptureConfig {
     /// OBS launch/connect timeout in ms.
     #[serde(default = "default_start_timeout")]
     pub start_timeout_ms: u64,
+    /// Explicit opt-in: start/stop capture from GSI match lifecycle signals.
+    #[serde(default)]
+    pub auto_start: bool,
+    /// Grace period after gameover/end trigger before auto-stopping capture.
+    #[serde(default = "default_auto_stop_grace")]
+    pub auto_stop_grace_ms: u64,
 }
 
 fn default_port() -> u16 {
@@ -236,6 +248,9 @@ fn default_request_timeout() -> u64 {
 fn default_start_timeout() -> u64 {
     DEFAULT_START_TIMEOUT_MS
 }
+fn default_auto_stop_grace() -> u64 {
+    DEFAULT_AUTO_STOP_GRACE_MS
+}
 
 /// Generate a fresh local OBS WebSocket password (32 hex chars).
 pub fn generate_web_socket_password() -> String {
@@ -275,6 +290,8 @@ impl Default for CaptureConfig {
             require_clean_game: true,
             request_timeout_ms: DEFAULT_REQUEST_TIMEOUT_MS,
             start_timeout_ms: DEFAULT_START_TIMEOUT_MS,
+            auto_start: false,
+            auto_stop_grace_ms: DEFAULT_AUTO_STOP_GRACE_MS,
         }
     }
 }
@@ -303,6 +320,8 @@ impl fmt::Debug for CaptureConfig {
             .field("require_clean_game", &self.require_clean_game)
             .field("request_timeout_ms", &self.request_timeout_ms)
             .field("start_timeout_ms", &self.start_timeout_ms)
+            .field("auto_start", &self.auto_start)
+            .field("auto_stop_grace_ms", &self.auto_stop_grace_ms)
             .finish()
     }
 }
@@ -475,6 +494,12 @@ impl CaptureConfig {
                 "startTimeoutMs must be 1000..=120000".to_string(),
             ));
         }
+        if !(MIN_AUTO_STOP_GRACE_MS..=MAX_AUTO_STOP_GRACE_MS).contains(&self.auto_stop_grace_ms) {
+            return Err(CaptureError::InvalidConfig(format!(
+                "autoStopGraceMs must be {}..={}",
+                MIN_AUTO_STOP_GRACE_MS, MAX_AUTO_STOP_GRACE_MS
+            )));
+        }
         if self.launch_mode == LaunchMode::Managed
             && self.obs_executable.is_some()
             && self
@@ -525,6 +550,8 @@ impl CaptureConfig {
             "requireCleanGame": self.require_clean_game,
             "requestTimeoutMs": self.request_timeout_ms,
             "startTimeoutMs": self.start_timeout_ms,
+            "autoStart": self.auto_start,
+            "autoStopGraceMs": self.auto_stop_grace_ms,
         })
     }
 
@@ -907,6 +934,20 @@ mod tests {
 
         config.obs_web_socket_port = 0;
         assert!(config.validate().is_err());
+
+        let mut auto_config = CaptureConfig::default();
+        assert!(!auto_config.auto_start);
+        assert_eq!(auto_config.auto_stop_grace_ms, DEFAULT_AUTO_STOP_GRACE_MS);
+        auto_config.auto_stop_grace_ms = MIN_AUTO_STOP_GRACE_MS - 1;
+        assert!(auto_config.validate().is_err());
+        auto_config.auto_stop_grace_ms = MAX_AUTO_STOP_GRACE_MS + 1;
+        assert!(auto_config.validate().is_err());
+        auto_config.auto_start = true;
+        auto_config.auto_stop_grace_ms = DEFAULT_AUTO_STOP_GRACE_MS;
+        auto_config.validate().unwrap();
+        let summary = auto_config.sanitized_summary();
+        assert_eq!(summary["autoStart"], true);
+        assert_eq!(summary["autoStopGraceMs"], DEFAULT_AUTO_STOP_GRACE_MS);
     }
 
     #[test]

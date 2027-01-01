@@ -10,6 +10,10 @@ use gegenschlag_engine::capture::config::{
 };
 use gegenschlag_engine::capture::error::{CaptureError, CaptureResult};
 use gegenschlag_engine::capture::guard::{run_guard, GuardReport};
+use gegenschlag_engine::capture::lifecycle::{
+    AutoAction, CaptureAutoLifecycle, CaptureAutoStatus, CaptureLifecycleMetadata,
+    CaptureMatchSignal, CaptureOrigin, LifecycleObservation,
+};
 use gegenschlag_engine::capture::obs::{
     CaptureProvider, ObsCaptureProvider, ProvisionRequest, ScreenshotRequest,
 };
@@ -31,6 +35,8 @@ pub const MAX_GSI_SAMPLES: usize = 600;
 const MIN_TRANSITION_SPACING_MS: u64 = 250;
 /// Warning throttle window per code.
 const WARNING_THROTTLE_MS: u64 = 5_000;
+/// Poll interval for automatic GSI capture lifecycle evaluation.
+const AUTO_LIFECYCLE_TICK_MS: u64 = 250;
 
 fn lock_mutex<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     match mutex.lock() {
@@ -156,6 +162,8 @@ pub struct CaptureStatus {
     pub last_frame: Option<FrameRecord>,
     /// Most recent error message.
     pub last_error: Option<String>,
+    /// GSI-driven automatic capture lifecycle state/status.
+    pub auto: CaptureAutoStatus,
     /// Nonfatal warnings.
     pub warnings: Vec<CaptureStatusWarning>,
 }
@@ -183,6 +191,7 @@ fn base_status(
     let target = ObsTarget::host();
     let resolved_executable =
         gegenschlag_engine::capture::config::resolve_obs_executable(config, data_dir, target);
+    let auto = CaptureAutoLifecycle::new(config.auto_start, config.auto_stop_grace_ms).status();
     CaptureStatus {
         provider: "obs-websocket-v5".to_string(),
         state: CaptureState::Idle,
@@ -227,6 +236,7 @@ fn base_status(
         frames_skipped: 0,
         last_frame: None,
         last_error: None,
+        auto,
         warnings: Vec::new(),
     }
 }
@@ -272,6 +282,8 @@ pub struct CaptureGsiContext {
     pub session_id: Option<String>,
     /// Recent accepted payload samples (oldest first, bounded).
     pub samples: VecDeque<GsiFrameSample>,
+    /// Latest GSI match lifecycle signal.
+    pub match_signal: Option<CaptureMatchSignal>,
 }
 
 impl CaptureGsiContext {
@@ -280,7 +292,18 @@ impl CaptureGsiContext {
         if self.session_id != session_id {
             self.session_id = session_id;
             self.samples.clear();
+            self.match_signal = None;
         }
+    }
+
+    /// Set the latest GSI match lifecycle signal.
+    pub fn set_match_signal(&mut self, signal: CaptureMatchSignal) {
+        self.match_signal = Some(signal);
+    }
+
+    /// Snapshot latest match signal.
+    pub fn match_signal_snapshot(&self) -> Option<CaptureMatchSignal> {
+        self.match_signal.clone()
     }
 
     /// Append a payload sample, keeping the ring bounded.
@@ -355,6 +378,7 @@ impl CaptureHandle {
         let (command_tx, command_rx) = mpsc::channel(32);
         let (event_tx, event_rx) = mpsc::channel(128);
         let (transition_tx, transition_rx) = mpsc::channel(16);
+        let lifecycle = CaptureAutoLifecycle::new(config.auto_start, config.auto_stop_grace_ms);
         let worker = CaptureWorker {
             data_dir: data_dir.clone(),
             config: config.clone(),
@@ -369,6 +393,8 @@ impl CaptureHandle {
             next_tick: None,
             last_capture_at_ms: None,
             warn_last_ms: HashMap::new(),
+            lifecycle,
+            lifecycle_metadata: None,
         };
         let join = tokio::spawn(async move {
             worker.run(command_rx, transition_rx).await;
@@ -393,11 +419,18 @@ impl CaptureHandle {
         lock_mutex(&self.status).clone()
     }
 
-    /// Publish a newly accepted GSI payload sample for live correlation.
-    pub fn update_gsi_sample(&self, session_id: &str, sample: GsiFrameSample) {
+    /// Publish a newly accepted GSI payload sample for live correlation and
+    /// match lifecycle evaluation.
+    pub fn update_gsi_sample(
+        &self,
+        session_id: &str,
+        sample: GsiFrameSample,
+        signal: CaptureMatchSignal,
+    ) {
         let mut context = lock_mutex(&self.context);
         context.set_session(Some(session_id.to_string()));
         context.push_sample(sample);
+        context.set_match_signal(signal);
     }
 
     /// Notify the worker of a GSI round/phase/bomb transition (best effort).
@@ -506,10 +539,19 @@ struct CaptureWorker {
     next_tick: Option<tokio::time::Instant>,
     last_capture_at_ms: Option<u64>,
     warn_last_ms: HashMap<String, u64>,
+    lifecycle: CaptureAutoLifecycle,
+    lifecycle_metadata: Option<(String, CaptureLifecycleMetadata)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StopKind {
+    Manual,
+    Auto,
 }
 
 impl CaptureWorker {
     async fn emit_status(&self) {
+        self.sync_auto_status();
         let status = self.status();
         let _ = self
             .events
@@ -524,6 +566,93 @@ impl CaptureWorker {
     fn update_status(&self, update: impl FnOnce(&mut CaptureStatus)) {
         let mut status = lock_mutex(&self.status);
         update(&mut status);
+    }
+
+    fn sync_auto_status(&self) {
+        let auto = self.lifecycle.status();
+        self.update_status(|status| status.auto = auto);
+    }
+
+    fn persist_lifecycle_metadata(&mut self) {
+        let Some((session_id, metadata)) = self.lifecycle_metadata.as_ref() else {
+            return;
+        };
+        if let Err(err) = self.store.write_lifecycle(session_id, metadata) {
+            let message = format!("failed to persist capture lifecycle metadata: {err}");
+            self.update_status(|status| {
+                set_warning(
+                    &mut status.warnings,
+                    "CAPTURE_LIFECYCLE_METADATA_FAILED",
+                    &message,
+                );
+            });
+        }
+    }
+
+    fn begin_lifecycle_metadata(&mut self, origin: CaptureOrigin, now_ms: u64) {
+        let (session_id, signal) = {
+            let context = lock_mutex(&self.context);
+            (context.session_id.clone(), context.match_signal.clone())
+        };
+        let Some(session_id) = session_id else {
+            self.lifecycle_metadata = None;
+            return;
+        };
+        let mut metadata = self
+            .lifecycle
+            .metadata_snapshot(&session_id, origin, now_ms);
+        if metadata.map.is_none() {
+            if let Some(signal) = signal.as_ref() {
+                metadata.map = signal.map.clone();
+                metadata.mode = signal.mode.clone();
+                metadata.start_phase = signal.map_phase.clone();
+                metadata.start_round = signal.round;
+            }
+        }
+        self.lifecycle_metadata = Some((session_id, metadata));
+        self.persist_lifecycle_metadata();
+    }
+
+    fn observe_first_frame_metadata(&mut self, record: &FrameRecord) {
+        let Some((session_id, metadata)) = self.lifecycle_metadata.as_mut() else {
+            return;
+        };
+        if *session_id != record.session_id {
+            return;
+        }
+        if metadata.first_frame_at_ms.is_none() {
+            metadata.observe_first_frame(
+                record.captured_at_ms,
+                record.correlation.map_phase.as_deref(),
+            );
+            self.persist_lifecycle_metadata();
+        }
+    }
+
+    fn finish_lifecycle_metadata(
+        &mut self,
+        manual: bool,
+        stop_reason: Option<String>,
+        stopped_at_ms: u64,
+    ) {
+        let Some((session_id, mut metadata)) = self.lifecycle_metadata.take() else {
+            return;
+        };
+        metadata.stopped_at_ms = Some(stopped_at_ms);
+        metadata.stop_was_manual = manual;
+        if stop_reason.is_some() {
+            metadata.stop_reason = stop_reason;
+        }
+        if let Err(err) = self.store.write_lifecycle(&session_id, &metadata) {
+            let message = format!("failed to persist capture lifecycle metadata: {err}");
+            self.update_status(|status| {
+                set_warning(
+                    &mut status.warnings,
+                    "CAPTURE_LIFECYCLE_METADATA_FAILED",
+                    &message,
+                );
+            });
+        }
     }
 
     async fn emit_warning(&self, code: &str, message: &str) {
@@ -541,6 +670,8 @@ impl CaptureWorker {
         mut command_rx: mpsc::Receiver<CaptureCommand>,
         mut transition_rx: mpsc::Receiver<()>,
     ) {
+        let mut auto_tick = tokio::time::interval(Duration::from_millis(AUTO_LIFECYCLE_TICK_MS));
+        auto_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             let next_tick = self.next_tick;
             let sleep = async move {
@@ -557,11 +688,11 @@ impl CaptureWorker {
                             let _ = respond.send(result);
                         }
                         Some(CaptureCommand::Start { request, respond }) => {
-                            let result = self.handle_start(request).await;
+                            let result = self.handle_start(request, CaptureOrigin::Manual).await;
                             let _ = respond.send(result);
                         }
                         Some(CaptureCommand::Stop { respond }) => {
-                            let result = self.handle_stop().await;
+                            let result = self.handle_stop(StopKind::Manual).await;
                             let _ = respond.send(result);
                         }
                         Some(CaptureCommand::Screenshot { respond }) => {
@@ -569,11 +700,22 @@ impl CaptureWorker {
                             let _ = respond.send(result);
                         }
                         Some(CaptureCommand::Shutdown { respond }) => {
+                            let now = gegenschlag_engine::capture::guard::now_ms();
                             self.next_tick = None;
+                            let was_active = self.running || self.connected;
                             self.running = false;
                             self.connected = false;
                             let _ = self.provider.stop().await;
                             self.provisioned = None;
+                            self.lifecycle.on_shutdown();
+                            if was_active {
+                                self.finish_lifecycle_metadata(
+                                    false,
+                                    Some("shutdown".to_string()),
+                                    now,
+                                );
+                            }
+                            self.sync_auto_status();
                             self.update_status(|status| {
                                 status.state = CaptureState::Stopped;
                                 status.running = false;
@@ -596,20 +738,82 @@ impl CaptureWorker {
                 Some(()) = transition_rx.recv() => {
                     self.handle_transition_capture().await;
                 }
+                _ = auto_tick.tick() => {
+                    self.handle_auto_tick().await;
+                }
             }
         }
         let _ = self.provider.stop().await;
     }
 
-    async fn handle_configure(&mut self, config: CaptureConfig) -> CaptureResult<CaptureStatus> {
-        if self.running || self.connected {
-            return Err(CaptureError::InvalidConfig(
-                "stop capture before changing configuration".to_string(),
-            ));
+    async fn handle_auto_tick(&mut self) {
+        let now = gegenschlag_engine::capture::guard::now_ms();
+        let signal = {
+            let context = lock_mutex(&self.context);
+            context.match_signal_snapshot()
+        };
+        let before = self.lifecycle.status();
+        let action = self.lifecycle.step(LifecycleObservation {
+            now_ms: now,
+            signal: signal.as_ref(),
+            running: self.running,
+            connected: self.connected,
+        });
+        match action {
+            AutoAction::None => {}
+            AutoAction::Start { .. } => {
+                self.sync_auto_status();
+                let request = ProvisionRequest {
+                    config: self.config.clone(),
+                    data_dir: self.data_dir.clone(),
+                };
+                let _ = self.handle_start(request, CaptureOrigin::Auto).await;
+                return;
+            }
+            AutoAction::Stop { .. } => {
+                self.sync_auto_status();
+                let _ = self.handle_stop(StopKind::Auto).await;
+                return;
+            }
         }
+        let after = self.lifecycle.status();
+        if before != after {
+            self.sync_auto_status();
+            self.emit_status().await;
+        }
+    }
+
+    async fn handle_configure(&mut self, config: CaptureConfig) -> CaptureResult<CaptureStatus> {
         config.validate()?;
+        if self.running || self.connected {
+            let mut old = self.config.clone();
+            old.auto_start = config.auto_start;
+            old.auto_stop_grace_ms = config.auto_stop_grace_ms;
+            if old != config {
+                return Err(CaptureError::InvalidConfig(
+                    "stop capture before changing configuration".to_string(),
+                ));
+            }
+            let was_auto = self.lifecycle.origin() == Some(CaptureOrigin::Auto);
+            let disabling_auto = self.config.auto_start && !config.auto_start;
+            self.config = config;
+            self.lifecycle
+                .configure(self.config.auto_start, self.config.auto_stop_grace_ms, true);
+            self.sync_auto_status();
+            if disabling_auto && was_auto {
+                return self.handle_stop(StopKind::Auto).await;
+            }
+            self.emit_status().await;
+            return Ok(self.status());
+        }
         let guard = run_guard(config.require_clean_game);
         self.config = config;
+        self.lifecycle.configure(
+            self.config.auto_start,
+            self.config.auto_stop_grace_ms,
+            false,
+        );
+        self.sync_auto_status();
         self.update_status(|status| {
             apply_config_to_status(status, &self.config, &self.data_dir, guard);
             status.state = CaptureState::Idle;
@@ -620,18 +824,29 @@ impl CaptureWorker {
         Ok(self.status())
     }
 
-    async fn handle_start(&mut self, request: ProvisionRequest) -> CaptureResult<CaptureStatus> {
+    async fn handle_start(
+        &mut self,
+        request: ProvisionRequest,
+        origin: CaptureOrigin,
+    ) -> CaptureResult<CaptureStatus> {
         let config = request.config.clone();
-        config.validate()?;
+        if origin == CaptureOrigin::Manual {
+            self.lifecycle.on_manual_start_attempt();
+        }
+        if let Err(err) = config.validate() {
+            self.record_start_failure(&err, origin).await;
+            return Err(err);
+        }
         if !debug_capture_persistence_enabled() {
             self.config = config;
             let err = CaptureError::DebugModeRequired;
-            self.record_start_failure(&err).await;
+            self.record_start_failure(&err, origin).await;
             return Err(err);
         }
         let guard = run_guard(config.require_clean_game);
         self.config = config.clone();
         self.data_dir = request.data_dir.clone();
+        self.sync_auto_status();
         self.update_status(|status| {
             apply_config_to_status(status, &config, &self.data_dir, guard.clone());
             status.state = CaptureState::Starting;
@@ -645,6 +860,15 @@ impl CaptureWorker {
                 "HLAE appears to be running/injecting ({} marker(s)); close HLAE/clean game and retry",
                 guard.detected.len()
             );
+            let err = CaptureError::HlaeDetected(Box::new(guard.clone()));
+            let now = gegenschlag_engine::capture::guard::now_ms();
+            if origin == CaptureOrigin::Auto {
+                self.lifecycle
+                    .on_auto_start_failed(err.code(), &message, now);
+            } else {
+                self.lifecycle.on_manual_start_failed(false);
+            }
+            self.sync_auto_status();
             self.update_status(|status| {
                 status.state = CaptureState::Blocked;
                 status.running = false;
@@ -655,7 +879,7 @@ impl CaptureWorker {
             });
             self.emit_status().await;
             let _ = self.emit_warning("CAPTURE_HLAE_DETECTED", &message).await;
-            return Err(CaptureError::HlaeDetected(Box::new(guard)));
+            return Err(err);
         }
         match self.provider.start(&request).await {
             Ok(provisioned) => {
@@ -665,14 +889,18 @@ impl CaptureWorker {
                         name: provisioned.source_name.clone(),
                         kind: provisioned.source_kind.clone(),
                     };
-                    self.record_start_failure(&err).await;
+                    self.record_start_failure(&err, origin).await;
                     return Err(err);
                 }
                 self.provisioned = Some(provisioned.clone());
                 self.running = true;
                 self.connected = true;
-                self.next_tick =
-                    Some(tokio::time::Instant::now() + Duration::from_millis(config.interval_ms));
+                let delay = if origin == CaptureOrigin::Auto {
+                    Duration::ZERO
+                } else {
+                    Duration::from_millis(config.interval_ms)
+                };
+                self.next_tick = Some(tokio::time::Instant::now() + delay);
                 self.last_capture_at_ms = None;
                 self.warn_last_ms.clear();
                 let mut version_warnings = Vec::new();
@@ -699,6 +927,10 @@ impl CaptureWorker {
                 let obs_version = provisioned.obs_version.clone();
                 let ws_version = provisioned.obs_web_socket_version.clone();
                 let display_selected = provisioned.display_selected.clone();
+                let now = gegenschlag_engine::capture::guard::now_ms();
+                self.lifecycle.on_started(origin, now);
+                self.begin_lifecycle_metadata(origin, now);
+                self.sync_auto_status();
                 self.update_status(|status| {
                     status.state = CaptureState::Running;
                     status.running = true;
@@ -722,17 +954,26 @@ impl CaptureWorker {
                 Ok(self.status())
             }
             Err(err) => {
-                self.record_start_failure(&err).await;
+                self.record_start_failure(&err, origin).await;
                 Err(err)
             }
         }
     }
 
-    async fn record_start_failure(&mut self, err: &CaptureError) {
+    async fn record_start_failure(&mut self, err: &CaptureError, origin: CaptureOrigin) {
         self.running = false;
         self.connected = false;
         self.next_tick = None;
         self.provisioned = None;
+        self.lifecycle_metadata = None;
+        let now = gegenschlag_engine::capture::guard::now_ms();
+        if origin == CaptureOrigin::Auto {
+            self.lifecycle
+                .on_auto_start_failed(err.code(), &err.to_string(), now);
+        } else {
+            self.lifecycle.on_manual_start_failed(false);
+        }
+        self.sync_auto_status();
         self.update_status(|status| {
             status.state = if err.code() == "CAPTURE_HLAE_DETECTED" {
                 CaptureState::Blocked
@@ -749,7 +990,10 @@ impl CaptureWorker {
         self.emit_warning(err.code(), &err.to_string()).await;
     }
 
-    async fn handle_stop(&mut self) -> CaptureResult<CaptureStatus> {
+    async fn handle_stop(&mut self, kind: StopKind) -> CaptureResult<CaptureStatus> {
+        let manual = kind == StopKind::Manual;
+        let was_active = self.running || self.connected;
+        let now = gegenschlag_engine::capture::guard::now_ms();
         self.update_status(|status| {
             status.state = CaptureState::Stopping;
             status.running = false;
@@ -759,6 +1003,31 @@ impl CaptureWorker {
         self.connected = false;
         self.provisioned = None;
         let stop_result = self.provider.stop().await;
+        let signal = if manual && was_active {
+            let context = lock_mutex(&self.context);
+            context.match_signal_snapshot()
+        } else {
+            None
+        };
+        match kind {
+            StopKind::Manual if was_active => {
+                self.lifecycle.on_manual_stopped(signal.as_ref(), now);
+            }
+            StopKind::Auto => {
+                self.lifecycle.on_auto_stopped(now);
+            }
+            _ => {}
+        }
+        self.sync_auto_status();
+        if was_active {
+            let stop_reason = self
+                .lifecycle
+                .status()
+                .stop_reason
+                .clone()
+                .or_else(|| manual.then(|| "manual_stop".to_string()));
+            self.finish_lifecycle_metadata(manual, stop_reason, now);
+        }
         self.update_status(|status| {
             status.state = CaptureState::Stopped;
             status.running = false;
@@ -917,6 +1186,7 @@ impl CaptureWorker {
         let record = stored.record.clone();
         let evicted = stored.evicted_frame_ids.len() as u64;
         let recovered = stored.manifest_recovered;
+        self.observe_first_frame_metadata(&record);
         self.update_status(|status| {
             status.session_id = Some(session_id.clone());
             status.frames_captured = status.frames_captured.saturating_add(1);
@@ -1005,6 +1275,12 @@ pub struct CaptureConfigureParams {
     /// OBS start timeout ms.
     #[serde(default)]
     pub start_timeout_ms: Option<u64>,
+    /// Explicit opt-in GSI-driven automatic capture lifecycle.
+    #[serde(default)]
+    pub auto_start: Option<bool>,
+    /// Post-gameover grace duration for automatic stop.
+    #[serde(default)]
+    pub auto_stop_grace_ms: Option<u64>,
 }
 
 impl CaptureConfigureParams {
@@ -1082,6 +1358,12 @@ impl CaptureConfigureParams {
         }
         if let Some(value) = self.start_timeout_ms {
             config.start_timeout_ms = value;
+        }
+        if let Some(value) = self.auto_start {
+            config.auto_start = value;
+        }
+        if let Some(value) = self.auto_stop_grace_ms {
+            config.auto_stop_grace_ms = value;
         }
         config.format = gegenschlag_engine::capture::config::CAPTURE_CONFIG_FORMAT;
         config.validate()?;
