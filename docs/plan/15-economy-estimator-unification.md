@@ -560,10 +560,18 @@ default rollout.
   `--calibration-out` derivation; `economy.forecast` and foundation forecasts consume unified
   joint-posterior team/player bands while retaining rules/outcome/interval models as versioned
   priors. Existing legacy estimator/calibration fixtures remain untouched.
+- **Lightweight semantic review harness (narrow corpus, no training):** `--review-out <dir>` streams
+  `rounds.jsonl` (one record per demo/round/side/regime with consolidated team+player estimates
+  side-by-side demo truth, deltas/band coverage, identity/roster status, round context and compact
+  evidence/provenance) plus deterministic `review.md` with the top `--review-top` discrepancies
+  ordered by a heuristic inspection score. No aggregate accuracy gates/LODO/calibration refit.
+  `vision_prepass.rs` leaves an OCR-free deterministic seam (killfeed Stage 1 detection + Stage 2
+  segmentation, scoreboard pixel detector) and `ReviewEvidence.visionPrepass` slot for future
+  GSI/OBS/OCR observation lanes; actual OCR parsing/models are not triggered.
 - **Remaining (separate validation/iteration):** full-corpus/LODO held-out comparison and fixture
-  refit, calibrated OCR/vision likelihoods and live vision bridge, optional joint smoothing,
-  joint-sample forecast propagation beyond current band input, policy/default rollout gates and
-  short-handed/bot/disconnect roster-rule calibration.
+  refit (only if later judged useful), calibrated OCR/vision likelihoods and live vision bridge,
+  optional joint smoothing, joint-sample forecast propagation beyond current band input,
+  policy/default rollout gates and short-handed/bot/disconnect roster-rule calibration.
 
 ---
 

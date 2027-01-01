@@ -2353,5 +2353,8 @@ See `docs/vision-runtime-integration.md` and `fixtures/protocol/slice7.jsonl`.
   `unified-economy-eval` adds `--predictor baseline|unified-mixture|unified-joint` and
   aggregate-only calibration fixture derivation (`--calibration-out`); the embedded
   `unified-band-calibration-2026.01.1` fixture is provisional (12-demo local subset,
-  no raw rows/identities). Existing estimators/calibrations remain registered and
-  unchanged; full validation/LODO refit is follow-up.
+  no raw rows/identities). Offline `--review-out` adds a local semantic comparison pack
+  (`rounds.jsonl` + `review.md` per demo/round/side/regime, estimates side-by-side demo
+  truth) with an OCR-free deterministic vision prepass seam; no protocol/UI schema change.
+  Existing estimators/calibrations remain registered and unchanged; full validation/LODO
+  refit is follow-up.

@@ -258,7 +258,7 @@ pub fn reference_posture_label(
     }
 }
 
-fn player_truth_metric(player: &GroundTruthPlayer, key: &str) -> Option<f64> {
+pub(crate) fn player_truth_metric(player: &GroundTruthPlayer, key: &str) -> Option<f64> {
     match key {
         METRIC_PRE_BUY_MONEY => player.pre_buy_money,
         METRIC_POST_BUY_MONEY => player.post_buy_money,
@@ -282,7 +282,7 @@ fn sum_player_metric(team: &super::model::GroundTruthTeam, key: &str) -> Option<
     found.then_some(sum)
 }
 
-fn team_truth_metric(team: &super::model::GroundTruthTeam, key: &str) -> Option<f64> {
+pub(crate) fn team_truth_metric(team: &super::model::GroundTruthTeam, key: &str) -> Option<f64> {
     let totals = &team.totals;
     let direct = match key {
         METRIC_PRE_BUY_MONEY => totals.pre_buy_money,
@@ -296,7 +296,7 @@ fn team_truth_metric(team: &super::model::GroundTruthTeam, key: &str) -> Option<
     direct.or_else(|| sum_player_metric(team, key))
 }
 
-fn truth_player_name_index(
+pub(crate) fn truth_player_name_index(
     players: &BTreeMap<String, GroundTruthPlayer>,
 ) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
@@ -311,7 +311,7 @@ fn truth_player_name_index(
     out
 }
 
-fn find_truth_player_index(
+pub(crate) fn find_truth_player_index(
     players: &BTreeMap<String, GroundTruthPlayer>,
     name_index: &BTreeMap<String, String>,
     player_id: Option<&str>,
@@ -347,7 +347,7 @@ fn finite(value: Option<f64>) -> Option<f64> {
     value.filter(|value| value.is_finite())
 }
 
-fn metric_bounds(metric: &NumericEstimate) -> Option<(f64, f64)> {
+pub(crate) fn metric_bounds(metric: &NumericEstimate) -> Option<(f64, f64)> {
     let low = finite(metric.low).or_else(|| finite(metric.point))?;
     let high = finite(metric.high).or_else(|| finite(metric.point))?;
     Some(if low <= high {

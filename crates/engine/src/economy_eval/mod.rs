@@ -28,7 +28,9 @@ pub mod metrics;
 pub mod model;
 pub mod predictions;
 pub mod report;
+pub mod review;
 pub mod self_test;
+pub mod vision_prepass;
 
 pub use calibration::derive_calibration_from_report;
 pub use corpus::{
@@ -54,4 +56,12 @@ pub use report::{
     render_summary, write_classes_csv, write_metrics_csv, write_report_json, write_summary,
     EvalReport, SelfTestCheck, SelfTestSummary, REPORT_SCHEMA,
 };
+pub use review::{
+    build_round_review, build_round_review_with_vision_prepass, ReviewWriter, RoundReviewRecord,
+    DEFAULT_REVIEW_TOP, REVIEW_MARKDOWN_FILE, REVIEW_ROUNDS_FILE, REVIEW_SCHEMA,
+};
 pub use self_test::run_self_test;
+pub use vision_prepass::{
+    combine_prepass, killfeed_prepass, scoreboard_prepass, VisionPrepassSummary,
+    VISION_PREPASS_SCHEMA,
+};

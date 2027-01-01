@@ -804,3 +804,12 @@ calibration/evaluation run.
   local subset with sample counts, no raw names/IDs; all older expert/calibration fixtures
   untouched). Targeted Rust/renderer/self-test validation only; full validation/LODO refit
   remains separate.
+- 2027-01-02: lightweight economy semantic review harness (not a training/validation platform):
+  `unified-economy-eval --review-out <dir>` writes local per-round/team/player `rounds.jsonl`
+  side-by-side with demo truth (bands/deltas/coverage, identity/roster status, round context,
+  evidence/conflicts/unknowns/versions, observed-vs-rule-derived end-cash basis) plus deterministic
+  top-discrepancy `review.md`; `--review-top` controls detail count. Added OCR-free deterministic
+  vision prepass seam (`economy_eval/vision_prepass.rs`) around existing killfeed Stage 1+2 and
+  scoreboard pixel detectors with optional `ReviewEvidence.visionPrepass` slot; no OCR/models/image
+  decode triggered. Existing aggregate eval/calibration outputs unchanged; model-free self-test now
+  9 checks including semantic review + vision prepass helpers.

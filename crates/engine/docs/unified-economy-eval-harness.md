@@ -19,15 +19,17 @@ ground truth, predictions and reports stay local and are never committed.
 Pure core under `crates/engine/src/economy_eval/` (exported as
 `gegenschlag_engine::economy_eval`):
 
-| File             | Responsibility                                                                                                                                                                                                                                                    |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `corpus.rs`      | Local demo/GT discovery, deterministic demo selection (`--demos`, `--limit`), demo fingerprinting (size/mtime/optional SHA-256), cache index keyed by fingerprint + extractor/observable versions, and batched missing-GT extraction via the existing JS builder. |
-| `model.rs`       | Ground-truth fixture schema (compatible with `validate-economy-corpus.js` and legacy enemy-economy GT caches), causal observation-frame builder, evidence regimes (`public`, `roster`, `roster_kda`, `killfeed`, `killfeed_kda`, `*_oracle`).                     |
-| `predictions.rs` | Unified prediction record schema, baseline runner (existing registered expert → unified assembler), truth/prediction → metric event preparation, coherence/impossibility checks.                                                                                  |
-| `metrics.rs`     | Additive accumulators/summaries: numeric bands, classification/calibration, coverage, coherence, slices. Supports additive subtraction for leave-one-out folds.                                                                                                   |
-| `harness.rs`     | Streaming orchestration by demo (bounded memory), overall + slice accumulators, leave-out folds, baseline comparison, report assembly.                                                                                                                            |
-| `report.rs`      | Deterministic JSON report, CSV metrics/classes, human summary writers.                                                                                                                                                                                            |
-| `self_test.rs`   | Synthetic/redacted self-tests (`--self-test`) requiring no raw data.                                                                                                                                                                                              |
+| File                | Responsibility                                                                                                                                                                                                                                                    |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `corpus.rs`         | Local demo/GT discovery, deterministic demo selection (`--demos`, `--limit`), demo fingerprinting (size/mtime/optional SHA-256), cache index keyed by fingerprint + extractor/observable versions, and batched missing-GT extraction via the existing JS builder. |
+| `model.rs`          | Ground-truth fixture schema (compatible with `validate-economy-corpus.js` and legacy enemy-economy GT caches), causal observation-frame builder, evidence regimes (`public`, `roster`, `roster_kda`, `killfeed`, `killfeed_kda`, `*_oracle`).                     |
+| `predictions.rs`    | Unified prediction record schema, baseline runner (existing registered expert → unified assembler), truth/prediction → metric event preparation, coherence/impossibility checks.                                                                                  |
+| `metrics.rs`        | Additive accumulators/summaries: numeric bands, classification/calibration, coverage, coherence, slices. Supports additive subtraction for leave-one-out folds.                                                                                                   |
+| `harness.rs`        | Streaming orchestration by demo (bounded memory), overall + slice accumulators, leave-out folds, baseline comparison, report assembly.                                                                                                                            |
+| `report.rs`         | Deterministic JSON report, CSV metrics/classes, human summary writers.                                                                                                                                                                                            |
+| `review.rs`         | Compact per-round team/player semantic review records (`rounds.jsonl`) and deterministic discrepancy-ranked review pack (`review.md`), side-by-side with demo truth and evidence/provenance summaries.                                                            |
+| `vision_prepass.rs` | OCR-free deterministic vision seam around existing killfeed Stage 1/2 and scoreboard detector cores; compact prepass summary types reserved for future OBS/OCR lanes (no OCR/model/image decode/IO in the helper).                                                |
+| `self_test.rs`      | Synthetic/redacted self-tests (`--self-test`) requiring no raw data.                                                                                                                                                                                              |
 
 Thin CLI: `crates/engine/src/bin/unified_economy_eval.rs` (binary
 `unified-economy-eval`). Cache-aware extraction wrapper:
@@ -63,6 +65,15 @@ Thin CLI: `crates/engine/src/bin/unified_economy_eval.rs` (binary
   --out eval/unified-economy-eval/external \
   --predictions eval/unified-economy-eval/full/predictions.jsonl
 
+# Local semantic review pack for one/few matches (estimates side-by-side demo truth)
+./target/debug/unified-economy-eval \
+  --ground-truth-dir eval/gsi-analysis/full/ground-truth \
+  --demos match730_... --limit 1 \
+  --predictor unified-joint --evidence-regimes roster_kda,scoreboard_money_oracle \
+  --out eval/unified-economy-eval/review-run \
+  --review-out eval/unified-economy-eval/review-run/review \
+  --review-top 25
+
 # Baseline comparison (compare two prediction streams on the same corpus)
 ./target/debug/unified-economy-eval \
   --out eval/unified-economy-eval/compare \
@@ -82,7 +93,9 @@ Flags (see `--help` for the full list): `--demos-dir`, `--ground-truth-dir`,
 `--roster-size`, `--leave-out demo|map|session`, `--cache-dir`, `--no-cache`,
 `--refresh-cache`, `--hash-demos`, `--extract-missing`, `--dry-run`,
 `--validate`, `--predictions`, `--predictions-out`, `--baseline-predictions`,
-`--out`, `--json`, `--quiet`.
+`--review-out`, `--review-top`, `--calibration-out`, `--out`, `--json`, `--quiet`.
+`--out` or `--review-out` satisfies the explicit-output requirement; both are
+still optional in read-only `--dry-run`/`--validate`/`--self-test` modes.
 
 ## Data inputs and cache
 
@@ -178,6 +191,55 @@ running any expert. Minimal required fields: `demo` or `demoSlug`, `round`,
 `side`, `unified` (with `team`/`players`/`posture`/`tags`/`coverage`/
 `diagnostics`). Defaults fill phase, map/session and predictor from GT/cache
 metadata.
+
+## Semantic review pack (`--review-out <dir>`)
+
+This is a lightweight inspection harness for a narrow local corpus, not a
+training/validation platform. With an explicit `--review-out` directory the
+harness streams:
+
+- `rounds.jsonl` (`schema: unified-economy-review-v1`): one record per
+  `(demo, round, side, evidence regime)` containing the consolidated team +
+  player estimate side-by-side with demo truth: numeric bands/truth/deltas/
+  band coverage, normalized buy tags and rule-derived posture references,
+  identity/roster status (`matched`/`missing`/`unresolved`/`extra`/
+  `duplicate`), explicit unknown slots, round context (score/winner/bomb/
+  half-start), and compact evidence/provenance/diagnostics (sources,
+  observation counts, direct facts, constraints, conflicts, unknowns,
+  assumptions, versions).
+- `review.md`: deterministic per-demo summary table plus the top
+  `--review-top <n>` (default 25; `0` = all) discrepancy records ordered by a
+  heuristic severity score (sums of absolute errors, band misses, missing/
+  extra/unresolved rows, tag/posture mismatches). Severity is only for
+  inspection ordering, not an accuracy metric or calibrated score.
+
+Notes:
+
+- Outputs are local-only and explicit-path only; they may contain player
+  names/IDs and demo truth and must stay under gitignored `eval/`.
+- `roundEndCash` truth records retain their basis: `observed` when
+  `endCashObserved` exists, otherwise `rule_derived`; optional truth-only
+  fields such as `roundEndCash`/`nextPreBuyMoney` are shown in the review but
+  are not flagged as missing predictions unless a core/expected metric is
+  missing.
+- This pack intentionally has no aggregate accuracy gates, LODO fitting or
+  calibration refit; use the existing report/CSV outputs for sanity metrics.
+  The current calibration fixture remains provisional.
+- **OCR/vision folding:** the review record evidence section already carries
+  `sources`, `observations` (ingested/accepted/rejected/duplicates/kills/
+  scoreboard/direct rows), conflicts, constraints and unknowns, so future GSI/
+  OBS/OCR observations flowing through the same evidence/ledger path appear here
+  without a new review format. `ReviewEvidence.visionPrepass` is an optional
+  reserved slot for compact OCR-free deterministic prepass summaries
+  (`vision_prepass.rs`): callers can exercise `killfeed_prepass` (Stage 1
+  detector + Stage 2 segmentation) and `scoreboard_prepass` (scoreboard pixel
+  detector) on validated raw RGB/gray buffers without running OCR or loading
+  models, then attach the summary programmatically (or via a small future
+  capture adapter). The pure helper does no image decoding, model loading,
+  network or filesystem I/O; actual OCR parsing is not triggered by this
+  harness. The existing model-free `gegenschlag-vision` CLI commands
+  (`killfeed-detect`, `killfeed-stage1-2`, `killfeed-segment`,
+  `scoreboard-detect`) remain available for deeper stage diagnostics.
 
 ## Report schema and metrics
 

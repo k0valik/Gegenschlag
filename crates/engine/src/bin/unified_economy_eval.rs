@@ -18,6 +18,7 @@ use gegenschlag_engine::economy_eval::report::{
     render_summary, write_classes_csv, write_metrics_csv, write_report_json, write_summary,
     EvalReport, SelectionSummary, SelfTestSummary, VersionsSummary, REPORT_SCHEMA,
 };
+use gegenschlag_engine::economy_eval::review::DEFAULT_REVIEW_TOP;
 use gegenschlag_engine::economy_eval::run_self_test;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -60,6 +61,10 @@ Predictions / outputs:
   --predictions <file.jsonl>   Evaluate external unified prediction records
   --predictions-out <file>     Stream baseline predictions to explicit JSONL path
   --baseline-predictions <file> Compare against baseline prediction JSONL
+  --review-out <dir>           Write local semantic review pack (rounds.jsonl,
+                               review.md) with estimates side-by-side demo truth
+  --review-top <n>             Max detailed discrepancies in review.md
+                               (default: 25; 0 = all)
   --calibration-out <file>     Write aggregate-only derived calibration fixture JSON
   --out <dir>                  Explicit output dir (report.json, summary.txt,
                                metrics.csv, classes.csv)
@@ -98,6 +103,8 @@ struct CliArgs {
     predictions: Option<PathBuf>,
     predictions_out: Option<PathBuf>,
     baseline_predictions: Option<PathBuf>,
+    review_out: Option<PathBuf>,
+    review_top: Option<usize>,
     calibration_out: Option<PathBuf>,
 }
 
@@ -175,6 +182,8 @@ fn parse_args() -> Result<CliArgs, String> {
             "--baseline-predictions" => {
                 args.baseline_predictions = Some(PathBuf::from(next_value()?))
             }
+            "--review-out" => args.review_out = Some(PathBuf::from(next_value()?)),
+            "--review-top" => args.review_top = Some(parse_usize(&next_value()?, "--review-top")?),
             "--calibration-out" => args.calibration_out = Some(PathBuf::from(next_value()?)),
             other => return Err(format!("unknown argument: {other}")),
         }
@@ -270,14 +279,10 @@ fn run_main() -> i32 {
     }
 
     let out_dir = args.out.clone();
-    if !args.dry_run && !args.validate && out_dir.is_none() && args.predictions.is_none() {
-        // Still allow external predictions with no output only if --dry-run/--validate;
-        // report writing always requires explicit --out.
-    }
     let read_only = args.dry_run || args.validate;
-    if !read_only && out_dir.is_none() {
+    if !read_only && out_dir.is_none() && args.review_out.is_none() {
         eprintln!(
-            "error: explicit --out <dir> is required (no default writes); use --dry-run/--validate or --self-test for read-only modes"
+            "error: explicit --out <dir> or --review-out <dir> is required (no default writes); use --dry-run/--validate or --self-test for read-only modes"
         );
         return 2;
     }
@@ -468,6 +473,8 @@ fn run_main() -> i32 {
         baseline_predictions: args.baseline_predictions.clone(),
         leave_out,
         default_roster_size: args.roster_size.unwrap_or(5),
+        review_out: args.review_out.clone(),
+        review_top: args.review_top.unwrap_or(DEFAULT_REVIEW_TOP),
     };
     let started = Instant::now();
     let output = match run_evaluation(&options) {
@@ -494,6 +501,11 @@ fn run_main() -> i32 {
             if let Some(path) = args.predictions_out.as_ref() {
                 eprintln!("wrote predictions JSONL: {}", path.display());
             }
+        }
+    }
+    if output.review_written {
+        if let Some(dir) = args.review_out.as_ref() {
+            eprintln!("wrote semantic review pack: {}", dir.display());
         }
     }
     if let Some(path) = args.calibration_out.as_deref() {

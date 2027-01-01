@@ -21,6 +21,7 @@ use super::report::{
     ComparisonSummary, EvalReport, InputsSummary, LeaveOutReport, MetricDelta, MetricsSummary,
     SelectionSummary, VersionsSummary, REPORT_SCHEMA,
 };
+use super::review::{build_round_review, ReviewWriter};
 use crate::core::calibration::EconomyModel;
 use crate::core::economy_estimation::strategies::StrategyRegistry;
 use crate::core::economy_estimation::unified::{
@@ -64,6 +65,10 @@ pub struct EvalOptions {
     pub leave_out: Option<String>,
     /// Default roster size for truth posture reference and coverage.
     pub default_roster_size: u32,
+    /// Optional explicit semantic-review output directory (`rounds.jsonl` + `review.md`).
+    pub review_out: Option<PathBuf>,
+    /// Maximum detailed discrepancy records rendered in `review.md` (`0` = all).
+    pub review_top: usize,
 }
 
 /// Harness result bundle.
@@ -81,6 +86,8 @@ pub struct EvalOutput {
     pub records_evaluated: u64,
     /// Whether predictions JSONL was written.
     pub predictions_written: bool,
+    /// Whether semantic review output (`rounds.jsonl` + `review.md`) was written.
+    pub review_written: bool,
 }
 
 fn slice_dimensions() -> &'static [&'static str] {
@@ -538,6 +545,18 @@ pub fn run_evaluation(options: &EvalOptions) -> Result<EvalOutput, String> {
     let mut records_evaluated = 0u64;
     let mut predictions_written = false;
     let default_roster_size = options.default_roster_size.max(1);
+    let mut review_writer: Option<ReviewWriter> = None;
+    if let Some(review_dir) = options.review_out.as_deref() {
+        if options.discovery.read_only {
+            warnings.push(format!(
+                "review-out {} not written in read-only/dry-run/validate mode",
+                review_dir.display()
+            ));
+        } else {
+            review_writer = Some(ReviewWriter::create(review_dir, options.review_top)?);
+        }
+    }
+    let mut review_written = false;
 
     if let Some(input_path) = options.predictions_input.as_deref() {
         let file = File::open(input_path)
@@ -585,6 +604,10 @@ pub fn run_evaluation(options: &EvalOptions) -> Result<EvalOutput, String> {
                 ));
             };
             let events = prepare_record_events(&record, doc, round, &model, default_roster_size)?;
+            if let Some(writer) = review_writer.as_mut() {
+                let review = build_round_review(&record, doc, round, &model, default_roster_size)?;
+                writer.write_record(&review)?;
+            }
             let key = record.key();
             if !seen_keys.insert(key) {
                 duplicate_keys += 1;
@@ -654,6 +677,16 @@ pub fn run_evaluation(options: &EvalOptions) -> Result<EvalOutput, String> {
                             &model,
                             default_roster_size,
                         )?;
+                        if let Some(writer) = review_writer.as_mut() {
+                            let review = build_round_review(
+                                &record,
+                                &doc,
+                                round,
+                                &model,
+                                default_roster_size,
+                            )?;
+                            writer.write_record(&review)?;
+                        }
                         let key = record.key();
                         if !seen_keys.insert(key) {
                             duplicate_keys += 1;
@@ -676,6 +709,10 @@ pub fn run_evaluation(options: &EvalOptions) -> Result<EvalOutput, String> {
                 .flush()
                 .map_err(|err| format!("flush predictions: {err}"))?;
         }
+    }
+    if let Some(writer) = review_writer {
+        writer.finish()?;
+        review_written = true;
     }
 
     let overall_report = overall.summarize(duplicate_keys);
@@ -804,5 +841,6 @@ pub fn run_evaluation(options: &EvalOptions) -> Result<EvalOutput, String> {
         errors,
         records_evaluated,
         predictions_written,
+        review_written,
     })
 }

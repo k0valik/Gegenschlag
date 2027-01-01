@@ -15,6 +15,8 @@ use super::predictions::{
     EvalPredictorKind, PREDICTION_SCHEMA,
 };
 use super::report::{SelfTestCheck, SelfTestSummary};
+use super::review::{build_round_review, ReviewPlayerStatus};
+use super::vision_prepass::{combine_prepass, killfeed_prepass, scoreboard_prepass};
 use crate::core::calibration::EconomyModel;
 use crate::core::economy_estimation::estimates::{
     CategoricalEstimate, EstimateBasis, NumericEstimate, TAG_PLAYER_BUY, TAG_TEAM_BUY,
@@ -49,6 +51,11 @@ pub fn run_self_test() -> SelfTestSummary {
             check_leave_out_subtraction,
         ),
         ("contract_record_roundtrip", check_record_roundtrip),
+        ("semantic_review_records", check_semantic_review),
+        (
+            "vision_prepass_ocr_free_helpers",
+            check_vision_prepass_helpers,
+        ),
     ];
     for (name, function) in definitions {
         match function() {
@@ -779,6 +786,127 @@ fn check_record_roundtrip() -> Result<String, String> {
         return Err("prediction record JSON round-trip mismatch".into());
     }
     Ok("prediction record serializes/deserializes deterministically".into())
+}
+
+fn check_semantic_review() -> Result<String, String> {
+    let doc = mini_doc();
+    let round = &doc.rounds[0];
+    let model = EconomyModel::builtin();
+    let team_metrics = BTreeMap::from([
+        ("preBuyMoney".to_string(), metric(2000.0, 1800.0, 2200.0)),
+        ("postBuyMoney".to_string(), metric(400.0, 300.0, 600.0)),
+        ("spent".to_string(), metric(1600.0, 1500.0, 1700.0)),
+        ("equipValue".to_string(), metric(1500.0, 1400.0, 1600.0)),
+    ]);
+    let unified = unified_estimate(
+        Side::CT,
+        1,
+        0,
+        team_metrics.clone(),
+        tag_estimate("half", &[("half", 0.8), ("full", 0.2)]),
+        posture("could_buy", &[("could_buy", 0.8), ("unknown", 0.2)], false),
+        vec![player_row(
+            "p1",
+            Side::CT,
+            team_metrics,
+            tag_estimate("half", &[("half", 0.8), ("full", 0.2)]),
+            posture("could_buy", &[("could_buy", 0.8), ("unknown", 0.2)], false),
+        )],
+    );
+    let record = record_for(unified);
+    let review = build_round_review(&record, &doc, round, &model, 5)?;
+    if review.schema != super::review::REVIEW_SCHEMA {
+        return Err("review record schema mismatch".into());
+    }
+    let post = review
+        .team
+        .metric_deltas
+        .get("postBuyMoney")
+        .ok_or("review omitted team postBuyMoney comparison")?;
+    if post.delta != Some(-100.0) || post.band_covered != Some(true) {
+        return Err(format!("unexpected team postBuy comparison: {post:?}"));
+    }
+    if review.players.len() != 1 || review.players[0].status != ReviewPlayerStatus::Matched {
+        return Err(format!(
+            "unexpected player review rows: {:?}",
+            review.players
+        ));
+    }
+    let end_cash = review.players[0]
+        .truth
+        .as_ref()
+        .and_then(|truth| truth.metrics.get("roundEndCash"))
+        .ok_or("review omitted player roundEndCash truth")?;
+    if end_cash.basis.as_deref() != Some("rule_derived") {
+        return Err(format!(
+            "unexpected end-cash truth basis: {:?}",
+            end_cash.basis
+        ));
+    }
+    if !review.severity_score.is_finite() || review.severity_score <= 0.0 {
+        return Err(format!(
+            "invalid review severity score: {}",
+            review.severity_score
+        ));
+    }
+    let json = serde_json::to_string(&review).map_err(|err| err.to_string())?;
+    let parsed: super::review::RoundReviewRecord =
+        serde_json::from_str(&json).map_err(|err| err.to_string())?;
+    if parsed != review {
+        return Err("review record JSON round-trip mismatch".into());
+    }
+    Ok(format!(
+        "review record deterministic; {} player row(s), severity={:.1}",
+        review.players.len(),
+        review.severity_score
+    ))
+}
+
+fn check_vision_prepass_helpers() -> Result<String, String> {
+    use crate::core::vision::killfeed_detector::DetectorImage;
+    use crate::core::vision::killfeed_pipeline::PipelineConfig;
+    use crate::core::vision::scoreboard_detector::{
+        ScoreboardDetectorConfig, ScoreboardImage, ScoreboardInputKind,
+    };
+
+    let killfeed_image =
+        DetectorImage::rgb(409, 184, vec![100; 409 * 184 * 3]).map_err(|err| err.to_string())?;
+    let killfeed = killfeed_prepass(&killfeed_image, &[], (0, 0), &PipelineConfig::default())?;
+    if killfeed.row_count != killfeed.rows.len()
+        || !killfeed.semantics.assister_is_not_killer
+        || killfeed.semantics.economy_inferred
+        || killfeed.semantics.assists_pay_kill_reward
+    {
+        return Err("unexpected killfeed prepass summary semantics".into());
+    }
+    let scoreboard_image = ScoreboardImage::rgb_from_fn(640, 360, |_, _| (18, 18, 20))
+        .map_err(|err| err.to_string())?;
+    let scoreboard = scoreboard_prepass(
+        &scoreboard_image,
+        ScoreboardInputKind::FullFrame,
+        (0, 0),
+        &ScoreboardDetectorConfig::default(),
+    )?;
+    if !scoreboard.presence_score.is_finite() {
+        return Err("scoreboard prepass returned non-finite score".into());
+    }
+    let combined = combine_prepass(Some(killfeed), Some(scoreboard), Vec::new());
+    if !combined.note.contains("no OCR") {
+        return Err("vision prepass summary missing explicit no-OCR note".into());
+    }
+    Ok(format!(
+        "deterministic vision prepass helpers ran without OCR: killfeed rows={}, scoreboard score={:.3}",
+        combined
+            .killfeed
+            .as_ref()
+            .map(|k| k.row_count)
+            .unwrap_or(0),
+        combined
+            .scoreboard
+            .as_ref()
+            .map(|s| s.presence_score)
+            .unwrap_or(0.0)
+    ))
 }
 
 fn check_joint_predictor_pipeline() -> Result<String, String> {

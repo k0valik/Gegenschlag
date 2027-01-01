@@ -93,6 +93,13 @@ are consolidated here so the current backlog lives in one place.
       aggregate-only calibration fixture. Remaining: full-corpus/LODO validation + fixture refit,
       vision/OCR calibrated likelihoods/live bridge, optional joint smoothing/joint-sample forecast
       propagation, short-handed/bot roster-rule calibration, rollout gates.
+- [x] Lightweight unified economy semantic review harness (2027-01-02): `unified-economy-eval
+      --review-out <dir>` streams per-demo/round/side/regime team+player estimates side-by-side demo
+      truth (`rounds.jsonl`) plus deterministic top-discrepancy `review.md` for agent/human semantic
+      inspection (no training/validation gate); added OCR-free deterministic vision prepass seam
+      (`killfeed_prepass`/`scoreboard_prepass`/`combine_prepass`) and optional `visionPrepass` review
+      evidence slot for future OBS/OCR lanes without triggering OCR. Remaining: fold real archived
+      GSI/OBS/OCR observations and deterministic frame adapters into the same lane.
 
 ## Economy live GSI capture / persistence
 
