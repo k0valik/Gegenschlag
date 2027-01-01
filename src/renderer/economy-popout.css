@@ -752,3 +752,36 @@ select {
 .pop-match-item b {
   font-size: 12px;
 }
+
+/* Unified economy scoreboard (ADR-010) */
+.pop-unified .pop-unified-team + .pop-unified-team {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.18);
+}
+.pop-unified-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 5px;
+}
+.pop-unified-row {
+  display: grid;
+  grid-template-columns: minmax(80px, 1.1fr) minmax(120px, 1.5fr);
+  gap: 2px 8px;
+  align-items: center;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.35);
+  font-size: 11px;
+}
+.pop-unified-row .pop-chip,
+.pop-unified-row .pop-note {
+  grid-column: 1 / -1;
+}
+.pop-unified-row.is-unresolved,
+.pop-unified-row.is-unknown-slot {
+  opacity: 0.86;
+  border: 1px dashed rgba(148, 163, 184, 0.28);
+}

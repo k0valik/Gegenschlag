@@ -1739,7 +1739,10 @@ Slice 5 additive snapshot fields (tolerant readers may omit; omitted when empty/
   active round are compiled into causal evidence factors (victim save
   constraint, separate assisters, kill reward attribution) and attached as
   diagnostics/unknowns/conflicts; they do not mutate deterministic bands yet.
-  Omitted when no unified estimate could be assembled.
+  Omitted when no unified estimate could be assembled. The Economy companion
+  and compact pop-out render this field as a provisional scoreboard (one row
+  per player plus explicit unknown roster slots, team posture, ranges,
+  confidence and identity status); the developer panel retains raw details.
 - `economyForecasts`: `[EconomyForecast]` causal scenario/expected forecasts
   for own/enemy teams (see `economy.forecast` shape).
 - `economyObservations`: `ObservationSummary` (rounds/batches/conflicts/

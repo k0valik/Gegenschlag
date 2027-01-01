@@ -611,6 +611,7 @@ const EconomyShapeSnapshot = (() => {
     const suggestions = shapeSuggestions(raw.suggestions);
     const enemyEstimates = shapeEnemyEstimates(raw.enemyEstimates);
     const economyEstimates = Foundation.shapeEconomicsList ? Foundation.shapeEconomicsList(raw.economyEstimates) : [];
+    const economyUnified = Foundation.shapeUnifiedList ? Foundation.shapeUnifiedList(raw.economyUnified) : [];
     const economyForecasts = Foundation.shapeForecastsList ? Foundation.shapeForecastsList(raw.economyForecasts) : [];
     const economyObservations = Foundation.shapeObservationSummary ? Foundation.shapeObservationSummary(raw.economyObservations) : null;
     const economyAdaptive = Foundation.shapeAdaptivePolicy ? Foundation.shapeAdaptivePolicy(raw.economyAdaptive) : null;
@@ -671,6 +672,7 @@ const EconomyShapeSnapshot = (() => {
       enemyEstimates,
       enemyEconomy: legacyEnemyEconomy,
       economyEstimates,
+      economyUnified,
       economyForecasts,
       economyObservations,
       economyAdaptive,

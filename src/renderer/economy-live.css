@@ -1870,3 +1870,63 @@
 .econ-plan-notes {
   margin-top: 8px;
 }
+
+/* Unified economy scoreboard (ADR-010) */
+.econ-unified-card {
+  margin-top: 10px;
+}
+.econ-unified-team + .econ-unified-team {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(148, 163, 184, 0.18);
+}
+.econ-unified-team-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  margin-bottom: 6px;
+}
+.econ-unified-table {
+  display: grid;
+  gap: 2px;
+  overflow-x: auto;
+}
+.econ-unified-row {
+  display: grid;
+  grid-template-columns: minmax(130px, 1.4fr) minmax(120px, 1.2fr) minmax(120px, 1.2fr) minmax(90px, 0.8fr) minmax(80px, 0.7fr);
+  gap: 8px;
+  align-items: center;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.35);
+  font-size: 12px;
+}
+.econ-unified-head-row {
+  background: transparent;
+  color: #94a3b8;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.econ-unified-player {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.econ-unified-row.is-unresolved,
+.econ-unified-row.is-unknown-slot {
+  opacity: 0.86;
+  border: 1px dashed rgba(148, 163, 184, 0.28);
+}
+.econ-unified-row.is-unknown-slot {
+  background: transparent;
+}
+@media (max-width: 760px) {
+  .econ-unified-row {
+    grid-template-columns: minmax(110px, 1.3fr) repeat(4, minmax(80px, 1fr));
+  }
+}

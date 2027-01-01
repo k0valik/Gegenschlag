@@ -2414,6 +2414,124 @@ test('economy-live compact pop-out shows OBS status pill from capture status wit
   assert.ok(currentText().includes('OBS n/a'));
 });
 
+function sampleUnifiedEstimate({ side = 'T', posture = 'has_to_force' } = {}) {
+  const toneDistribution = {
+    could_buy: 0.2,
+    has_to_force: 0.55,
+    cannot_buy: 0.15,
+    unknown: 0.1
+  };
+  const playerPosture = {
+    distribution: { could_buy: 0.7, has_to_force: 0.2, cannot_buy: 0.05, unknown: 0.05 },
+    dominant: 'could_buy',
+    confidence: 0.7,
+    abstained: false,
+    policyVersion: 'unified-band-policy-baseline-2025.12.1'
+  };
+  return {
+    round: 5,
+    side,
+    phase: 'freeze_end',
+    team: {
+      side,
+      metrics: {
+        postBuyMoney: { point: 4200, low: 2500, high: 6000, source: 'inferred', confidence: 'low', basis: 'calibrated_prior' },
+        equipValue: { point: 5600, low: 3200, high: 7600, source: 'inferred', confidence: 'low', basis: 'calibrated_prior' },
+        spent: { point: 6000, low: 3000, high: 9000, source: 'inferred', confidence: 'low', basis: 'calibrated_prior' }
+      },
+      tags: {},
+      posture: {
+        distribution: toneDistribution,
+        dominant: posture,
+        confidence: posture === 'has_to_force' ? 0.55 : 0.65,
+        abstained: false,
+        policyVersion: 'unified-band-policy-baseline-2025.12.1'
+      },
+      source: 'inferred',
+      confidence: 'low',
+      basis: 'calibrated_prior',
+      assumptions: [],
+      unknowns: []
+    },
+    players: [
+      {
+        slot: 0,
+        playerId: '76561198000000001',
+        name: 'You',
+        side,
+        identified: true,
+        identityConfidence: 'high',
+        metrics: {
+          postBuyMoney: { point: 2450, low: 2450, high: 2450, source: 'gsi', confidence: 'high', basis: 'direct_observation' },
+          equipValue: { point: 3100, low: 3100, high: 3100, source: 'gsi', confidence: 'high', basis: 'direct_observation' }
+        },
+        tags: {},
+        posture: playerPosture,
+        source: 'gsi',
+        confidence: 'high',
+        basis: 'direct_observation',
+        assumptions: [],
+        unknowns: []
+      },
+      {
+        slot: 1,
+        name: 'Provisional T',
+        side,
+        identified: false,
+        identityConfidence: 'unknown',
+        metrics: {
+          postBuyMoney: { point: null, low: 500, high: 2500, source: 'inferred', confidence: 'low', basis: 'calibrated_prior' },
+          equipValue: { point: null, low: 800, high: 3200, source: 'inferred', confidence: 'low', basis: 'calibrated_prior' }
+        },
+        tags: {},
+        posture: {
+          distribution: { could_buy: 0.25, has_to_force: 0.3, cannot_buy: 0.25, unknown: 0.2 },
+          dominant: 'unknown',
+          confidence: 0.3,
+          abstained: true,
+          policyVersion: 'unified-band-policy-baseline-2025.12.1'
+        },
+        source: 'inferred',
+        confidence: 'low',
+        basis: 'calibrated_prior',
+        assumptions: ['identity unresolved'],
+        unknowns: [{ path: 'players[1].identity', reason: 'unresolved slot' }]
+      }
+    ],
+    unknownSlots: 3,
+    evidence: { sources: ['gsi', 'public', 'kill_evidence'] },
+    assumptions: ['bands are provisional'],
+    unknowns: [{ path: 'team.unknownSlots', reason: '3 unknown slots' }],
+    confidence: 'low',
+    coverage: {
+      rosterSize: 5,
+      knownPlayers: 2,
+      unknownSlots: 3,
+      resolvedIdentityPlayers: 1,
+      unresolvedIdentityPlayers: 1,
+      hasTeamEstimate: true,
+      hasPlayerEstimates: true,
+      evidenceSources: ['gsi', 'public'],
+      directFactCount: 1
+    },
+    versions: {
+      contractVersion: 'unified-economy-contract-v1',
+      estimatorVersion: 'unified-economy-baseline-2025.12.1',
+      bandPolicyVersion: 'unified-band-policy-baseline-2025.12.1',
+      rulesetVersion: 'cs2-2025.12',
+      priceTableVersion: 'prices-2025.12',
+      inputStrategyIds: ['unified-expert-mixture']
+    },
+    method: 'deterministic_context_weighted_expert_mixture',
+    diagnostics: {
+      conflicts: [],
+      constraintsApplied: ['applied direct observation'],
+      unknownSlotMetrics: { postBuyMoney: { point: null, low: null, high: null } },
+      notes: ['kill evidence factors: 1 claim(s), 1 resolved victim death(s)']
+    }
+  };
+}
+
 function foundationSnapshot(extra = {}) {
   return {
     ...sampleSnapshot(),
@@ -2454,6 +2572,10 @@ function foundationSnapshot(extra = {}) {
       ...estimate,
       resolved: { ...estimate.resolved, side: estimate.resolved.side || 'T' }
     })),
+    economyUnified: [
+      sampleUnifiedEstimate({ side: 'T', posture: 'has_to_force' }),
+      sampleUnifiedEstimate({ side: 'CT', posture: 'could_buy' })
+    ],
     economyForecasts: slice5Forecast.forecasts,
     economyObservations: slice5Observe.summary,
     economyAdaptive: slice5Observe.adaptivePolicy,
@@ -2513,6 +2635,39 @@ test('EconomyShape shapes slice 5 foundation estimates/forecasts/observations/ad
   // Legacy slices remain shaped unchanged.
   assert.ok(shaped.suggestions.length >= 1);
   assert.ok(shaped.ledger.length >= 1);
+
+  assert.equal(shaped.economyUnified.length, 2);
+  const unified = shaped.economyUnified.find(item => item.side === 'T');
+  assert.equal(unified.team.posture.dominant, 'has_to_force');
+  assert.equal(unified.team.posture.label, 'Must force');
+  assert.equal(unified.team.posture.distribution[0].key, 'has_to_force');
+  assert.equal(unified.players.length, 2);
+  assert.equal(unified.players[0].label, 'You');
+  assert.equal(unified.players[0].posture.dominant, 'could_buy');
+  assert.equal(unified.players[1].identified, false);
+  assert.equal(unified.unknownSlots, 3);
+  assert.equal(unified.versions.contractVersion, 'unified-economy-contract-v1');
+  assert.equal(unified.diagnostics.constraintsApplied.length, 1);
+  assert.ok(unified.diagnostics.notes[0].includes('kill evidence factors'));
+
+  const unifiedView = EconomyShape.buildCompanionView({
+    shaped,
+    status: foundationStatus(),
+    plan: planTwoDrop,
+    now: NOW
+  });
+  assert.equal(unifiedView.unified.available, true);
+  assert.equal(unifiedView.unified.teams.length, 2);
+  assert.equal(unifiedView.unified.teams[0].side, 'T');
+  assert.equal(unifiedView.unified.teams[0].relation, 'Own team');
+  assert.equal(unifiedView.unified.teams[0].readiness, 'Must force');
+  assert.equal(unifiedView.unified.teams[0].players[0].label, 'You');
+  assert.equal(unifiedView.unified.teams[0].players[0].money.valueText, '$2,450');
+  assert.equal(unifiedView.unified.teams[0].players[1].identified, false);
+  assert.equal(unifiedView.unified.teams[0].players[1].identityLabel, 'Provisional identity');
+  assert.equal(unifiedView.unified.teams[0].players[1].money.rangeText, '$500 – $2,500');
+  assert.equal(unifiedView.unified.teams[0].unknownSlots, 3);
+  assert.equal(unifiedView.unified.teams[0].hasUnknownSlots, true);
 
   const strategy = EconomyShape.shapeStrategyResult(slice5Strategy);
   assert.equal(strategy.defaultEstimator, 'generic-rules');
@@ -2660,6 +2815,10 @@ test('EconomyLive renders slice 5 foundation cards and drives estimate/forecast/
     'Post-match smoothing (non-causal)',
     'Non-causal offline refinement preview',
     'Adaptive strategy, overlay & observations',
+    'Estimated team & player economy',
+    'Provisional bands',
+    'Unknown roster slots (3)',
+    'Provisional identity',
     'Adaptive policy',
     'Observation ledger status',
     'Online behavior overlay',
@@ -3018,6 +3177,28 @@ test('economy-live compact pop-out surfaces calibrated forecast metadata without
     'Default scenario probabilities are speculative'
   ]) {
     assert.equal(text.includes(omitted), false, `compact popout omits scenario dump "${omitted}"`);
+  }
+});
+
+test('economy-live compact pop-out shows unified scoreboard bands, rows and unknown slots', async () => {
+  const snapshot = foundationSnapshot();
+  const api = {
+    status: async () => foundationStatus(),
+    start: async () => foundationStatus(),
+    getState: async () => snapshot,
+    popoutState: async () => ({ open: true, alwaysOnTop: true, bounds: null }),
+    onUpdate: () => {},
+    onPopoutState: () => {}
+  };
+  const { ui, text: currentText } = loadPopoutUi({ api });
+  ui.init();
+  await flushAsync(8);
+  const text = currentText();
+  for (const expected of ['Estimated scoreboard', 'Own team', 'You', 'Must force', 'Unknown slots (3)', 'Provisional identity']) {
+    assert.ok(text.includes(expected), `unified popout contains "${expected}"`);
+  }
+  for (const omitted of ['Unified scoreboard diagnostics', 'Foundation estimates', 'OBS capture']) {
+    assert.equal(text.includes(omitted), false, `compact popout omits "${omitted}"`);
   }
 });
 

@@ -667,6 +667,165 @@ const EconomyShapeFoundation = (() => {
     };
   }
 
+  const POSTURE_LABELS = {
+    could_buy: 'Can buy',
+    has_to_force: 'Must force',
+    cannot_buy: 'Cannot buy',
+    unknown: 'Unknown'
+  };
+  const POSTURE_TONES = {
+    could_buy: 'good',
+    has_to_force: 'warn',
+    cannot_buy: 'bad',
+    unknown: 'muted'
+  };
+
+  function normalizePostureLabel(value) {
+    const raw = cleanString(value, 40).toLowerCase();
+    if (raw === 'could_buy' || raw === 'couldbuy') return 'could_buy';
+    if (raw === 'has_to_force' || raw === 'hastoforce' || raw === 'force') return 'has_to_force';
+    if (raw === 'cannot_buy' || raw === 'cannotbuy' || raw === 'eco') return 'cannot_buy';
+    return 'unknown';
+  }
+
+  function shapePostureBand(raw) {
+    const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const distribution = [];
+    if (src.distribution && typeof src.distribution === 'object' && !Array.isArray(src.distribution)) {
+      for (const [key, rawValue] of Object.entries(src.distribution)) {
+        const value = pickNumber(rawValue);
+        if (value === null) continue;
+        const labelKey = normalizePostureLabel(key);
+        distribution.push({
+          key: labelKey,
+          label: POSTURE_LABELS[labelKey],
+          value,
+          percent: Math.round(value * 1000) / 10
+        });
+      }
+      distribution.sort((a, b) => b.value - a.value);
+    }
+    const dominant = normalizePostureLabel(src.dominant || distribution[0]?.key);
+    return {
+      dominant,
+      label: POSTURE_LABELS[dominant],
+      tone: POSTURE_TONES[dominant],
+      distribution,
+      confidence: pickNumber(src.confidence),
+      abstained: src.abstained === true,
+      policyVersion: cleanString(src.policyVersion, 100),
+      basisMetric: cleanString(src.basisMetric, 60),
+      assumptions: normalizeAssumptions(src.assumptions, 8)
+    };
+  }
+
+  function shapeUnifiedVersions(raw) {
+    const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    return {
+      contractVersion: cleanString(src.contractVersion, 100),
+      estimatorVersion: cleanString(src.estimatorVersion, 100),
+      bandPolicyVersion: cleanString(src.bandPolicyVersion, 100),
+      rulesetVersion: cleanString(src.rulesetVersion, 60),
+      priceTableVersion: cleanString(src.priceTableVersion, 60),
+      inputStrategyIds: normalizeAssumptions(src.inputStrategyIds, 16)
+    };
+  }
+
+  function shapeUnifiedDiagnostics(raw) {
+    const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const conflicts = Array.isArray(src.conflicts)
+      ? src.conflicts
+          .filter(item => item && typeof item === 'object' && !Array.isArray(item))
+          .map(item => ({
+            path: cleanString(item.path, 100),
+            metric: cleanString(item.metric, 60),
+            kind: cleanString(item.kind, 80),
+            message: cleanString(item.message, 240)
+          }))
+      : [];
+    const constraintsApplied = normalizeAssumptions(src.constraintsApplied, 20);
+    const unknownSlotMetrics = orderedMetricEntries(src.unknownSlotMetrics);
+    const notes = normalizeAssumptions(src.notes, 12);
+    return {
+      conflicts,
+      constraintCount: constraintsApplied.length,
+      constraintsApplied,
+      unknownSlotMetrics,
+      notes
+    };
+  }
+
+  function shapeUnifiedPlayerRow(raw) {
+    const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const player = shapePlayerEstimate(src);
+    return {
+      ...player,
+      identityConfidence: normalizeConfidence(src.identityConfidence),
+      posture: shapePostureBand(src.posture),
+      metricMap: Object.fromEntries(player.metrics.map(metric => [metric.key, metric]))
+    };
+  }
+
+  function shapeUnifiedTeam(raw, fallbackSide = '') {
+    const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const side = normalizeSide(src.side) || normalizeSide(fallbackSide) || cleanString(src.side, 4);
+    const basis = normalizeBasis(src.basis);
+    const assumptions = normalizeAssumptions(src.assumptions, 10);
+    const info = withBasis(buildInfo(src.source || 'unknown', src.confidence || 'unknown', assumptions), basis);
+    return {
+      side,
+      metrics: orderedMetricEntries(src.metrics),
+      tags: orderedTagEntries(src.tags),
+      posture: shapePostureBand(src.posture),
+      source: normalizeSource(src.source),
+      confidence: normalizeConfidence(src.confidence),
+      basis,
+      basisLabel: info.basisLabel,
+      basisDescription: info.basisDescription,
+      assumptions,
+      unknowns: normalizeUnknowns(src.unknowns),
+      info
+    };
+  }
+
+  function shapeUnifiedEstimate(raw) {
+    const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const side = normalizeSide(src.side) || normalizeSide(src.team?.side) || '';
+    const coverageRaw = src.coverage && typeof src.coverage === 'object' && !Array.isArray(src.coverage) ? src.coverage : {};
+    const players = Array.isArray(src.players) ? src.players.map(shapeUnifiedPlayerRow) : [];
+    return {
+      round: pickNumber(src.round),
+      side,
+      phase: cleanString(src.phase, 40),
+      team: shapeUnifiedTeam(src.team, side),
+      players,
+      unknownSlots: pickNumber(src.unknownSlots) ?? 0,
+      evidence: shapeEvidence(src.evidence),
+      assumptions: normalizeAssumptions(src.assumptions, 12),
+      unknowns: normalizeUnknowns(src.unknowns),
+      confidence: normalizeConfidence(src.confidence),
+      coverage: {
+        rosterSize: pickNumber(coverageRaw.rosterSize) ?? 0,
+        knownPlayers: pickNumber(coverageRaw.knownPlayers) ?? players.length,
+        unknownSlots: pickNumber(coverageRaw.unknownSlots) ?? pickNumber(src.unknownSlots) ?? 0,
+        resolvedIdentityPlayers: pickNumber(coverageRaw.resolvedIdentityPlayers) ?? 0,
+        unresolvedIdentityPlayers: pickNumber(coverageRaw.unresolvedIdentityPlayers) ?? 0,
+        hasTeamEstimate: coverageRaw.hasTeamEstimate === true,
+        hasPlayerEstimates: coverageRaw.hasPlayerEstimates === true,
+        evidenceSources: normalizeAssumptions(coverageRaw.evidenceSources, 16),
+        directFactCount: pickNumber(coverageRaw.directFactCount) ?? 0
+      },
+      versions: shapeUnifiedVersions(src.versions),
+      method: cleanString(src.method, 100),
+      diagnostics: shapeUnifiedDiagnostics(src.diagnostics)
+    };
+  }
+
+  function shapeUnifiedList(raw) {
+    if (!Array.isArray(raw)) return [];
+    return raw.map(shapeUnifiedEstimate);
+  }
+
   function shapeEconomicsList(raw) {
     if (!Array.isArray(raw)) return [];
     return raw.map(shapeEstimate);
@@ -1266,6 +1425,16 @@ const EconomyShapeFoundation = (() => {
     shapeForecastResult,
     classifyForecastBranch,
     buildSixClassOutcome,
+    POSTURE_LABELS,
+    POSTURE_TONES,
+    normalizePostureLabel,
+    shapePostureBand,
+    shapeUnifiedVersions,
+    shapeUnifiedDiagnostics,
+    shapeUnifiedPlayerRow,
+    shapeUnifiedTeam,
+    shapeUnifiedEstimate,
+    shapeUnifiedList,
     shapeEconomicsList,
     shapeForecastsList,
     shapeObservationSummary,

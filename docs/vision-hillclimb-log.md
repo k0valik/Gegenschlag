@@ -713,14 +713,16 @@ thin composition roots for these stage dumps once OCR is available.
 - **Visions runtime follow-ups:** full 227-row combined Stage 1→2 CLI parity (only local
   11-row smoke done), temporal state loop, capture/ROI resolution/scale calibration, provider
   cache-key lookup/general cache-format support; no production UI/engine wiring yet.
-- **Economy unified follow-ups:** section 1 groundwork landed (see change log): deterministic
-  context-weighted expert mixture replaces hard `AdaptivePolicy` default selection, unified
-  team+player contract is emitted as `economyUnified` snapshots, and active-round ledger kill
-  evidence is compiled into unified diagnostics. Remaining: wire compiled kill factors into
-  joint/band posterior (still diagnostics only); scoreboard snapshot/bracket constraints and
-  UI scoreboard rendering; shadow/opt-in rollout decisions; full offline mixture/band
-  calibration and validation; existing estimators/fixtures remain provisional (not ground
-  truth); ADR-010/plan 15 are authoritative.
+- **Economy unified follow-ups:** section 1 groundwork and section 2 companion scoreboard UI
+  landed (see change log): deterministic context-weighted expert mixture replaces hard
+  `AdaptivePolicy` default selection, unified team+player contract is emitted as
+  `economyUnified` snapshots, active-round ledger kill evidence is compiled into unified
+  diagnostics, and the main Economy page + compact pop-out render provisional scoreboard rows
+  with ranges/posture/confidence/identity status/explicit unknown slots. Remaining: wire
+  compiled kill factors into joint/band posterior (still diagnostics only); scoreboard
+  snapshot/bracket constraints and joint particle/factor-graph core; shadow/opt-in rollout
+  decisions; full offline mixture/band calibration and validation; existing estimators/fixtures
+  remain provisional (not ground truth); ADR-010/plan 15 are authoritative.
 - **Production artifact rule:** normal live sidecar must process in memory and not create
   JSONL/debug trees; only explicit opt-in local bounded debug/eval outputs.
 - **Security/provenance follow-ups before distribution:** upstream model URLs/notices, model
@@ -782,3 +784,10 @@ strategy requests unchanged); added `economyUnified` scoreboard contract to snap
 blended team/player experts + direct/ledger observations + rules; compiled active-round
 ledger kill evidence into unified diagnostics; added core/runtime targeted tests.
 Validation and iteration on the unified bands/evidence posterior/UI remain separate.
+- 2027-01-01: unified economy section 2 (companion scoreboard UI): shaped
+`economyUnified` in snapshot normalization, added shared companion scoreboard view model
+(team ordering, readable posture, money/gear/spend ranges, player rows, provisional identity,
+explicit unknown slots), rendered it on the main Economy page and compact always-on-top
+pop-out with matching CSS, included unified summary in live-signature refresh deduping, and
+added renderer/popout tests. Still provisional bands/diagnostics-only evidence; no
+calibration/evaluation run.

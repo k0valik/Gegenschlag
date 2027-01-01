@@ -302,6 +302,7 @@ const EconomyPopoutUI = (() => {
         projections: { scenarioCards: [] },
         estimates: { items: [], source: 'none' },
         forecast: { item: null },
+        unified: { available: false, teams: [], round: null },
         context: { notes: [] },
         state: { state: 'loading', title: 'Connecting…', detail: '' }
       };
@@ -402,6 +403,57 @@ const EconomyPopoutUI = (() => {
     );
   }
 
+  function renderUnifiedScoreboard(unified) {
+    if (!unified?.available || !unified.teams?.length) return null;
+    return el(
+      'section',
+      { class: 'pop-card pop-unified', 'data-econ-popout-decision': 'unified' },
+      el('h2', {}, 'Estimated scoreboard', el('span', { class: 'pop-chip' }, 'Bands')),
+      ...unified.teams.map(team => {
+        const rows = (team.players || []).map(player =>
+          el(
+            'div',
+            { class: `pop-unified-row${player.identified ? '' : ' is-unresolved'}` },
+            el('b', {}, player.label),
+            el(
+              'span',
+              {},
+              `${player.money?.hasRange ? player.money.rangeText : player.money?.valueText || 'Unknown'} cash · ${
+                player.equip?.hasRange ? player.equip.rangeText : player.equip?.valueText || 'Unknown'
+              } gear`
+            ),
+            el('span', { class: `pop-chip tone-${player.tone}` }, player.readiness),
+            el(
+              'span',
+              { class: 'pop-note' },
+              `${player.confidenceLabel}${player.identified ? '' : ` · ${player.identityLabel || 'Provisional identity'}`}`
+            )
+          )
+        );
+        return el(
+          'div',
+          { class: 'pop-unified-team' },
+          el(
+            'div',
+            { class: 'pop-unified-head' },
+            el('b', {}, team.relation),
+            el('span', { class: `pop-chip tone-${team.tone}` }, team.readiness),
+            el('span', { class: 'pop-chip' }, `${team.knownPlayers}/${team.rosterSize || team.knownPlayers + team.unknownSlots} known`)
+          ),
+          ...rows,
+          team.unknownSlots > 0
+            ? el(
+                'div',
+                { class: 'pop-unified-row is-unknown-slot' },
+                el('b', {}, `Unknown slots (${team.unknownSlots})`),
+                el('span', {}, 'Unknown band')
+              )
+            : null
+        );
+      })
+    );
+  }
+
   function renderCompanionBody(view) {
     if (view.state.state !== 'ready' || !view.match) {
       return [
@@ -431,6 +483,8 @@ const EconomyPopoutUI = (() => {
     );
     children.push(renderDecisionCard('enemy', view.enemy));
     children.push(renderDecisionCard('own', view.own));
+    const unifiedNode = renderUnifiedScoreboard(view.unified);
+    if (unifiedNode) children.push(unifiedNode);
     if (view.own.donations?.length || view.own.secondDropNote) {
       children.push(
         el(

@@ -441,6 +441,109 @@ const EconomyLiveSections = (() => {
       );
     }
 
+    function unifiedScoreboardCard(view) {
+      const unified = view?.unified || null;
+      if (!unified?.available || !unified.teams?.length) return null;
+      const teams = unified.teams.map(team => {
+        const postureChip = h(
+          'span',
+          { class: `econ-meta-chip tone-${team.tone}` },
+          `${team.readiness}${team.posture?.confidence !== null && team.posture?.confidence !== undefined ? ` ${Math.round(team.posture.confidence * 100)}%` : ''}`
+        );
+        const summaryChips = [
+          h(
+            'span',
+            { class: 'econ-meta-chip' },
+            `Cash ${team.money?.hasRange ? team.money.rangeText : team.money?.valueText || 'Unknown'}`
+          ),
+          h(
+            'span',
+            { class: 'econ-meta-chip' },
+            `Gear ${team.equip?.hasRange ? team.equip.rangeText : team.equip?.valueText || 'Unknown'}`
+          ),
+          team.spend?.point !== null && team.spend?.point !== undefined
+            ? h('span', { class: 'econ-meta-chip' }, `Spend ${team.spend.hasRange ? team.spend.rangeText : team.spend.valueText}`)
+            : null,
+          h('span', { class: 'econ-meta-chip' }, `${team.knownPlayers}/${team.rosterSize || team.knownPlayers + team.unknownSlots} known`)
+        ].filter(Boolean);
+        const headRow = h(
+          'div',
+          { class: 'econ-unified-row econ-unified-head-row' },
+          h('span', {}, 'Player'),
+          h('span', {}, 'Cash band'),
+          h('span', {}, 'Gear band'),
+          h('span', {}, 'Readiness'),
+          h('span', {}, 'Confidence')
+        );
+        const rows = team.players.map(player =>
+          h(
+            'div',
+            { class: `econ-unified-row${player.identified ? '' : ' is-unresolved'}`, 'data-econ-unified-player': player.key },
+            h(
+              'span',
+              { class: 'econ-unified-player' },
+              h('b', {}, player.label),
+              player.identified ? null : h('span', { class: 'econ-meta-chip tone-warn' }, player.identityLabel || 'Provisional identity'),
+              player.slot !== null && player.slot !== undefined ? h('span', { class: 'hint' }, `slot ${player.slot}`) : null
+            ),
+            h('span', {}, player.money?.hasRange ? player.money.rangeText : player.money?.valueText || 'Unknown'),
+            h('span', {}, player.equip?.hasRange ? player.equip.rangeText : player.equip?.valueText || 'Unknown'),
+            h('span', { class: `tone-${player.tone}` }, player.readiness),
+            h('span', {}, player.confidenceLabel)
+          )
+        );
+        const unknownRow =
+          team.unknownSlots > 0
+            ? h(
+                'div',
+                { class: 'econ-unified-row is-unknown-slot', 'data-econ-unified-unknown': String(team.unknownSlots) },
+                h(
+                  'span',
+                  { class: 'econ-unified-player' },
+                  h('b', {}, `Unknown roster slot${team.unknownSlots === 1 ? '' : 's'} (${team.unknownSlots})`)
+                ),
+                h('span', {}, 'Unknown'),
+                h('span', {}, 'Unknown'),
+                h('span', { class: 'tone-muted' }, 'Unknown'),
+                h('span', {}, 'Unknown')
+              )
+            : null;
+        return h(
+          'div',
+          { class: 'econ-unified-team', 'data-econ-unified-team': team.side || team.relation },
+          h(
+            'div',
+            { class: 'econ-unified-team-head' },
+            h('div', {}, h('b', {}, team.relation), h('span', { class: 'econ-session-meta' }, team.sideLabel), postureChip),
+            h('div', { class: 'econ-decision-meta' }, ...summaryChips)
+          ),
+          h('div', { class: 'econ-unified-table' }, headRow, ...rows, unknownRow),
+          team.notes?.length ? h('div', { class: 'hint' }, team.notes[0]) : null
+        );
+      });
+      return h(
+        'section',
+        { class: 'card econ-card econ-unified-card', 'data-econ-companion': 'unified' },
+        h(
+          'div',
+          { class: 'econ-card-head' },
+          h('h3', {}, 'Estimated team & player economy'),
+          h('span', { class: 'econ-meta-chip' }, 'Provisional bands'),
+          pickNumberOrNull(unified.round) !== null ? h('span', { class: 'econ-meta-chip' }, `R${unified.round}`) : null
+        ),
+        h(
+          'div',
+          { class: 'hint' },
+          'Unified scoreboard estimate from blended experts, deterministic rules, direct observations and compiled causal evidence. Unknown players remain explicit; bands are not exact balances.'
+        ),
+        ...teams
+      );
+    }
+
+    function pickNumberOrNull(value) {
+      return value === null || value === undefined || value === '' ? null : Number.isFinite(Number(value)) ? Number(value) : null;
+    }
+
     function localSummaryCard(st) {
       const shaped = st.shaped;
       if (!shaped) return null;
@@ -1471,6 +1574,7 @@ const EconomyLiveSections = (() => {
         projections: { scenarioCards: [] },
         estimates: { items: [], source: 'none' },
         forecast: { item: null },
+        unified: { available: false, teams: [], round: null },
         context: { notes: [] },
         statusPills: [],
         state: { state: 'loading', title: 'Connecting to the Economy sidecar…', detail: '' }
@@ -1486,6 +1590,7 @@ const EconomyLiveSections = (() => {
           ? h('div', { class: 'info-box econ-loading' }, spinner(16), ' Connecting to the Economy sidecar…')
           : null,
         companionHero(st, viewCompanion),
+        viewCompanion.state?.state === 'ready' && viewCompanion.match ? unifiedScoreboardCard(viewCompanion) : null,
         viewCompanion.state?.state === 'ready' && viewCompanion.match
           ? h(
               'div',

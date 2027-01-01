@@ -11,6 +11,7 @@ const EconomyShapeCompanion = (() => {
     cleanString,
     pickNumber,
     normalizeAssumptions,
+    normalizeConfidence,
     normalizeSide,
     normalizeBuyTag,
     normalizeWeaponList,
@@ -545,6 +546,117 @@ const EconomyShapeCompanion = (() => {
     return {
       source,
       item: ordered.length ? shapeForecastSummary(ordered[0]) : null
+    };
+  }
+
+  function metricDisplay(metrics, preferredKeys = []) {
+    const list = Array.isArray(metrics) ? metrics : [];
+    for (const key of preferredKeys) {
+      const metric = list.find(item => item.key === key);
+      if (!metric) continue;
+      const point = pickNumber(metric.point);
+      const low = pickNumber(metric.low);
+      const high = pickNumber(metric.high);
+      if (point === null && low === null && high === null) continue;
+      const rangeText = low !== null && high !== null && (low !== high || point === null) ? `${moneyText(low)} – ${moneyText(high)}` : '';
+      return {
+        metric,
+        point,
+        low,
+        high,
+        valueText: point !== null ? moneyText(point) : rangeText || 'Unknown',
+        rangeText,
+        hasRange: !!rangeText
+      };
+    }
+    return { metric: null, point: null, low: null, high: null, valueText: 'Unknown', rangeText: '', hasRange: false };
+  }
+
+  function shapeUnifiedPlayerRow(row) {
+    if (!row || typeof row !== 'object') return null;
+    const side = normalizeSide(row.side);
+    const label = cleanString(row.label, 80) || cleanString(row.name, 80) || cleanString(row.playerId, 80) || 'Player';
+    const posture = row.posture || { dominant: 'unknown', label: 'Unknown', tone: 'muted', confidence: null, abstained: true };
+    const metrics = Array.isArray(row.metrics) ? row.metrics : [];
+    return {
+      key: cleanString(row.playerId, 80) || cleanString(row.name, 80) || `${side || 'player'}:${row.slot ?? label}`,
+      slot: pickNumber(row.slot),
+      playerId: cleanString(row.playerId, 80),
+      name: cleanString(row.name, 80),
+      label,
+      side,
+      identified: row.identified === true,
+      identityConfidence: normalizeConfidence(row.identityConfidence || 'unknown'),
+      identityLabel: row.identified === true ? 'Identified' : 'Provisional identity',
+      sourceLabel: cleanString(row.info?.sourceLabel, 24) || sourceLabel(row.source),
+      confidenceLabel: cleanString(row.info?.confidenceLabel, 24) || confidenceLabel(row.confidence),
+      money: metricDisplay(metrics, ['postBuyMoney', 'preBuyMoney', 'nextRoundPreBuyMoney', 'nextPreBuyMoney']),
+      equip: metricDisplay(metrics, ['equipValue', 'nextRoundEquipValue']),
+      spend: metricDisplay(metrics, ['spent', 'nextRoundSpent']),
+      posture,
+      readiness: posture.label || 'Unknown',
+      tone: posture.tone || 'muted',
+      unknowns: Array.isArray(row.unknowns) ? row.unknowns : [],
+      assumptions: normalizeAssumptions(row.assumptions, 8),
+      metrics
+    };
+  }
+
+  function shapeUnifiedTeam(raw, matchSide) {
+    if (!raw || typeof raw !== 'object') return null;
+    const side = normalizeSide(raw.side) || normalizeSide(raw.team?.side);
+    const relation = matchSide && side ? (side === matchSide ? 'Own team' : 'Enemy team') : side ? `Team ${side}` : 'Team';
+    const team = raw.team && typeof raw.team === 'object' ? raw.team : {};
+    const teamMetrics = Array.isArray(team.metrics) ? team.metrics : [];
+    const posture = team.posture || { dominant: 'unknown', label: 'Unknown', tone: 'muted', confidence: null, abstained: true };
+    const players = (Array.isArray(raw.players) ? raw.players : []).map(shapeUnifiedPlayerRow).filter(Boolean);
+    const coverage = raw.coverage || {};
+    const unknownSlots = pickNumber(raw.unknownSlots) ?? pickNumber(coverage.unknownSlots) ?? 0;
+    const diagnostics = raw.diagnostics || {};
+    return {
+      side,
+      relation,
+      sideLabel: side ? `Team ${side}` : 'Team',
+      round: pickNumber(raw.round),
+      phase: cleanString(raw.phase, 40),
+      posture,
+      readiness: posture.label || 'Unknown',
+      tone: posture.tone || 'muted',
+      confidenceLabel: cleanString(team.info?.confidenceLabel, 24) || confidenceLabel(team.confidence),
+      sourceLabel: cleanString(team.info?.sourceLabel, 24) || sourceLabel(team.source),
+      basisLabel: cleanString(team.basisLabel ?? team.info?.basisLabel, 40) || 'Estimate',
+      money: metricDisplay(teamMetrics, ['postBuyMoney', 'preBuyMoney']),
+      preBuy: metricDisplay(teamMetrics, ['preBuyMoney']),
+      equip: metricDisplay(teamMetrics, ['equipValue']),
+      spend: metricDisplay(teamMetrics, ['spent']),
+      players,
+      unknownSlots,
+      knownPlayers: pickNumber(coverage.knownPlayers) ?? players.length,
+      rosterSize: pickNumber(coverage.rosterSize) ?? 0,
+      hasUnknownSlots: unknownSlots > 0,
+      notes: normalizeAssumptions(diagnostics.notes, 4),
+      conflicts: Array.isArray(diagnostics.conflicts) ? diagnostics.conflicts.slice(0, 4) : [],
+      assumptions: normalizeAssumptions(raw.assumptions, 8),
+      unknowns: Array.isArray(raw.unknowns) ? raw.unknowns : [],
+      versions: raw.versions || {}
+    };
+  }
+
+  function shapeUnifiedScoreboard(shaped) {
+    const list = Array.isArray(shaped?.economyUnified) ? shaped.economyUnified : [];
+    if (!list.length) return { available: false, teams: [], round: null };
+    const matchSide = normalizeSide(shaped?.match?.side);
+    const teams = list
+      .map(item => shapeUnifiedTeam(item, matchSide))
+      .filter(Boolean)
+      .sort((a, b) => {
+        const rank = team => (matchSide && team.side === matchSide ? 0 : 1);
+        return rank(a) - rank(b) || String(a.side).localeCompare(String(b.side));
+      });
+    return {
+      available: teams.length > 0,
+      teams,
+      round: pickNumber(teams[0]?.round)
     };
   }
 
@@ -1314,6 +1426,7 @@ const EconomyShapeCompanion = (() => {
     const projections = deriveProjections(shaped, plan);
     const estimates = shapeEstimatesCollection(shaped, input.foundation);
     const forecast = shapeForecastCollection(shaped, input.foundation);
+    const unified = shapeUnifiedScoreboard(shaped);
     const context = deriveContext(shaped, plan, own, enemy, planState);
     const state = deriveViewState({ status, shaped, planState });
     return {
@@ -1328,6 +1441,7 @@ const EconomyShapeCompanion = (() => {
       projections,
       estimates,
       forecast,
+      unified,
       context,
       state,
       updatedAt: now
@@ -1371,6 +1485,20 @@ const EconomyShapeCompanion = (() => {
       enemyMembers: (enemy.members || []).map(memberKey).join('|'),
       overrides: Array.isArray(shaped.overrides?.active) ? shaped.overrides.active.join(',') : '',
       overridesCount: pickNumber(shaped.overrides?.count) ?? 0,
+      unified: (Array.isArray(shaped.economyUnified) ? shaped.economyUnified : [])
+        .map(team => {
+          const moneyMetric = firstMetric(team.team || {}, ['postBuyMoney', 'preBuyMoney']);
+          return [
+            team.side || '',
+            team.team?.posture?.dominant || '',
+            pickNumber(moneyMetric?.point),
+            pickNumber(moneyMetric?.low),
+            pickNumber(moneyMetric?.high),
+            team.players?.length || 0,
+            team.unknownSlots ?? 0
+          ].join(':');
+        })
+        .join('|'),
       extras: extras || null
     };
     return JSON.stringify(payload);
@@ -1484,6 +1612,9 @@ const EconomyShapeCompanion = (() => {
     ENEMY_CATEGORIES,
     shapePlan,
     buildCompanionView,
+    shapeUnifiedScoreboard,
+    shapeUnifiedTeam,
+    shapeUnifiedPlayerRow,
     deriveEnemyPotentialBuy,
     liveSignature,
     createRefreshScheduler,
