@@ -59,7 +59,9 @@ uploads or network calls are involved.
 OBS capture is not required for economy GSI collection. It is a separate subsystem that must be
 started explicitly from the Economy page after the sidecar is running (it does not auto-start just
 because CS2 is running); captured frames require a working OBS launch/connection and an active GSI
-session.
+session. Planned direction: [ADR-012](adr/EXTENSIBLE-012-opt-in-gsi-driven-obs-capture-lifecycle.md)
+adds an explicit one-time opt-in toggle for live GSI-driven auto-start at match warmup/start and
+lenient auto-stop after gameover, so the app stops recording before the main menu.
 
 ## What is collected automatically
 

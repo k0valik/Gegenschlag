@@ -118,13 +118,15 @@ are consolidated here so the current backlog lives in one place.
       CS2/SDL3/PulseAudio Bluetooth device/profile shutdown deadlock. Optional future A/B: run one
       session with the app fully closed, or avoid Bluetooth profile changes during play / use
       non-BT audio for CS2 if it recurs.
-- [ ] Detect match/game start from GSI and optionally auto-start OBS capture: use GSI
-      session/map/round phase transitions (e.g. warmup/menu -> live match/freezetime, new session)
-      to trigger managed OBS display capture when enabled by the user, and consider matching
-      auto-stop on gameover/menu exit. Keep it explicitly opt-in/configurable for friend installs,
-      respect recording/CS2-ownership conflicts, debounce/avoid duplicate starts across GSI
-      reconnects or session splits, surface clear status/errors, and combine with the in-memory
-      frame/OCR path so unattended capture does not grow disk usage.
+- [ ] Detect match/game start from GSI and optionally auto-start/auto-stop OBS capture per
+      [ADR-012](docs/adr/EXTENSIBLE-012-opt-in-gsi-driven-obs-capture-lifecycle.md): one persistent
+      opt-in toggle (default off), start at supported map/warmup/live match beginning (include
+      warmup; mark mid-match late starts partial), stop after a short lenient gameover grace
+      without requiring frame-exact end correlation, and never keep recording the main menu.
+      Keep it explicitly opt-in/configurable for friend installs, respect recording/CS2-ownership
+      conflicts, debounce/avoid duplicate starts across GSI reconnects/session splits, surface
+      clear status/errors and lifecycle metadata, and combine with the in-memory frame/OCR path so
+      unattended capture does not grow disk usage.
 
 ## Synthetic GSI corpus from demos + economy validation (planned agent pass)
 

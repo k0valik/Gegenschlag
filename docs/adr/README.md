@@ -41,6 +41,8 @@ reach the economy engine without corrupting the deterministic economy ledger.
 | [EXTENSIBLE-009](EXTENSIBLE-009-killfeed-followup-event-lifecycle-economy-and-future-sources.md) | Second-pass residuals: event taxonomy/temporal fields, respawn vs prior-round outcome, economy-rule checklist, optional future sources, privacy/mode guardrails and deferred items |
 | [EXTENSIBLE-010](EXTENSIBLE-010-unified-player-and-team-economy-estimation.md) | Unified team+player economy estimation: contextual-bandit/mixture of existing experts, joint constraints, new causal vision evidence and calibration/bands |
 | [EXTENSIBLE-011](EXTENSIBLE-011-multiframe-killfeed-row-tracker.md) | Multi-frame killfeed row tracker seam: repeated-sighting tracking, OCR fallback/retry, candidate evidence aggregation feeding kill claims |
+| [EXTENSIBLE-012](EXTENSIBLE-012-opt-in-gsi-driven-obs-capture-lifecycle.md) | Opt-in live OBS auto-start/stop from GSI match lifecycle: warmup-inclusive start, lenient gameover grace, no main-menu recording, lifecycle metadata |
+
 
 ## Related notes
 
