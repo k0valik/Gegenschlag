@@ -14,7 +14,8 @@ use super::model::{
 };
 use super::predictions::{
     prepare_record_events, strategy_context_for, BaselineRunner, EvalPredictionRecord,
-    BASELINE_PREDICTOR_PREFIX, PREDICTION_SCHEMA,
+    EvalPredictorKind, BASELINE_PREDICTOR_PREFIX, JOINT_PREDICTOR_LABEL, MIXTURE_PREDICTOR_LABEL,
+    PREDICTION_SCHEMA,
 };
 use super::report::{
     ComparisonSummary, EvalReport, InputsSummary, LeaveOutReport, MetricDelta, MetricsSummary,
@@ -24,7 +25,7 @@ use crate::core::calibration::EconomyModel;
 use crate::core::economy_estimation::strategies::StrategyRegistry;
 use crate::core::economy_estimation::unified::{
     UnifiedAssemblerConfig, UNIFIED_BAND_POLICY_VERSION, UNIFIED_CONTRACT_VERSION,
-    UNIFIED_ESTIMATOR_VERSION,
+    UNIFIED_ESTIMATOR_VERSION, UNIFIED_JOINT_VERSION,
 };
 use crate::core::rules::Side;
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,6 +50,8 @@ pub struct EvalOptions {
     pub regimes: Vec<RegimeSpec>,
     /// Existing registered expert strategy id (baseline mode).
     pub expert: String,
+    /// Predictor pipeline (`baseline`/`unified-mixture`/`unified-joint`).
+    pub predictor_kind: EvalPredictorKind,
     /// Particle count passed to particle experts.
     pub particles: usize,
     /// Optional explicit predictions JSONL input (evaluated instead of baseline).
@@ -597,7 +600,8 @@ pub fn run_evaluation(options: &EvalOptions) -> Result<EvalOutput, String> {
             &context,
             options.expert.clone(),
             options.particles,
-        );
+        )
+        .with_predictor_kind(options.predictor_kind);
         runner.assembler_config = UnifiedAssemblerConfig {
             roster_size: default_roster_size,
             ..Default::default()
@@ -704,7 +708,13 @@ pub fn run_evaluation(options: &EvalOptions) -> Result<EvalOutput, String> {
     let predictor_label = if options.predictions_input.is_some() {
         "external-predictions".to_string()
     } else {
-        format!("{BASELINE_PREDICTOR_PREFIX}:{}", options.expert)
+        match options.predictor_kind {
+            EvalPredictorKind::ExpertBaseline => {
+                format!("{BASELINE_PREDICTOR_PREFIX}:{}", options.expert)
+            }
+            EvalPredictorKind::UnifiedMixture => MIXTURE_PREDICTOR_LABEL.to_string(),
+            EvalPredictorKind::UnifiedJoint => JOINT_PREDICTOR_LABEL.to_string(),
+        }
     };
     let selected_demos: Vec<String> = discovery
         .candidates
@@ -716,10 +726,13 @@ pub fn run_evaluation(options: &EvalOptions) -> Result<EvalOutput, String> {
         harness_version: HARNESS_VERSION.to_string(),
         selection: SelectionSummary {
             predictor: predictor_label,
-            expert: options
-                .predictions_input
-                .is_some()
-                .then(|| options.expert.clone()),
+            expert: if options.predictions_input.is_none()
+                || options.predictor_kind == EvalPredictorKind::ExpertBaseline
+            {
+                Some(options.expert.clone())
+            } else {
+                None
+            },
             demos: selected_demos,
             demo_count: discovery.candidates.len(),
             limit: options.discovery.limit,
@@ -743,7 +756,12 @@ pub fn run_evaluation(options: &EvalOptions) -> Result<EvalOutput, String> {
         versions: VersionsSummary {
             harness_version: HARNESS_VERSION.to_string(),
             unified_contract_version: UNIFIED_CONTRACT_VERSION.to_string(),
-            unified_estimator_version: UNIFIED_ESTIMATOR_VERSION.to_string(),
+            unified_estimator_version: if options.predictor_kind == EvalPredictorKind::UnifiedJoint
+            {
+                UNIFIED_JOINT_VERSION.to_string()
+            } else {
+                UNIFIED_ESTIMATOR_VERSION.to_string()
+            },
             band_policy_version: UNIFIED_BAND_POLICY_VERSION.to_string(),
             ruleset_version: model.rules.ruleset_version.clone(),
             price_table_version: model.prices.version.clone(),

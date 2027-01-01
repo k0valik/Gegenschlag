@@ -1,0 +1,43 @@
+{
+  "schema": "unified-band-calibration-v1",
+  "version": "unified-band-calibration-2026.01.1",
+  "aggregateOnly": true,
+  "nominalCoverage": 0.8,
+  "configHash": "836bef5e5c9f3e78",
+  "provenance": "Aggregate-only offline derivation from unified-economy-eval report predictor='unified-joint' (demos=12, regimes=roster_kda,scoreboard_money_oracle); provisional, no raw rows/identities, not universal ground truth.",
+  "sampleCounts": {
+    "teamNumericObservations": 3952,
+    "playerNumericObservations": 19760
+  },
+  "bandInflation": {
+    "default": 1.2569,
+    "roster_kda": 1.2545,
+    "scoreboard_money_oracle": 1.2593
+  },
+  "mixtureWeights": {
+    "base": {
+      "enemy-economy-intervals": 0.2,
+      "enemy-economy-particle": 0.25,
+      "generic-rules": 0.45,
+      "static-prior": 0.1
+    },
+    "directObservation": {
+      "enemy-economy-intervals": 0.17,
+      "enemy-economy-particle": 0.18,
+      "generic-rules": 0.6,
+      "static-prior": 0.05
+    },
+    "manualActive": {
+      "enemy-economy-intervals": 0.15,
+      "enemy-economy-particle": 0.15,
+      "generic-rules": 0.65,
+      "static-prior": 0.05
+    },
+    "noHistory": {
+      "enemy-economy-intervals": 0.2,
+      "enemy-economy-particle": 0.15,
+      "generic-rules": 0.55,
+      "static-prior": 0.1
+    }
+  }
+}

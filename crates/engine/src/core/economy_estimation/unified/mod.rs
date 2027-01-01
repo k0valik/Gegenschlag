@@ -10,18 +10,25 @@
 
 pub mod assembler;
 pub mod band;
+pub mod calibration;
 pub mod coherence;
 pub mod contract;
 pub mod ensemble;
 pub mod evidence;
 pub mod evidence_factors;
+pub mod joint;
 pub mod segmentation_adapter;
 pub use assembler::{
     assemble_unified_baseline, assemble_unified_baseline_with_evidence, unknown_posture_for,
     UnifiedAssembleInput,
 };
 pub use band::{
-    derive_posture_from_metric, derive_subject_posture, CapabilityThresholds, PosturePolicy,
+    derive_posture_from_metric, derive_posture_from_samples, derive_subject_posture,
+    CapabilityThresholds, PosturePolicy,
+};
+pub use calibration::{
+    CalibrationSampleCounts, UnifiedBandCalibration, UNIFIED_BAND_CALIBRATION_SCHEMA,
+    UNIFIED_BAND_CALIBRATION_VERSION,
 };
 pub use contract::{
     PostureBand, PostureLabel, UnifiedAssemblerConfig, UnifiedConflict, UnifiedCoverage,
@@ -44,4 +51,11 @@ pub use evidence_factors::{
     derive_kill_evidence_factors, KillClaimFactor, KillEvidenceFactors, KillRewardFactor,
     KillRewardStatus, KillerWeaponUseFactor, PersonalSaveStatus, VictimDeathFactor,
     EVIDENCE_FACTORS_VERSION,
+};
+pub use joint::{
+    assemble_unified_posterior, assemble_unified_posterior_with_evidence,
+    compile_scoreboard_brackets, economy_estimate_from_unified, project_player_metrics,
+    split_unknown_total, JointPosteriorConfig, ScoreboardBracket, ScoreboardBracketRow,
+    ScoreboardCompilation, SCOREBOARD_BRACKET_VERSION, UNIFIED_JOINT_METHOD, UNIFIED_JOINT_SEED,
+    UNIFIED_JOINT_VERSION,
 };

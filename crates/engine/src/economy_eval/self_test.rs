@@ -12,7 +12,7 @@ use super::model::{
 };
 use super::predictions::{
     prepare_record_events, strategy_context_for, BaselineRunner, EvalPredictionRecord,
-    PREDICTION_SCHEMA,
+    EvalPredictorKind, PREDICTION_SCHEMA,
 };
 use super::report::{SelfTestCheck, SelfTestSummary};
 use crate::core::calibration::EconomyModel;
@@ -21,9 +21,9 @@ use crate::core::economy_estimation::estimates::{
 };
 use crate::core::economy_estimation::strategies::StrategyRegistry;
 use crate::core::economy_estimation::unified::{
-    PostureBand, PostureLabel, UnifiedAssemblerConfig, UnifiedCoverage, UnifiedDiagnostics,
-    UnifiedEconomyEstimate, UnifiedPlayerRow, UnifiedTeamSummary, UnifiedVersions,
-    UNIFIED_CONTRACT_VERSION,
+    JointPosteriorConfig, PostureBand, PostureLabel, UnifiedAssemblerConfig, UnifiedCoverage,
+    UnifiedDiagnostics, UnifiedEconomyEstimate, UnifiedPlayerRow, UnifiedTeamSummary,
+    UnifiedVersions, UNIFIED_CONTRACT_VERSION, UNIFIED_JOINT_VERSION,
 };
 use crate::core::provenance::{Confidence, Source};
 use crate::core::rules::{PriceTable, Side};
@@ -39,6 +39,10 @@ pub fn run_self_test() -> SelfTestSummary {
             check_coherence,
         ),
         ("baseline_pipeline_determinism", check_baseline_pipeline),
+        (
+            "joint_predictor_pipeline_determinism",
+            check_joint_predictor_pipeline,
+        ),
         ("causal_future_leakage_canary", check_causal_canary),
         (
             "leave_out_additive_subtraction",
@@ -775,4 +779,83 @@ fn check_record_roundtrip() -> Result<String, String> {
         return Err("prediction record JSON round-trip mismatch".into());
     }
     Ok("prediction record serializes/deserializes deterministically".into())
+}
+
+fn check_joint_predictor_pipeline() -> Result<String, String> {
+    use super::model::build_side_frames;
+    let doc = synthetic_doc(false);
+    let model = EconomyModel::builtin();
+    let registry = StrategyRegistry::builtin();
+    let context = strategy_context_for(&model);
+    let regime = parse_regime("scoreboard_money_oracle")?;
+    let pov = doc.resolve_pov(None);
+    let frames = build_side_frames(&doc, Side::CT, &regime, pov.as_ref());
+    let round = &doc.rounds[0];
+    let runner = BaselineRunner::new(&model, &registry, &context, "generic-rules", 16)
+        .with_predictor_kind(EvalPredictorKind::UnifiedJoint)
+        .with_joint_config(JointPosteriorConfig {
+            sample_count: 64,
+            ..Default::default()
+        });
+    let first = runner.predict_round(
+        "synthetic-mini",
+        "synthetic_eval.dem",
+        Some("de_synthetic"),
+        Some("synthetic-mini"),
+        &doc,
+        round,
+        Side::CT,
+        &regime,
+        &frames,
+        pov.as_ref(),
+    )?;
+    let second = runner.predict_round(
+        "synthetic-mini",
+        "synthetic_eval.dem",
+        Some("de_synthetic"),
+        Some("synthetic-mini"),
+        &doc,
+        round,
+        Side::CT,
+        &regime,
+        &frames,
+        pov.as_ref(),
+    )?;
+    if first != second {
+        return Err("joint predictor output is not deterministic".into());
+    }
+    if first.predictor != super::predictions::JOINT_PREDICTOR_LABEL {
+        return Err(format!("unexpected predictor label {}", first.predictor));
+    }
+    if first.unified.versions.estimator_version != UNIFIED_JOINT_VERSION {
+        return Err("joint predictor did not emit joint estimator version".into());
+    }
+    if first
+        .unified
+        .team
+        .metrics
+        .get("postBuyMoney")
+        .and_then(|metric| metric.point)
+        .is_none()
+    {
+        return Err("joint predictor omitted team postBuyMoney".into());
+    }
+    if first.unified.players.is_empty() {
+        return Err("scoreboard_money_oracle joint prediction should contain player rows".into());
+    }
+    let cap = f64::from(model.rules.money_cap);
+    for row in &first.unified.players {
+        for metric in row.metrics.values() {
+            if let (Some(low), Some(high)) = (metric.low, metric.high) {
+                if low < 0.0 || high > cap || low > high {
+                    return Err(format!("invalid joint player band [{low}, {high}]"));
+                }
+            }
+        }
+    }
+    Ok(format!(
+        "joint predictor deterministic; {} player row(s), estimator_version={}",
+        first.unified.players.len(),
+        first.unified.versions.estimator_version
+    ))
 }

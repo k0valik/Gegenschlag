@@ -14,7 +14,9 @@ use crate::core::economy_estimation::estimates::{
     METRIC_POST_BUY_MONEY, METRIC_PRE_BUY_MONEY, METRIC_ROUND_END_CASH, METRIC_SPENT,
     TAG_PLAYER_BUY, TAG_TEAM_BUY,
 };
-use crate::core::economy_estimation::observations::RoundObservationSnapshot;
+use crate::core::economy_estimation::observations::{
+    EconomyObservation, EconomyObservationBatch, RoundObservationSnapshot,
+};
 use crate::core::economy_estimation::strategies::{
     EconomyEstimator, EstimateOptions, EstimateRequest, StrategyContext, StrategyRegistry,
 };
@@ -23,11 +25,14 @@ use crate::core::economy_estimation::subjects::{
 };
 use crate::core::economy_estimation::unified::coherence::is_player_additive_metric;
 use crate::core::economy_estimation::unified::{
-    assemble_unified_baseline, CapabilityThresholds, PostureBand, UnifiedAssembleInput,
-    UnifiedAssemblerConfig, UnifiedEconomyEstimate, UNIFIED_CONTRACT_VERSION,
+    assemble_unified_baseline, assemble_unified_posterior, blend_expert_estimates,
+    CapabilityThresholds, EvidenceCompiler, JointPosteriorConfig, MixtureContext, PostureBand,
+    UnifiedAssembleInput, UnifiedAssemblerConfig, UnifiedBandCalibration, UnifiedEconomyEstimate,
+    UNIFIED_CONTRACT_VERSION, UNIFIED_JOINT_VERSION, UNIFIED_MIXTURE_STRATEGY_ID,
 };
 use crate::core::enemy_economy::seed_for_session;
 use crate::core::loadout::BuyTag;
+use crate::core::provenance::Source;
 use crate::core::rules::Side;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,6 +41,55 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const PREDICTION_SCHEMA: &str = "unified-economy-eval-prediction-v1";
 /// Default predictor label for the baseline runner.
 pub const BASELINE_PREDICTOR_PREFIX: &str = "unified-baseline";
+/// Predictor label for the expert-mixture-only runner.
+pub const MIXTURE_PREDICTOR_LABEL: &str = "unified-mixture";
+/// Predictor label for the joint-posterior runner.
+pub const JOINT_PREDICTOR_LABEL: &str = "unified-joint";
+
+/// Predictor pipeline used by the offline evaluation runner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EvalPredictorKind {
+    /// Single registered expert -> deterministic baseline assembler.
+    #[default]
+    ExpertBaseline,
+    /// Context-weighted expert mixture -> deterministic baseline assembler.
+    UnifiedMixture,
+    /// Context-weighted expert mixture -> joint posterior + evidence/brackets.
+    UnifiedJoint,
+}
+
+impl EvalPredictorKind {
+    /// Parse CLI predictor name.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "baseline" | "expert" | "unified-baseline" => Ok(Self::ExpertBaseline),
+            "unified-mixture" | "mixture" => Ok(Self::UnifiedMixture),
+            "unified-joint" | "joint" => Ok(Self::UnifiedJoint),
+            other => Err(format!(
+                "invalid predictor '{other}' (expected baseline, unified-mixture or unified-joint)"
+            )),
+        }
+    }
+
+    /// Stable label used in prediction/report records.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ExpertBaseline => "baseline",
+            Self::UnifiedMixture => MIXTURE_PREDICTOR_LABEL,
+            Self::UnifiedJoint => JOINT_PREDICTOR_LABEL,
+        }
+    }
+
+    /// Unified estimator version implied by the predictor pipeline.
+    pub fn estimator_version(self) -> &'static str {
+        match self {
+            Self::ExpertBaseline | Self::UnifiedMixture => {
+                crate::core::economy_estimation::unified::UNIFIED_ESTIMATOR_VERSION
+            }
+            Self::UnifiedJoint => UNIFIED_JOINT_VERSION,
+        }
+    }
+}
 /// Tolerance (dollars) for point invariants in coherence checks.
 pub const COHERENCE_POINT_TOLERANCE: f64 = 1.0;
 
@@ -684,6 +738,10 @@ pub struct BaselineRunner<'a> {
     pub particles: usize,
     /// Unified assembler config.
     pub assembler_config: UnifiedAssemblerConfig,
+    /// Predictor pipeline mode.
+    pub predictor_kind: EvalPredictorKind,
+    /// Joint posterior configuration (used in `UnifiedJoint` mode).
+    pub joint_config: JointPosteriorConfig,
 }
 
 impl<'a> BaselineRunner<'a> {
@@ -702,7 +760,21 @@ impl<'a> BaselineRunner<'a> {
             expert: expert.into(),
             particles,
             assembler_config: UnifiedAssemblerConfig::default(),
+            predictor_kind: EvalPredictorKind::ExpertBaseline,
+            joint_config: JointPosteriorConfig::default(),
         }
+    }
+
+    /// Select the evaluation predictor pipeline.
+    pub fn with_predictor_kind(mut self, predictor_kind: EvalPredictorKind) -> Self {
+        self.predictor_kind = predictor_kind;
+        self
+    }
+
+    /// Override the joint posterior configuration (joint mode only).
+    pub fn with_joint_config(mut self, joint_config: JointPosteriorConfig) -> Self {
+        self.joint_config = joint_config;
+        self
     }
 
     /// Build one unified prediction record for a (demo, round, side, regime) cell.
@@ -737,54 +809,159 @@ impl<'a> BaselineRunner<'a> {
             local_player_name: pov.and_then(|p| p.name.clone()),
             enemy_side: pov_side.map(Side::opposite),
         };
-        let mut estimator: Box<dyn EconomyEstimator> = self
-            .registry
-            .create_estimator(Some(&self.expert), self.context)
-            .map_err(|err| format!("create expert '{}': {err}", self.expert))?;
-        let request = EstimateRequest {
+        let subject = EconomySubject::Team { side };
+        let resolved = ResolvedSubject::Team { side };
+        let direct_observation = current.players.iter().any(|row| {
+            matches!(row.source, Source::Gsi | Source::Manual)
+                && row.side.map(|s| s == side).unwrap_or(true)
+                && (row.money.is_some() || row.equipment_value.is_some())
+        }) || current.scoreboard.iter().any(|row| {
+            matches!(row.source, Source::Gsi | Source::Manual)
+                && row.side.map(|s| s == side).unwrap_or(true)
+                && (row.money.is_some() || row.equipment_value.is_some())
+        });
+        let base_request = |strategy: &str, seed: u64| EstimateRequest {
             round: round.round,
             perspective: perspective.clone(),
-            subjects: vec![EconomySubject::Team { side }],
-            history,
+            subjects: vec![subject.clone()],
+            history: history.clone(),
             observations: current.clone(),
             manual: Default::default(),
             options: EstimateOptions {
-                strategy: Some(self.expert.clone()),
+                strategy: Some(strategy.to_string()),
                 particles: self.particles,
-                seed: seed_for_session(
-                    &format!("{demo_slug}:{}", regime.name),
-                    pov.map(|p| p.id.as_str()).unwrap_or("unknown"),
-                    &self.expert,
-                ),
+                seed,
                 ..Default::default()
             },
         };
-        let response = estimator
-            .estimate(&request)
-            .map_err(|err| format!("expert '{}' estimate failed: {err}", self.expert))?;
-        let team_estimate: &EconomyEstimate = response
-            .estimates
-            .iter()
-            .find(|estimate| estimate.resolved == ResolvedSubject::Team { side })
-            .ok_or_else(|| {
-                format!(
-                    "expert '{}' returned no team estimate for side {} round {}",
-                    self.expert,
-                    side.as_str(),
-                    round.round
+        let team_estimate_owned: EconomyEstimate = match self.predictor_kind {
+            EvalPredictorKind::ExpertBaseline => {
+                let mut estimator: Box<dyn EconomyEstimator> = self
+                    .registry
+                    .create_estimator(Some(&self.expert), self.context)
+                    .map_err(|err| format!("create expert '{}': {err}", self.expert))?;
+                let seed = seed_for_session(
+                    &format!("{demo_slug}:{}", regime.name),
+                    pov.map(|p| p.id.as_str()).unwrap_or("unknown"),
+                    &self.expert,
+                );
+                let response = estimator
+                    .estimate(&base_request(&self.expert, seed))
+                    .map_err(|err| format!("expert '{}' estimate failed: {err}", self.expert))?;
+                response
+                    .estimates
+                    .into_iter()
+                    .find(|estimate| estimate.resolved == resolved)
+                    .ok_or_else(|| {
+                        format!(
+                            "expert '{}' returned no team estimate for side {} round {}",
+                            self.expert,
+                            side.as_str(),
+                            round.round
+                        )
+                    })?
+            }
+            EvalPredictorKind::UnifiedMixture | EvalPredictorKind::UnifiedJoint => {
+                let candidate_ids: Vec<String> = self
+                    .registry
+                    .estimator_descriptors()
+                    .into_iter()
+                    .filter_map(|descriptor| {
+                        self.registry
+                            .create_estimator(Some(&descriptor.id), self.context)
+                            .ok()
+                            .filter(|estimator| estimator.supports(&subject))
+                            .map(|_| descriptor.id)
+                    })
+                    .collect();
+                let mut proposals = Vec::new();
+                for id in &candidate_ids {
+                    let mut estimator = self
+                        .registry
+                        .create_estimator(Some(id), self.context)
+                        .map_err(|err| format!("create expert '{id}': {err}"))?;
+                    let seed = seed_for_session(
+                        &format!("{demo_slug}:{}", regime.name),
+                        pov.map(|p| p.id.as_str()).unwrap_or("unknown"),
+                        id,
+                    );
+                    if let Ok(response) = estimator.estimate(&base_request(id, seed)) {
+                        if let Some(estimate) = response
+                            .estimates
+                            .into_iter()
+                            .find(|estimate| estimate.resolved == resolved)
+                        {
+                            proposals.push(estimate);
+                        }
+                    }
+                }
+                if proposals.is_empty() {
+                    return Err(format!(
+                        "expert mixture returned no team estimate for side {} round {}",
+                        side.as_str(),
+                        round.round
+                    ));
+                }
+                let mixture_context = MixtureContext {
+                    manual_active: false,
+                    direct_observation,
+                    history_rounds: frames
+                        .keys()
+                        .filter(|number| **number < round.round)
+                        .count() as u32,
+                };
+                blend_expert_estimates(
+                    subject.clone(),
+                    resolved.clone(),
+                    round.round,
+                    "freeze_end",
+                    &proposals,
+                    &mixture_context,
                 )
-            })?;
+                .unwrap_or_else(|| proposals[0].clone())
+            }
+        };
         let input = UnifiedAssembleInput {
             round: round.round,
             side,
             phase: "freeze_end",
-            team_estimate: Some(team_estimate),
+            team_estimate: Some(&team_estimate_owned),
             player_estimates: &[],
             observations: Some(&current),
             rules: &self.model.rules,
             prices: &self.model.prices,
         };
-        let unified = assemble_unified_baseline(&input, &self.assembler_config);
+        let unified = match self.predictor_kind {
+            EvalPredictorKind::ExpertBaseline | EvalPredictorKind::UnifiedMixture => {
+                assemble_unified_baseline(&input, &self.assembler_config)
+            }
+            EvalPredictorKind::UnifiedJoint => {
+                let calibration = UnifiedBandCalibration::builtin();
+                let mut joint_config = self.joint_config.clone();
+                let default_factor = calibration.band_inflation_for("default").max(1.0e-6);
+                let regime_factor = calibration.band_inflation_for(&regime.name);
+                joint_config.band_inflation *= regime_factor / default_factor;
+                let evidence_view = compile_causal_snapshot_evidence(&current, round.round);
+                assemble_unified_posterior(
+                    &input,
+                    &self.assembler_config,
+                    evidence_view.as_ref(),
+                    &joint_config,
+                )
+            }
+        };
+        let predictor_label = match self.predictor_kind {
+            EvalPredictorKind::ExpertBaseline => {
+                format!("{BASELINE_PREDICTOR_PREFIX}:{}", self.expert)
+            }
+            EvalPredictorKind::UnifiedMixture => MIXTURE_PREDICTOR_LABEL.to_string(),
+            EvalPredictorKind::UnifiedJoint => JOINT_PREDICTOR_LABEL.to_string(),
+        };
+        let expert_label = match self.predictor_kind {
+            EvalPredictorKind::ExpertBaseline => self.expert.clone(),
+            EvalPredictorKind::UnifiedMixture => UNIFIED_MIXTURE_STRATEGY_ID.to_string(),
+            EvalPredictorKind::UnifiedJoint => UNIFIED_JOINT_VERSION.to_string(),
+        };
         let pov_relation = pov_side.map(|local_side| {
             if local_side == side {
                 "own".to_string()
@@ -802,13 +979,50 @@ impl<'a> BaselineRunner<'a> {
             side,
             phase: "freeze_end".to_string(),
             evidence_regime: regime.name.clone(),
-            predictor: format!("{BASELINE_PREDICTOR_PREFIX}:{}", self.expert),
-            expert: Some(self.expert.clone()),
+            predictor: predictor_label,
+            expert: Some(expert_label),
             oracle_regime: regime.is_oracle(),
             pov_relation,
             unified,
         })
     }
+}
+
+fn compile_causal_snapshot_evidence(
+    current: &RoundObservationSnapshot,
+    round: u32,
+) -> Option<crate::core::economy_estimation::unified::EvidenceView> {
+    if current.kills.is_empty() {
+        return None;
+    }
+    let mut compiler = EvidenceCompiler::new();
+    let mut as_of_ms = 0u64;
+    for (index, kill) in current.kills.iter().enumerate() {
+        let observed_at_ms = kill.observed_at_ms.unwrap_or(0);
+        as_of_ms = as_of_ms.max(observed_at_ms);
+        let moment = kill
+            .moment
+            .clone()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "live".to_string());
+        let confidence = if kill.confidence.is_finite() && (0.0..=1.0).contains(&kill.confidence) {
+            kill.confidence
+        } else {
+            0.5
+        };
+        let batch = EconomyObservationBatch {
+            batch_id: format!("eval-round-{round}-kill-{index}"),
+            round,
+            moment,
+            observed_at_ms,
+            source: kill.source,
+            channel: "eval_causal_killfeed".to_string(),
+            confidence,
+            observations: vec![EconomyObservation::Kill(kill.clone())],
+        };
+        let _ = compiler.ingest_economy_batch(&batch, &[]);
+    }
+    Some(compiler.compile_round(round, as_of_ms))
 }
 
 /// Build a minimal prediction record from a serialized unified estimate (for

@@ -21,6 +21,7 @@
 //! prediction JSONL are only written to explicit paths (normally under the
 //! gitignored `eval/` directory). Core evaluation functions are pure/in-memory.
 
+pub mod calibration;
 pub mod corpus;
 pub mod harness;
 pub mod metrics;
@@ -29,6 +30,7 @@ pub mod predictions;
 pub mod report;
 pub mod self_test;
 
+pub use calibration::derive_calibration_from_report;
 pub use corpus::{
     discover_corpus, load_ground_truth, DemoCandidate, DemoFingerprint, DiscoveryOptions,
     DiscoveryResult, DiscoveryStats, CACHE_EXTRACTOR_VERSION, CACHE_INDEX_SCHEMA,
@@ -45,7 +47,8 @@ pub use model::{
 };
 pub use predictions::{
     prepare_record_events, strategy_context_for, BaselineRunner, EvalPredictionRecord,
-    BASELINE_PREDICTOR_PREFIX, PREDICTION_SCHEMA,
+    EvalPredictorKind, BASELINE_PREDICTOR_PREFIX, JOINT_PREDICTOR_LABEL, MIXTURE_PREDICTOR_LABEL,
+    PREDICTION_SCHEMA,
 };
 pub use report::{
     render_summary, write_classes_csv, write_metrics_csv, write_report_json, write_summary,

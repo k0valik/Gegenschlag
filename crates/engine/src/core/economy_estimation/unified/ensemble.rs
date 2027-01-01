@@ -7,6 +7,7 @@
 //! deterministic and conservative: direct observations are never averaged
 //! away, and mixture intervals cover every contributing point estimate.
 
+use super::calibration::UnifiedBandCalibration;
 use crate::core::economy_estimation::estimates::{
     CategoricalEstimate, EconomyEstimate, EstimateBasis, EstimationUnknown, EvidenceSummary,
     ModelVersions, NumericEstimate, PlayerEconomyEstimate,
@@ -47,8 +48,9 @@ pub struct ExpertContribution {
     pub applied: bool,
 }
 
-/// Default base weights per built-in expert. Normalized over available experts.
-pub fn base_expert_weights() -> BTreeMap<String, f64> {
+/// Fallback base weights per built-in expert used when the aggregate
+/// calibration fixture does not supply a valid `base` weight table.
+fn fallback_base_weights() -> BTreeMap<String, f64> {
     BTreeMap::from([
         ("generic-rules".to_string(), 0.45),
         ("enemy-economy-particle".to_string(), 0.25),
@@ -57,43 +59,47 @@ pub fn base_expert_weights() -> BTreeMap<String, f64> {
     ])
 }
 
+/// Default base weights per built-in expert, loaded from the versioned
+/// aggregate calibration fixture with a conservative fallback.
+pub fn base_expert_weights() -> BTreeMap<String, f64> {
+    UnifiedBandCalibration::builtin().mixture_weights_or("base", &fallback_base_weights())
+}
+
 /// Deterministic context weight policy. Weights are normalized over the
 /// available candidate ids; unknown ids are excluded.
 pub fn context_expert_weights(
     candidates: &[String],
     context: &MixtureContext,
 ) -> BTreeMap<String, f64> {
+    let calibration = UnifiedBandCalibration::builtin();
     let mut raw = base_expert_weights();
     if context.manual_active {
         // Direct manual facts live in generic-rules; keep priors as weak
         // alternative hypotheses rather than letting them average facts away.
-        for (key, weight) in [
-            ("generic-rules", 0.65),
-            ("enemy-economy-particle", 0.15),
-            ("enemy-economy-intervals", 0.15),
-            ("static-prior", 0.05),
-        ] {
-            raw.insert(key.to_string(), weight);
-        }
+        let fallback = BTreeMap::from([
+            ("generic-rules".to_string(), 0.65),
+            ("enemy-economy-particle".to_string(), 0.15),
+            ("enemy-economy-intervals".to_string(), 0.15),
+            ("static-prior".to_string(), 0.05),
+        ]);
+        raw = calibration.mixture_weights_or("manualActive", &fallback);
     } else if context.direct_observation {
-        for (key, weight) in [
-            ("generic-rules", 0.60),
-            ("enemy-economy-particle", 0.18),
-            ("enemy-economy-intervals", 0.17),
-            ("static-prior", 0.05),
-        ] {
-            raw.insert(key.to_string(), weight);
-        }
+        let fallback = BTreeMap::from([
+            ("generic-rules".to_string(), 0.60),
+            ("enemy-economy-particle".to_string(), 0.18),
+            ("enemy-economy-intervals".to_string(), 0.17),
+            ("static-prior".to_string(), 0.05),
+        ]);
+        raw = calibration.mixture_weights_or("directObservation", &fallback);
     } else if context.history_rounds == 0 {
         // Without causal history, prefer transparent rules over behavior priors.
-        for (key, weight) in [
-            ("generic-rules", 0.55),
-            ("enemy-economy-particle", 0.15),
-            ("enemy-economy-intervals", 0.20),
-            ("static-prior", 0.10),
-        ] {
-            raw.insert(key.to_string(), weight);
-        }
+        let fallback = BTreeMap::from([
+            ("generic-rules".to_string(), 0.55),
+            ("enemy-economy-particle".to_string(), 0.15),
+            ("enemy-economy-intervals".to_string(), 0.20),
+            ("static-prior".to_string(), 0.10),
+        ]);
+        raw = calibration.mixture_weights_or("noHistory", &fallback);
     }
     let mut weighted: BTreeMap<String, f64> = BTreeMap::new();
     for candidate in candidates {

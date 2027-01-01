@@ -25,9 +25,9 @@ use gegenschlag_engine::core::economy_estimation::subjects::{
     normalize_identity_key, EconomyPerspective, EconomySubject,
 };
 use gegenschlag_engine::core::economy_estimation::unified::{
-    assemble_unified_baseline_with_evidence, blend_expert_estimates, expert_contributions,
-    EvidenceCompiler, EvidenceView, MixtureContext, UnifiedAssembleInput, UnifiedAssemblerConfig,
-    UnifiedEconomyEstimate,
+    assemble_unified_posterior, blend_expert_estimates, economy_estimate_from_unified,
+    expert_contributions, EvidenceCompiler, EvidenceView, JointPosteriorConfig, MixtureContext,
+    UnifiedAssembleInput, UnifiedAssemblerConfig, UnifiedEconomyEstimate, UNIFIED_JOINT_VERSION,
 };
 use gegenschlag_engine::core::enemy_economy::behavior::{hash_seed, mix_seed};
 use gegenschlag_engine::core::enemy_economy::EnemyBehaviorCalibration;
@@ -847,6 +847,46 @@ pub fn forecast_subjects(
     for estimate in &estimate_response.estimates {
         evidence.merge_from(&estimate.evidence);
     }
+    // Forecasts consume unified joint-posterior team/player bands (the same
+    // evidence update as the companion estimate) rather than pre-evidence
+    // expert point/interval outputs.
+    let forecast_evidence_view = evidence_view_for_round(ledger, frames.current.round);
+    let forecast_estimates: Vec<EconomyEstimate> = estimate_response
+        .estimates
+        .iter()
+        .map(|estimate| {
+            if !estimate.resolved.is_team() {
+                return estimate.clone();
+            }
+            let side = estimate.resolved.side();
+            let phase = if estimate.phase.trim().is_empty() {
+                "freeze_end".to_string()
+            } else {
+                estimate.phase.clone()
+            };
+            let assemble_input = UnifiedAssembleInput {
+                round: frames.current.round,
+                side,
+                phase: &phase,
+                team_estimate: Some(estimate),
+                player_estimates: &[],
+                observations: Some(&frames.current),
+                rules: &model.rules,
+                prices: &model.prices,
+            };
+            let unified = assemble_unified_posterior(
+                &assemble_input,
+                &UnifiedAssemblerConfig::default(),
+                forecast_evidence_view.as_ref(),
+                &JointPosteriorConfig::default(),
+            );
+            economy_estimate_from_unified(
+                &unified,
+                estimate.subject.clone(),
+                estimate.resolved.clone(),
+            )
+        })
+        .collect();
     let overlay = overlay_from_frames(&frames);
     let strategy_context = strategy_context_for(model, overlay);
     let registry = StrategyRegistry::builtin();
@@ -874,11 +914,22 @@ pub fn forecast_subjects(
         subjects: resolved_subjects,
         history: frames.history.clone(),
         current_observations: frames.current.clone(),
-        estimates: estimate_response.estimates,
+        estimates: forecast_estimates,
         options: forecast_options,
         evidence,
     };
-    forecaster.forecast(&request)
+    let mut response = forecaster.forecast(&request)?;
+    let note = format!(
+        "forecast inputs were refined through unified joint posterior ({UNIFIED_JOINT_VERSION}); deterministic rules/outcome models remain versioned priors"
+    );
+    if !response
+        .assumptions
+        .iter()
+        .any(|existing| existing == &note)
+    {
+        response.assumptions.push(note);
+    }
+    Ok(response)
 }
 
 /// Resolve the active adaptive policy (overlay profile or embedded builtin).
@@ -1038,10 +1089,11 @@ pub fn compute_foundation(
                 rules: &model.rules,
                 prices: &model.prices,
             };
-            let mut unified = assemble_unified_baseline_with_evidence(
+            let mut unified = assemble_unified_posterior(
                 &assemble_input,
                 &UnifiedAssemblerConfig::default(),
                 evidence_view.as_ref(),
+                &JointPosteriorConfig::default(),
             );
             let contribution_text = contributions
                 .iter()
@@ -1060,7 +1112,23 @@ pub fn compute_foundation(
     }
     let mut forecasts = Vec::new();
     if !estimates.is_empty() {
-        let forecast_estimates: Vec<EconomyEstimate> = estimates.clone();
+        let forecast_estimates: Vec<EconomyEstimate> = estimates
+            .iter()
+            .map(|estimate| {
+                let side = estimate.resolved.side();
+                unified_estimates
+                    .iter()
+                    .find(|unified| unified.side == side)
+                    .map(|unified| {
+                        economy_estimate_from_unified(
+                            unified,
+                            estimate.subject.clone(),
+                            estimate.resolved.clone(),
+                        )
+                    })
+                    .unwrap_or_else(|| estimate.clone())
+            })
+            .collect();
         let subjects: Vec<EconomySubject> = forecast_estimates
             .iter()
             .map(|estimate| estimate.subject.clone())
@@ -1109,6 +1177,18 @@ pub fn compute_foundation(
             if let Ok(response) = forecaster.forecast(&request) {
                 forecasts = response.forecasts;
             }
+        }
+    }
+    for forecast in &mut forecasts {
+        let note = format!(
+            "forecast inputs were refined through unified joint posterior ({UNIFIED_JOINT_VERSION}); deterministic rules/outcome models remain versioned priors"
+        );
+        if !forecast
+            .assumptions
+            .iter()
+            .any(|existing| existing == &note)
+        {
+            forecast.assumptions.push(note);
         }
     }
     let summary = ledger.summary();
@@ -1489,6 +1569,10 @@ mod tests {
         assert!(subjects.iter().any(|s| **s == EconomySubject::EnemyTeam));
         assert!(!cache.forecasts.is_empty());
         assert_eq!(cache.forecasts.len(), cache.estimates.len());
+        assert!(cache.forecasts.iter().all(|forecast| forecast
+            .assumptions
+            .iter()
+            .any(|assumption| assumption.contains("unified joint posterior"))));
         for estimate in &cache.estimates {
             assert!(estimate.metric(METRIC_POST_BUY_MONEY).is_some());
             assert!(estimate.metric(METRIC_EQUIP_VALUE).is_some());
@@ -1608,6 +1692,11 @@ mod tests {
                 unified.versions.contract_version,
                 "unified-economy-contract-v1"
             );
+            assert_eq!(unified.versions.estimator_version, UNIFIED_JOINT_VERSION);
+            assert!(unified
+                .assumptions
+                .iter()
+                .any(|assumption| assumption.contains("joint posterior")));
             assert!(unified.versions.input_strategy_ids.iter().any(|id| id
                 == gegenschlag_engine::core::economy_estimation::UNIFIED_MIXTURE_STRATEGY_ID));
             assert!(unified

@@ -84,6 +84,16 @@ are consolidated here so the current backlog lives in one place.
 - [ ] Verify strict real-engine smoke coverage (calibrated `horizonSteps`, planted branches,
       player-aware `economy.smooth`) against the pinned release binary and Windows/CS2 runtime.
 
+- [x] ADR-010 unified economy core follow-up (2027-01-02): deterministic seeded joint
+      team+player posterior wired into live `economyUnified`; kill evidence and scoreboard
+      brackets update the joint belief once (death/save, weapon-use-only, killer-only reward,
+      duplicate bracket collapse, KDA monotonicity/death delta, conflicts, mid-round money not
+      post-buy); sample-derived bands/posture; eval predictors
+      `baseline|unified-mixture|unified-joint`; forecast consumes unified joint bands; provisional
+      aggregate-only calibration fixture. Remaining: full-corpus/LODO validation + fixture refit,
+      vision/OCR calibrated likelihoods/live bridge, optional joint smoothing/joint-sample forecast
+      propagation, short-handed/bot roster-rule calibration, rollout gates.
+
 ## Economy live GSI capture / persistence
 
 - [ ] Tune and document production GSI cfg timing/delta behavior: heartbeat, timeout, buffer/throttle,

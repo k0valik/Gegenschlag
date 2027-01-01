@@ -1,15 +1,19 @@
 # 15 — Unified team + player economy estimator (implementation plan)
 
-Status: **planning draft + narrow starting stages implemented** (2026-12-31; committed in
-`d819ae4`, `621280d`, `ee1ec83`, `5884bd9`, `7278d7d`; unified eval harness in progress,
-not production-wired). This plan implements the direction in
+Status: **core unified estimator slices implemented; offline validation/iteration ongoing**
+(2027-01-02; foundational commits `d819ae4`, `621280d`, `ee1ec83`, `5884bd9`, `7278d7d`;
+expert mixture/UI/joint/eval work landed 2027-01-01/02). The deterministic seeded joint
+team+player posterior, single causal evidence/scoreboard-bracket update, aggregate calibration
+fixture, offline joint predictor and forecast consumption are implemented; full corpus/LODO
+validation, vision/OCR likelihood calibration and online/local adaptation remain follow-ups. This plan implements the direction in
 [EXTENSIBLE-010](../adr/EXTENSIBLE-010-unified-player-and-team-economy-estimation.md) (updated
 commit `3bc1595`) and [`docs/plan/13-live-economy-companion.md`](13-live-economy-companion.md)
 without deleting the existing estimators or locking a wire schema. A narrow, testable first slice
 (versioned scoreboard-like unified contract, deterministic baseline assembler, team/player
 coherence constraints and targeted tests) is implemented under
-`crates/engine/src/core/economy_estimation/unified/`; see §2.5 and §6.1. Protocol/UI/vision and the
-full joint ensemble/mixture rewrite remain deferred.
+`crates/engine/src/core/economy_estimation/unified/`; see §2.5/§2.6 and §6.1. Protocol/UI
+integration exists for live `economyUnified`/forecast; vision/OCR producer bridge, full
+empirical validation and optional smoothing/adaptive rollout remain deferred.
 
 Related documents:
 
@@ -527,6 +531,39 @@ are not yet wired into the joint ensemble/evidence likelihoods (assembler hook i
 annotations only, no band mutation); no direct segmentation/OCR stage ingestion yet; no calibration
 fixtures changed/refit; old estimators/ledger tests untouched. Parent review remains required before
 default rollout.
+
+### 2.6 Implemented follow-up slices (2027-01-02)
+
+- **Expert mixture + contract/UI:** deterministic context-weighted expert mixture replaces hard
+  default arm selection while all experts/calibrations remain registered/callable; additive
+  `economyUnified` snapshots are shaped/rendered in the main companion and compact pop-out
+  (`unified/ensemble.rs`, `economy_runtime.rs`, renderer modules/tests). AdaptivePolicy remains
+  diagnostics/feedback state and explicit strategy requests still bypass the mixture.
+- **Joint team+player posterior (`unified/joint/`):** seeded sample ensemble over active known and
+  explicit unknown roster slots; team metrics are the derived sum of the same sample's slots;
+  exact team priors/rules are hard sum constraints; expert mixture/rules/observations form the
+  prior; unknown-slot residual bands are latent aggregates, never naive subtraction/fake rows.
+- **Single causal evidence + scoreboard update:** compiled kill factors (resolved victim death/personal-save
+  impossibility without team weapon loss, weapon-at-kill as use only, resolved-killer reward with
+  assisters excluded, conflicted/unknown reward withheld) are applied once to the joint state;
+  scoreboard brackets collapse correlated duplicates, use confidence-scaled freeze-end monetary
+  likelihoods (mid-round money is not post-buy fact), cross-check cumulative KDA monotonicity/death
+  deltas, and preserve conflicts. Baseline assembler remains explicit fallback for sparse inputs.
+- **Bands/posture/provenance:** player/team bands and postures are derived from the same posterior
+  samples; `versions.estimatorVersion`/`method` identify the joint path; diagnostics expose
+  conflicts/constraints/unknown-slot residual bands/evidence notes.
+- **Evaluation/calibration/forecast:** `unified-economy-eval --predictor baseline|unified-mixture|unified-joint`
+  adds single-expert, expert-mixture and joint-posterior pipelines across evidence regimes;
+  aggregate-only band calibration fixture
+  `fixtures/economy-foundation/unified-band-calibration-2026.01.json` is loaded by the mixture/joint
+  policy (provisional 12-demo local subset provenance/sample counts; no raw rows/identities), with
+  `--calibration-out` derivation; `economy.forecast` and foundation forecasts consume unified
+  joint-posterior team/player bands while retaining rules/outcome/interval models as versioned
+  priors. Existing legacy estimator/calibration fixtures remain untouched.
+- **Remaining (separate validation/iteration):** full-corpus/LODO held-out comparison and fixture
+  refit, calibrated OCR/vision likelihoods and live vision bridge, optional joint smoothing,
+  joint-sample forecast propagation beyond current band input, policy/default rollout gates and
+  short-handed/bot/disconnect roster-rule calibration.
 
 ---
 

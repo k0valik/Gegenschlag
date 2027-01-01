@@ -298,6 +298,96 @@ fn capability_probabilities(
     )
 }
 
+/// Derive a posture band directly from weighted joint-posterior samples.
+///
+/// Unlike [`derive_posture_from_metric`], which assumes a uniform interval,
+/// this preserves the posterior shape: each sampled value contributes its
+/// weight to the capability class implied by the versioned price-table
+/// thresholds. The resulting posture label is still a provisional capability
+/// policy, not evidence of purchase intent.
+pub fn derive_posture_from_samples(
+    samples: &[(f64, f64)],
+    metric_key: Option<&str>,
+    side: Side,
+    roster_scale: u32,
+    prices: &PriceTable,
+    policy: &PosturePolicy,
+) -> PostureBand {
+    let mut assumptions = vec![
+        "posture policy is a provisional deterministic capability baseline, not ground truth"
+            .to_string(),
+        "posture distribution derived from weighted joint-posterior samples".to_string(),
+    ];
+    if roster_scale > 1 {
+        assumptions.push(format!(
+            "team thresholds scaled by roster size {roster_scale} (standard roster assumption)"
+        ));
+    }
+    let thresholds = CapabilityThresholds::from_prices(side, roster_scale, prices);
+    let mut capability = BTreeMap::from([
+        ("eco".to_string(), 0.0),
+        ("force".to_string(), 0.0),
+        ("half".to_string(), 0.0),
+        ("full".to_string(), 0.0),
+    ]);
+    let mut total = 0.0;
+    for (value, weight) in samples {
+        if !value.is_finite() || !weight.is_finite() || *weight <= 0.0 {
+            continue;
+        }
+        let value = value.max(0.0);
+        let class = if value >= thresholds.full {
+            "full"
+        } else if value >= thresholds.half {
+            "half"
+        } else if value >= thresholds.force {
+            "force"
+        } else {
+            "eco"
+        };
+        *capability.entry(class.to_string()).or_insert(0.0) += *weight;
+        total += *weight;
+    }
+    if total <= 0.0 || !total.is_finite() {
+        return unknown_posture(policy, metric_key, assumptions);
+    }
+    for value in capability.values_mut() {
+        *value /= total;
+    }
+    let mut distribution = zero_distribution();
+    distribution.insert(
+        POSTURE_COULD_BUY.to_string(),
+        (capability["full"] + capability["half"]).clamp(0.0, 1.0),
+    );
+    distribution.insert(
+        POSTURE_HAS_TO_FORCE.to_string(),
+        capability["force"].clamp(0.0, 1.0),
+    );
+    distribution.insert(
+        POSTURE_CANNOT_BUY.to_string(),
+        capability["eco"].clamp(0.0, 1.0),
+    );
+    distribution.insert(POSTURE_UNKNOWN.to_string(), 0.0);
+    normalize_distribution(&mut distribution);
+    let (dominant_label, confidence) = select_dominant(&distribution);
+    let abstained = confidence < policy.abstain_threshold;
+    let dominant = if abstained {
+        PostureLabel::Unknown
+    } else {
+        dominant_label
+    };
+    PostureBand {
+        distribution,
+        capability_distribution: capability,
+        dominant,
+        confidence,
+        abstained,
+        policy_version: policy.version.clone(),
+        basis_metric: metric_key.map(str::to_string),
+        assumptions,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

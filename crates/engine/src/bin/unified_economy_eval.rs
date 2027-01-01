@@ -5,6 +5,7 @@
 //! under `eval/`). `--self-test` runs synthetic/redacted fixtures without raw
 //! demos; `--dry-run`/`--validate` are read-only discovery/validation modes.
 
+use gegenschlag_engine::economy_eval::calibration::derive_calibration_from_report;
 use gegenschlag_engine::economy_eval::corpus::{
     discover_corpus, load_ground_truth, DiscoveryOptions, CACHE_EXTRACTOR_VERSION,
 };
@@ -12,6 +13,7 @@ use gegenschlag_engine::economy_eval::harness::{run_evaluation, EvalOptions, HAR
 use gegenschlag_engine::economy_eval::model::{
     default_regimes, parse_regime, BUILTIN_REGIMES, OBSERVABLE_DERIVATION_VERSION,
 };
+use gegenschlag_engine::economy_eval::predictions::EvalPredictorKind;
 use gegenschlag_engine::economy_eval::report::{
     render_summary, write_classes_csv, write_metrics_csv, write_report_json, write_summary,
     EvalReport, SelectionSummary, SelfTestSummary, VersionsSummary, REPORT_SCHEMA,
@@ -39,7 +41,8 @@ Selection:
                                built-ins: public, roster, roster_kda, killfeed,
                                killfeed_kda, scoreboard_money_oracle,
                                local_gsi_oracle, killfeed_scoreboard_money_oracle
-  --expert <id>                Registered expert id (default: generic-rules)
+  --expert <id>                Registered expert id (baseline mode; default: generic-rules)
+  --predictor <mode>           baseline | unified-mixture | unified-joint (default: baseline)
   --particles <n>              Particle count for particle experts (default: 64)
   --roster-size <n>            Assumed roster size for coherence (default: 5)
   --leave-out <dim>            demo | map | session | none (default: none)
@@ -57,6 +60,7 @@ Predictions / outputs:
   --predictions <file.jsonl>   Evaluate external unified prediction records
   --predictions-out <file>     Stream baseline predictions to explicit JSONL path
   --baseline-predictions <file> Compare against baseline prediction JSONL
+  --calibration-out <file>     Write aggregate-only derived calibration fixture JSON
   --out <dir>                  Explicit output dir (report.json, summary.txt,
                                metrics.csv, classes.csv)
   --json                       Print report JSON to stdout
@@ -87,12 +91,14 @@ struct CliArgs {
     limit: Option<usize>,
     regimes: Vec<String>,
     expert: Option<String>,
+    predictor: Option<String>,
     particles: Option<usize>,
     roster_size: Option<u32>,
     leave_out: Option<String>,
     predictions: Option<PathBuf>,
     predictions_out: Option<PathBuf>,
     baseline_predictions: Option<PathBuf>,
+    calibration_out: Option<PathBuf>,
 }
 
 fn parse_usize(value: &str, flag: &str) -> Result<usize, String> {
@@ -154,6 +160,7 @@ fn parse_args() -> Result<CliArgs, String> {
                 }
             }
             "--expert" => args.expert = Some(next_value()?),
+            "--predictor" => args.predictor = Some(next_value()?),
             "--particles" => args.particles = Some(parse_usize(&next_value()?, "--particles")?),
             "--roster-size" => {
                 let value = parse_usize(&next_value()?, "--roster-size")?;
@@ -168,6 +175,7 @@ fn parse_args() -> Result<CliArgs, String> {
             "--baseline-predictions" => {
                 args.baseline_predictions = Some(PathBuf::from(next_value()?))
             }
+            "--calibration-out" => args.calibration_out = Some(PathBuf::from(next_value()?)),
             other => return Err(format!("unknown argument: {other}")),
         }
         index += 1;
@@ -435,6 +443,16 @@ fn run_main() -> i32 {
         return 0;
     }
 
+    let predictor_kind = match args.predictor.as_deref() {
+        Some(value) => match EvalPredictorKind::parse(value) {
+            Ok(kind) => kind,
+            Err(err) => {
+                eprintln!("error: {err}");
+                return 2;
+            }
+        },
+        None => EvalPredictorKind::ExpertBaseline,
+    };
     let options = EvalOptions {
         repo_root: root,
         discovery,
@@ -443,6 +461,7 @@ fn run_main() -> i32 {
             .expert
             .clone()
             .unwrap_or_else(|| "generic-rules".to_string()),
+        predictor_kind,
         particles: args.particles.unwrap_or(64),
         predictions_input: args.predictions.clone(),
         predictions_out: args.predictions_out.clone(),
@@ -475,6 +494,31 @@ fn run_main() -> i32 {
             if let Some(path) = args.predictions_out.as_ref() {
                 eprintln!("wrote predictions JSONL: {}", path.display());
             }
+        }
+    }
+    if let Some(path) = args.calibration_out.as_deref() {
+        if read_only {
+            eprintln!(
+                "calibration-out {} not written in read-only/dry-run/validate mode",
+                path.display()
+            );
+        } else {
+            let calibration = derive_calibration_from_report(&output.report);
+            let write = || -> Result<(), String> {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|err| format!("create {}: {err}", parent.display()))?;
+                }
+                let text = serde_json::to_string_pretty(&calibration)
+                    .map_err(|err| format!("serialize calibration: {err}"))?;
+                std::fs::write(path, format!("{text}\n"))
+                    .map_err(|err| format!("write {}: {err}", path.display()))
+            };
+            if let Err(err) = write() {
+                eprintln!("error: {err}");
+                return 1;
+            }
+            eprintln!("wrote aggregate calibration fixture: {}", path.display());
         }
     }
     if args.json {

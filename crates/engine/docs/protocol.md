@@ -356,7 +356,15 @@ context-weighted mixture (`versions.strategyId: "unified-expert-mixture"`,
 `method: "deterministic_context_weighted_expert_mixture"`); direct GSI/manual
 observations are retained verbatim rather than averaged with priors, and
 expert contributions are exposed in `assumptions`. Supplying an explicit
-strategy bypasses the mixture for that request.
+strategy bypasses the mixture for that request. Foundation `economyUnified`
+estimates refine the blended prior through the deterministic seeded joint
+team+player posterior (`method:
+"deterministic_joint_particle_posterior"`, `versions.estimatorVersion:
+"unified-economy-joint-2026.01.1"`); team metrics are derived from the same
+samples as player/unknown slots and causal kill/scoreboard evidence updates the
+joint bands once. `economy.forecast` and foundation forecasts consume those
+joint-posterior team/player bands while keeping scenario outcome/interval models
+as versioned priors.
 
 ### `economy.forecast` (additive slice 5)
 
@@ -1735,10 +1743,20 @@ Slice 5 additive snapshot fields (tolerant readers may omit; omitted when empty/
   `players` rows with metrics/tags/posture bands/confidence/identity
   confidence, explicit `unknownSlots`, `coverage`, `evidence`, `versions`
   with contract/estimator/band-policy/ruleset/price versions and
-  `diagnostics` conflicts/constraints/notes). Ledger kill observations for the
-  active round are compiled into causal evidence factors (victim save
-  constraint, separate assisters, kill reward attribution) and attached as
-  diagnostics/unknowns/conflicts; they do not mutate deterministic bands yet.
+  `diagnostics` conflicts/constraints/notes). Bands/posture are derived from the
+  deterministic seeded joint team+player posterior (`unified-economy-joint-2026.01.1`,
+  `deterministic_joint_particle_posterior`): team metrics are the sum of the same
+  sample's active/unknown player slots, residual unknown-slot bands stay explicit,
+  and the fallback deterministic baseline assembler remains available for sparse
+  inputs. Active-round ledger kill evidence is compiled once into causal factors
+  applied to the joint state (resolved victim death/personal-save impossibility
+  without team weapon-loss inference, weapon-at-kill as use evidence only,
+  resolved-killer reward with assists excluded/conflicts withheld); scoreboard
+  brackets apply confidence-scaled freeze-end money/equipment likelihoods,
+  collapse correlated duplicate snapshots, cross-check cumulative KDA monotonicity/
+  death deltas, preserve conflicts, and never treat mid-round money as a post-buy
+  fact. A versioned aggregate-only band calibration/context-weight fixture
+  (`unified-band-calibration-2026.01.1`) bounds sample-derived band inflation.
   Omitted when no unified estimate could be assembled. The Economy companion
   and compact pop-out render this field as a provisional scoreboard (one row
   per player plus explicit unknown roster slots, team posture, ranges,
@@ -2323,3 +2341,17 @@ See `docs/vision-runtime-integration.md` and `fixtures/protocol/slice7.jsonl`.
   evidence compilation into unified diagnostics. Explicit per-strategy
   requests remain supported; adaptive policy is retained for diagnostics and
   no longer hard-selects default live estimates. No UI/storage schema change.
+- 2027-01-02: unified economy follow-up (EXTENSIBLE-010 joint/evidence/calibration/forecast):
+  default foundation `economyUnified` now comes from the deterministic seeded joint
+  team+player posterior (same-sample team sums, explicit latent unknown slots, hard
+  cap/half-start/pre=post+spent projections, deterministic resampling); causal kill
+  evidence and scoreboard brackets update the joint belief once (death/save without team
+  weapon-loss inference, weapon-at-kill use-only, resolved-killer reward/assists excluded,
+  duplicate bracket collapse, cumulative KDA monotonicity/death-delta constraints,
+  conflicts recorded, mid-round money ignored as post-buy fact). `economy.forecast` and
+  foundation forecasts consume unified joint-posterior team/player bands. Offline
+  `unified-economy-eval` adds `--predictor baseline|unified-mixture|unified-joint` and
+  aggregate-only calibration fixture derivation (`--calibration-out`); the embedded
+  `unified-band-calibration-2026.01.1` fixture is provisional (12-demo local subset,
+  no raw rows/identities). Existing estimators/calibrations remain registered and
+  unchanged; full validation/LODO refit is follow-up.

@@ -1,7 +1,7 @@
 # Vision/OCR Hillclimb Workbook
 
 **Status:** active experiment log (ongoing; not locked architecture).
-**Last updated:** 2027-01-01 (Anubis synthetic-vs-real GSI validation + capture lifecycle).
+**Last updated:** 2027-01-02 (ADR-010 joint posterior + evidence/scoreboard constraints + eval/calibration/forecast groundwork).
 **Purpose:** keep the incremental vision/OCR hillclimbing run recoverable across agent
 compactions/sessions — what was built, measured, rejected, and what comes next.
 
@@ -713,16 +713,17 @@ thin composition roots for these stage dumps once OCR is available.
 - **Visions runtime follow-ups:** full 227-row combined Stage 1→2 CLI parity (only local
   11-row smoke done), temporal state loop, capture/ROI resolution/scale calibration, provider
   cache-key lookup/general cache-format support; no production UI/engine wiring yet.
-- **Economy unified follow-ups:** section 1 groundwork and section 2 companion scoreboard UI
-  landed (see change log): deterministic context-weighted expert mixture replaces hard
-  `AdaptivePolicy` default selection, unified team+player contract is emitted as
-  `economyUnified` snapshots, active-round ledger kill evidence is compiled into unified
-  diagnostics, and the main Economy page + compact pop-out render provisional scoreboard rows
-  with ranges/posture/confidence/identity status/explicit unknown slots. Remaining: wire
-  compiled kill factors into joint/band posterior (still diagnostics only); scoreboard
-  snapshot/bracket constraints and joint particle/factor-graph core; shadow/opt-in rollout
-  decisions; full offline mixture/band calibration and validation; existing estimators/fixtures
-  remain provisional (not ground truth); ADR-010/plan 15 are authoritative.
+- **Economy unified follow-ups:** sections 1–2 landed earlier (expert mixture, `economyUnified`
+  scoreboard contract/UI, diagnostics-only kill evidence). 2027-01-02 follow-up landed the
+  deterministic seeded joint team+player posterior wired into live `economyUnified`, one-pass
+  kill-evidence + scoreboard-bracket update (duplicate collapse, monotonic KDA/death deltas,
+  conflicts, mid-round money not post-buy), sample-derived bands/posture, explicit fallback,
+  `unified-economy-eval --predictor unified-mixture|unified-joint`, provisional aggregate-only
+  calibration fixture/derivation, and forecast consumption of unified joint bands. Remaining:
+  full-corpus/LODO validation + honest fixture refit, vision/OCR calibrated likelihood/live
+  bridge, optional smoothing/joint-sample forecast propagation, rollout gates/UI validation;
+  existing estimators/fixtures remain provisional (not ground truth); ADR-010/plan 15 are
+  authoritative.
 - **Production artifact rule:** normal live sidecar must process in memory and not create
   JSONL/debug trees; only explicit opt-in local bounded debug/eval outputs.
 - **Security/provenance follow-ups before distribution:** upstream model URLs/notices, model
@@ -791,3 +792,15 @@ explicit unknown slots), rendered it on the main Economy page and compact always
 pop-out with matching CSS, included unified summary in live-signature refresh deduping, and
 added renderer/popout tests. Still provisional bands/diagnostics-only evidence; no
 calibration/evaluation run.
+- 2027-01-02: unified economy joint/evidence/calibration/forecast groundwork (ADR-010 /
+  plan 15): added deterministic joint ensemble with explicit unknown slots and team=sum(player)
+  samples; applied compiled kill evidence once (death/save, weapon use, killer reward only,
+  assister exclusion/conflict withholding); added scoreboard bracket compiler/constraints
+  (correlated duplicate collapse, cumulative KDA monotonicity/death delta, confidence-scaled
+  freeze-end money/equip likelihoods, mid-round money ignored, conflicts); wired live
+  foundation `economyUnified` and forecasts through joint posterior; added eval predictors
+  baseline/unified-mixture/unified-joint and aggregate-only calibration fixture
+  `unified-band-calibration-2026.01.1` (provisional, derived from a deterministic 12-demo
+  local subset with sample counts, no raw names/IDs; all older expert/calibration fixtures
+  untouched). Targeted Rust/renderer/self-test validation only; full validation/LODO refit
+  remains separate.

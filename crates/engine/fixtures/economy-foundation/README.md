@@ -4,6 +4,26 @@ All committed fixtures are aggregate-only (no player identifiers, names, raw
 rows or demo identifiers), embedded via `include_str!` and fitted offline from
 the local 12-demo corpus. Eval reports remain gitignored under `eval/`.
 
+## Unified band/mixture calibration (`unified-band-calibration-2026.01.json`)
+
+`unified-band-calibration-2026.01.json` (`UnifiedBandCalibration`, version
+`unified-band-calibration-2026.01.1`) stores aggregate-only frozen context
+mixture weights (`base`, `manualActive`, `directObservation`, `noHistory`) and
+bounded per-evidence-regime band inflation factors consumed by the unified
+expert mixture and joint posterior. The committed provisional fixture was
+derived from a deterministic 12-demo local subset across `roster_kda` and
+`scoreboard_money_oracle` (3,952 team / 19,760 player numeric observations;
+no raw names/IDs/rows). It is a provisional band-undercoverage correction, not
+universal ground truth; full local-corpus/LODO refit is a follow-up.
+
+```sh
+unified-economy-eval --predictor unified-joint --limit 12   --evidence-regimes roster_kda,scoreboard_money_oracle   --out eval/unified-economy-eval/calibration-input   --calibration-out crates/engine/fixtures/economy-foundation/unified-band-calibration-2026.01.json
+```
+
+The derivation clamps inflation to a bounded safety range and keeps small
+sample slices neutral. Existing expert/legacy calibration fixtures are not
+modified.
+
 ## Adaptive policy (`adaptive-2025.12.json`)
 
 `adaptive-2025.12.json` (`AdaptivePolicy`, version `adaptive-2025.12.1`)
