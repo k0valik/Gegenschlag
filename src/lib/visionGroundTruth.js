@@ -1106,11 +1106,20 @@ function extractGroundTruthCorpus(options = {}, deps = {}) {
   const parser = deps.parser || options.parser || defaultParser;
   const files = collectDemoFiles({
     demos: options.demos,
-    demoDirs: options.demoDirs !== undefined ? options.demoDirs : [demoDir]
+    demoDirs: options.demoDirs !== undefined ? options.demoDirs : options.demos && options.demos.length ? [] : [demoDir]
   });
   const linkData = buildDemoLinks({ root, corpusIndexPath, capturesDir });
   fs.mkdirSync(outDir, { recursive: true });
   const parserInfo = typeof parser.info === 'function' ? parser.info() : { source: 'unknown', build: null };
+  const indexFilePath = path.join(outDir, 'index.json');
+  const mergeExisting = Boolean(options.mergeExisting);
+  const existingIndex = mergeExisting ? readJsonFile(indexFilePath) : null;
+  if (mergeExisting && existingIndex && existingIndex.schema !== SCHEMA) {
+    throw new Error(`Existing ground-truth index schema mismatch (${existingIndex.schema || 'unknown'} != ${SCHEMA}); run a full rebuild`);
+  }
+  const selectedDemoNames = new Set(files.map(file => path.basename(file)));
+  const existingDemos = existingIndex && Array.isArray(existingIndex.demos) ? existingIndex.demos : [];
+  const preservedDemos = existingDemos.filter(entry => !selectedDemoNames.has(entry.demo));
   const demos = [];
   const errors = [];
   const totals = {
@@ -1178,6 +1187,34 @@ function extractGroundTruthCorpus(options = {}, deps = {}) {
     }
   }
 
+  const mergedDemos = mergeExisting
+    ? [...preservedDemos, ...demos].sort((a, b) => String(a.sourcePath || a.demo).localeCompare(String(b.sourcePath || b.demo)))
+    : demos;
+  const mergedTotals = {
+    rounds: 0,
+    kills: 0,
+    playerTeamEvents: 0,
+    itemPurchases: 0,
+    itemPickups: 0,
+    itemEquips: 0,
+    itemDrops: 0,
+    snapshots: 0
+  };
+  let mergedTotalMs = 0;
+  for (const entry of mergedDemos) {
+    if (entry.status !== 'ok' || !entry.counts) continue;
+    for (const key of Object.keys(mergedTotals)) {
+      mergedTotals[key] += entry.counts[key] || 0;
+    }
+    mergedTotalMs += entry.timings?.totalMs || 0;
+  }
+  const mergedErrors = mergedDemos
+    .filter(entry => entry.status === 'error')
+    .map(entry => ({
+      demo: entry.demo,
+      sourcePath: entry.sourcePath,
+      error: entry.error
+    }));
   const index = {
     schema: SCHEMA,
     generatedAt: new Date().toISOString(),
@@ -1201,27 +1238,32 @@ function extractGroundTruthCorpus(options = {}, deps = {}) {
       corpusIndex: linkData.sources.corpusIndex,
       capturesDir: linkData.sources.capturesDir,
       unmatchedCaptures: linkData.unmatchedCaptures,
-      demosWithSyntheticSessions: demos.filter(entry => entry.links?.syntheticSessions?.length).length,
-      demosWithCaptures: demos.filter(entry => entry.links?.captures?.length).length
+      demosWithSyntheticSessions: mergedDemos.filter(entry => entry.links?.syntheticSessions?.length).length,
+      demosWithCaptures: mergedDemos.filter(entry => entry.links?.captures?.length).length
     },
     counts: {
-      demosRequested: files.length,
-      demos: demos.length,
-      ok: demos.filter(entry => entry.status === 'ok').length,
-      errors: errors.length,
-      ...totals,
-      totalMs: Math.round(totalMs * 10) / 10
+      demosRequested: mergeExisting ? mergedDemos.length : files.length,
+      parsedThisRun: files.length,
+      demos: mergedDemos.length,
+      ok: mergedDemos.filter(entry => entry.status === 'ok').length,
+      errors: mergedErrors.length,
+      ...mergedTotals,
+      totalMs: Math.round(mergedTotalMs * 10) / 10
     },
-    demos,
-    errors
+    demos: mergedDemos,
+    errors: mergedErrors
   };
-  writeJson(path.join(outDir, 'index.json'), index);
+  writeJson(indexFilePath, index);
   return { index, outDir };
 }
 
 function formatSummary(index, outDir) {
+  const parsedNote =
+    index.counts.parsedThisRun !== undefined && index.counts.parsedThisRun !== index.counts.demos
+      ? ` (${index.counts.parsedThisRun} parsed this run, merged into existing index)`
+      : '';
   const lines = [
-    `Vision demo ground truth: ${index.counts.ok}/${index.counts.demos} demo(s) parsed, ` +
+    `Vision demo ground truth: ${index.counts.ok}/${index.counts.demos} demo(s) parsed${parsedNote}, ` +
       `${index.counts.rounds} rounds, ${index.counts.kills} kills, ` +
       `${index.counts.itemPurchases} purchases, ${index.counts.itemPickups} pickups, ` +
       `${index.counts.itemEquips} equips, ${index.counts.snapshots} snapshots, ` +

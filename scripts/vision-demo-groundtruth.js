@@ -11,6 +11,9 @@
 // Usage:
 //   node scripts/vision-demo-groundtruth.js [--demo-dir <dir>] [--demo <file>]... \
 //     [--out <dir>] [--corpus-index <file>] [--captures-dir <dir>] [--json]
+// With no explicit --demo, every demo in --demo-dir is parsed (full rebuild).
+// Explicit --demo file(s) parse only those demos and merge them into the existing
+// index/output root, preserving unchanged demos' extracted facts and links.
 const path = require('path');
 const { extractGroundTruthCorpus, formatSummary } = require('../src/lib/visionGroundTruth');
 
@@ -18,7 +21,8 @@ const ROOT = path.resolve(__dirname, '..');
 const USAGE =
   'Usage: node scripts/vision-demo-groundtruth.js [--demo-dir <dir>] [--demo <file>]...\n' +
   '       [--out <dir>] [--corpus-index <file>] [--captures-dir <dir>] [--json]\n' +
-  'Reads .dem files in place via src/lib/parserAdapter.js; writes normalized JSON/JSONL + index.json';
+  'Reads .dem files in place via src/lib/parserAdapter.js; writes normalized JSON/JSONL + index.json\n' +
+  'No --demo: full parse of --demo-dir. Explicit --demo(s): parse only those and merge into existing index.';
 
 function parseArgs(argv) {
   const out = {
@@ -70,7 +74,8 @@ function main(argv = process.argv.slice(2)) {
       demoDirs: options.demoDirs.length || options.demos.length ? options.demoDirs : [path.join(ROOT, 'demos')],
       outDir: path.resolve(options.out),
       corpusIndexPath: path.resolve(options.corpusIndex),
-      capturesDir: path.resolve(options.capturesDir)
+      capturesDir: path.resolve(options.capturesDir),
+      mergeExisting: options.demos.length > 0
     });
   } catch (error) {
     console.error(error.message);

@@ -91,15 +91,26 @@ Both `demos/` and `eval/` are gitignored; never `git add` raw match files, frame
    - every manifest frame `filePath` exists and has matching `bytes`; report frame count/range
    - do not print token values while checking; never copy/commit secrets.
 7. **Optional local indexing (allowed, not required right away):** after the raw archive is
-   complete you may refresh the gitignored indexes (ground truth first so correlation can match
-   map + round count; corpus extraction can follow):
+   complete you may refresh the gitignored indexes. For a newly added match, use the targeted
+   single-demo / single-capture merge path so unchanged demos/screenshots are not reparsed:
+
+   ```bash
+   node scripts/vision-demo-groundtruth.js --demo demos/<match>.dem
+   python3 crates/engine/scripts/vision/corpus_catalog.py --capture <sessionId>
+   ```
+
+   `--demo` parses only that demo and merges it into the existing ground-truth index; `--capture`
+   (alias `--session`) processes only that capture session's ROI crops/metadata and merges them
+   into the existing corpus index (old session records and overview sheets are preserved).
+   If there is no existing index/output yet, or you changed schema/ROI/extractor/parser logic and
+   need a full verification rebuild, run the full commands instead:
 
    ```bash
    node scripts/vision-demo-groundtruth.js
    python3 crates/engine/scripts/vision/corpus_catalog.py
    ```
 
-   These only rebuild `eval/vision/ground-truth/` (demo facts/links) and `eval/vision/corpus/`
+   These only refresh `eval/vision/ground-truth/` (demo facts/links) and `eval/vision/corpus/`
    (frame/ROI index/contact sheets). They are allowed local prep, not calibration/evaluation.
    Skip them if the user asked for raw-only or the machine is busy; do not run OCR, calibration
    scripts, benchmarks, or test suites.

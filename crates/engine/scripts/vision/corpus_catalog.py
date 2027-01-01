@@ -13,18 +13,28 @@ used. Raw frames/crops/contact sheets stay under the gitignored `eval/` tree.
 Run from the repo root:
 
     python3 crates/engine/scripts/vision/corpus_catalog.py
+    python3 crates/engine/scripts/vision/corpus_catalog.py --capture <sessionId|path> [...]
     python3 crates/engine/scripts/vision/corpus_catalog.py --self-test
+
+With no --capture/--session, all capture sessions are rebuilt from scratch.
+With one or more --capture/--session selectors, only those sessions are
+processed (ROI crops + metadata) and merged into the existing index/output;
+unchanged sessions keep their existing frame records and overview sheets.
 """
 from __future__ import annotations
 
 import argparse
 import base64
 import hashlib
+import io
 import json
 import math
+import os
 import statistics
 import sys
 import tempfile
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -77,6 +87,13 @@ OVERVIEW_THUMB = (192, 108)
 CANDIDATE_COLUMNS = 4
 CANDIDATE_ROWS = 6
 CANDIDATE_THUMB = (320, 180)
+
+# Source-resolution ROI crops stay lossless PNG; level 1 is much faster to write
+# than Pillow's default/higher zlib levels while keeping files ~10% larger.
+CROP_PNG_COMPRESS_LEVEL = 1
+IO_WORKERS = max(1, min(8, os.cpu_count() or 1))
+PREFETCH_IMAGES = 4
+MAX_PENDING_CROP_SAVES = IO_WORKERS * 2
 
 FONT_CANDIDATES = (
     "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
@@ -190,60 +207,61 @@ def image_diff_metrics(
     }
 
 
+LUT_LT85 = [255 if value < 85 else 0 for value in range(256)]
+LUT_LT80 = [255 if value < 80 else 0 for value in range(256)]
+LUT_GT24 = [255 if value > 24 else 0 for value in range(256)]
+
+
 def extract_scoreboard_features(crop: Image.Image) -> dict:
     """Cheap visual features for a likely centered scoreboard table overlay.
 
     The scoreboard ROI is reduced to 160px wide (analysis only; saved crops are
     untouched) and summarized by dark/low-saturation pixel fractions in the
     center, all ROI, and side margins, plus center dominance and edge density.
+    Pixel masks/histograms are evaluated with Pillow C operations (same values
+    as the former per-pixel Python loops).
     """
     width = 160
     height = max(1, round(width * crop.height / max(1, crop.width)))
     small = crop.convert("RGB").resize((width, height), Image.Resampling.BILINEAR)
-    luma = small.convert("L").tobytes()
-    sat = small.convert("HSV").split()[1].tobytes()
+    luma_image = small.convert("L")
+    sat_image = small.convert("HSV").split()[1]
+    luma = luma_image.tobytes()
+    sat = sat_image.tobytes()
     n = width * height
 
     mean_luma = sum(luma) / n
     mean_sat = sum(sat) / n
-    black_ratio = sum(1 for value in luma if value < 15) / n
+    black_ratio = sum(luma_image.histogram()[:15]) / n
 
     x_left = int(0.12 * width)
     x_right = int(0.88 * width)
     xc0, xc1 = int(0.25 * width), int(0.75 * width)
     yc0, yc1 = int(0.10 * height), int(0.90 * height)
 
-    counts = {
-        "all": [0, 0],
-        "left": [0, 0],
-        "right": [0, 0],
-        "center": [0, 0],
+    dark_mask = ImageChops.darker(
+        luma_image.point(LUT_LT85), sat_image.point(LUT_LT80)
+    )
+    masks = {
+        "all": (dark_mask, n),
+        "left": (dark_mask.crop((0, 0, x_left, height)), x_left * height),
+        "right": (
+            dark_mask.crop((x_right, 0, width, height)),
+            (width - x_right) * height,
+        ),
+        "center": (
+            dark_mask.crop((xc0, yc0, xc1, yc1)),
+            (xc1 - xc0) * (yc1 - yc0),
+        ),
     }
-    for y in range(height):
-        row = y * width
-        for x in range(width):
-            idx = row + x
-            is_dark = luma[idx] < 85 and sat[idx] < 80
-            counts["all"][1] += 1
-            if x < x_left:
-                counts["left"][1] += 1
-            if x >= x_right:
-                counts["right"][1] += 1
-            in_center = xc0 <= x < xc1 and yc0 <= y < yc1
-            if in_center:
-                counts["center"][1] += 1
-            if is_dark:
-                counts["all"][0] += 1
-                if x < x_left:
-                    counts["left"][0] += 1
-                if x >= x_right:
-                    counts["right"][0] += 1
-                if in_center:
-                    counts["center"][0] += 1
+    dark_counts = {
+        key: (mask.histogram()[255], total)
+        for key, (mask, total) in masks.items()
+    }
 
     def frac(key: str) -> float:
-        total = counts[key][1]
-        return counts[key][0] / total if total else 0.0
+        count, total = dark_counts[key]
+        return count / total if total else 0.0
 
     dark_all = frac("all")
     dark_left = frac("left")
@@ -251,16 +269,21 @@ def extract_scoreboard_features(crop: Image.Image) -> dict:
     dark_center = frac("center")
     dominance = dark_center - max(dark_left, dark_right)
 
-    edge_pixels = 0
     pair_count = max(1, (width - 1) * (height - 1))
-    for y in range(height - 1):
-        row = y * width
-        for x in range(width - 1):
-            v = luma[row + x]
-            gx = abs(luma[row + x + 1] - v)
-            gy = abs(luma[row + width + x] - v)
-            if gx + gy > 24:
-                edge_pixels += 1
+    if width > 1 and height > 1:
+        base = luma_image.crop((0, 0, width - 1, height - 1))
+        diff_x = ImageChops.difference(
+            base, luma_image.crop((1, 0, width, height - 1))
+        )
+        diff_y = ImageChops.difference(
+            base, luma_image.crop((0, 1, width - 1, height))
+        )
+        edge_mask = ImageChops.add(diff_x, diff_y, scale=1.0, offset=0).point(
+            LUT_GT24
+        )
+        edge_pixels = edge_mask.histogram()[255]
+    else:
+        edge_pixels = 0
     edge_density = edge_pixels / pair_count
 
     return {
@@ -621,58 +644,129 @@ def discover_sessions(captures_dir: Path) -> tuple[list[dict], list[dict]]:
     return sessions, skipped
 
 
-def process_corpus(captures_dir: Path, out_dir: Path) -> dict:
-    sessions, skipped_sessions = discover_sessions(captures_dir)
-    if not sessions:
-        raise RuntimeError(f"no capture sessions with frames found under {captures_dir}")
+def load_rgb_and_hash(path: Path) -> tuple[Image.Image, str, int]:
+    """Read one source frame once: SHA-256 the file bytes and decode RGB for ROI work."""
+    data = path.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    with Image.open(io.BytesIO(data)) as opened:
+        image = opened.convert("RGB")
+    return image, digest, len(data)
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-    rois_dir = out_dir / "rois"
-    rois_dir.mkdir(parents=True, exist_ok=True)
-    labels = load_labels(out_dir)
 
-    all_frames: list[dict] = []
-    all_groups: list[dict] = []
-    all_segments: list[dict] = []
-    representatives: list[dict] = []
-    session_summaries: list[dict] = []
+def save_png_crop(crop: Image.Image, path: Path) -> None:
+    crop.save(path, format="PNG", compress_level=CROP_PNG_COMPRESS_LEVEL)
 
-    for session in sessions:
-        session_id = session["sessionId"]
-        session_dir = session["sessionDir"]
-        match_summary = session_match_summary(session["matchLink"])
 
-        for roi_name in ("killfeed", "scoreboard"):
-            (rois_dir / roi_name / session_id).mkdir(parents=True, exist_ok=True)
+def build_session_summary(
+    session_id: str,
+    session_dir_rel: str,
+    manifest_path: str | None,
+    match_link_path: str | None,
+    match_summary: dict | None,
+    session_frames: list[dict],
+    session_groups: list[dict],
+) -> dict:
+    dims_seen = sorted(
+        {f"{frame['width']}x{frame['height']}" for frame in session_frames}
+    )
+    trigger_counts: dict[str, int] = {}
+    phase_counts: dict[str, int] = {}
+    match_quality_counts: dict[str, int] = {}
+    round_values = set()
+    map_values = set()
+    for frame in session_frames:
+        trigger_counts[str(frame.get("trigger"))] = (
+            trigger_counts.get(str(frame.get("trigger")), 0) + 1
+        )
+        phase = str(frame.get("roundPhase"))
+        phase_counts[phase] = phase_counts.get(phase, 0) + 1
+        quality = str((frame.get("alignment") or {}).get("matchQuality"))
+        match_quality_counts[quality] = match_quality_counts.get(quality, 0) + 1
+        round_values.add(frame.get("round"))
+        map_values.add(frame.get("map"))
+    return {
+        "sessionId": session_id,
+        "sessionDir": session_dir_rel,
+        "manifestPath": manifest_path,
+        "matchLinkPath": match_link_path,
+        "matchLink": match_summary,
+        "map": (
+            next(iter(map_values))
+            if len(map_values) == 1
+            else sorted(str(v) for v in map_values)
+        ),
+        "rounds": sorted(v for v in round_values if v is not None),
+        "frameCount": len(session_frames),
+        "firstFrameId": session_frames[0]["frameId"],
+        "lastFrameId": session_frames[-1]["frameId"],
+        "dimensions": dims_seen,
+        "triggerCounts": trigger_counts,
+        "roundPhaseCounts": phase_counts,
+        "matchQualityCounts": match_quality_counts,
+        "groupCount": len(session_groups),
+        "staticGroupCount": sum(1 for g in session_groups if g["kind"] == "static"),
+        "activityGroupCount": sum(1 for g in session_groups if g["kind"] == "activity"),
+        "representativeCount": len(session_groups),
+        "scoreboardCandidateCount": sum(
+            1 for f in session_frames if f["scoreboard"]["candidate"]
+        ),
+    }
 
-        session_frames: list[dict] = []
-        groups_frames: list[list[dict]] = []
-        current_group: list[dict] = []
 
-        previous_gray: dict[str, Image.Image] = {}
-        previous_sig: dict[str, bytes] = {}
-        previous_frame_id: int | None = None
-        anchor_gray: dict[str, Image.Image] = {}
-        anchor_sig: dict[str, bytes] = {}
+def process_session(
+    session: dict, out_dir: Path, rois_dir: Path
+) -> tuple[list[dict], list[dict], list[dict], list[dict], dict]:
+    """Process one capture session into records, groups, segments, reps and summary."""
+    session_id = session["sessionId"]
+    session_dir = session["sessionDir"]
+    match_summary = session_match_summary(session["matchLink"])
+    for roi_name in ("killfeed", "scoreboard"):
+        (rois_dir / roi_name / session_id).mkdir(parents=True, exist_ok=True)
 
-        dims_seen = set()
-        trigger_counts: dict[str, int] = {}
-        phase_counts: dict[str, int] = {}
-        match_quality_counts: dict[str, int] = {}
-        round_values = set()
-        map_values = set()
+    session_frames: list[dict] = []
+    groups_frames: list[list[dict]] = []
+    current_group: list[dict] = []
 
-        for frame_index, frame_meta in enumerate(session["frames"]):
+    previous_gray: dict[str, Image.Image] = {}
+    previous_sig: dict[str, bytes] = {}
+    previous_frame_id: int | None = None
+    anchor_gray: dict[str, Image.Image] = {}
+    anchor_sig: dict[str, bytes] = {}
+
+    frames_meta = session["frames"]
+    source_paths = []
+    for frame_meta in frames_meta:
+        source_path = session_dir / frame_meta["filePath"]
+        if not source_path.is_file():
+            raise FileNotFoundError(
+                f"missing frame file for session {session_id}: {source_path}"
+            )
+        source_paths.append(source_path)
+
+    with ThreadPoolExecutor(max_workers=IO_WORKERS) as load_pool, ThreadPoolExecutor(
+        max_workers=IO_WORKERS
+    ) as save_pool:
+        image_futures: dict[int, object] = {}
+        next_load = 0
+
+        def pump_prefetch(current_index: int) -> None:
+            nonlocal next_load
+            while (
+                next_load < len(frames_meta)
+                and next_load < current_index + PREFETCH_IMAGES
+            ):
+                image_futures[next_load] = load_pool.submit(
+                    load_rgb_and_hash, source_paths[next_load]
+                )
+                next_load += 1
+
+        pending_saves: deque = deque()
+        for frame_index, frame_meta in enumerate(frames_meta):
             frame_id = int(frame_meta["frameId"])
-            source_path = session_dir / frame_meta["filePath"]
-            if not source_path.is_file():
-                raise FileNotFoundError(f"missing frame file for session {session_id}: {source_path}")
-
-            width = height = None
-            with Image.open(source_path) as opened:
-                image = opened.convert("RGB")
-                width, height = image.size
-            dims_seen.add(f"{width}x{height}")
+            pump_prefetch(frame_index)
+            image, source_sha256, file_size = image_futures.pop(frame_index).result()
+            width, height = image.size
+            source_path = source_paths[frame_index]
 
             roi_boxes = {}
             roi_crops = {}
@@ -691,12 +785,19 @@ def process_corpus(captures_dir: Path, out_dir: Path) -> dict:
                 }
                 crop = image.crop((box["x"], box["y"], box["right"], box["bottom"]))
                 if crop.size != (box["w"], box["h"]):
-                    raise RuntimeError(f"crop geometry mismatch for {session_id} #{frame_id} {roi_name}")
+                    raise RuntimeError(
+                        f"crop geometry mismatch for {session_id} #{frame_id} {roi_name}"
+                    )
                 crop_rel = (
-                    Path("rois") / roi_name / session_id / f"frame-{frame_id:08d}.png"
+                    Path("rois")
+                    / roi_name
+                    / session_id
+                    / f"frame-{frame_id:08d}.png"
                 )
                 crop_path = out_dir / crop_rel
-                crop.save(crop_path, format="PNG", compress_level=3)
+                pending_saves.append(save_pool.submit(save_png_crop, crop, crop_path))
+                while len(pending_saves) >= MAX_PENDING_CROP_SAVES:
+                    pending_saves.popleft().result()
                 crops_png[roi_name] = crop
                 roi_crops[roi_name] = str(crop_rel)
                 gray = crop.convert("L")
@@ -714,7 +815,9 @@ def process_corpus(captures_dir: Path, out_dir: Path) -> dict:
             if previous_frame_id is not None:
                 for roi_name in ("killfeed", "scoreboard"):
                     if previous_gray[roi_name].size == roi_gray[roi_name].size:
-                        metric = image_diff_metrics(previous_gray[roi_name], roi_gray[roi_name])
+                        metric = image_diff_metrics(
+                            previous_gray[roi_name], roi_gray[roi_name]
+                        )
                         metric["signatureMeanAbsDiff"] = round(
                             signature_mean_abs_diff(
                                 previous_sig[roi_name], sig_bytes[roi_name]
@@ -773,8 +876,8 @@ def process_corpus(captures_dir: Path, out_dir: Path) -> dict:
                 "manifestHeight": frame_meta.get("height"),
                 "capturedAtMs": frame_meta.get("capturedAtMs"),
                 "trigger": frame_meta.get("trigger"),
-                "fileSizeBytes": source_path.stat().st_size,
-                "sha256": hash_file(source_path),
+                "fileSizeBytes": file_size,
+                "sha256": source_sha256,
                 "round": corr.get("round"),
                 "roundPhase": corr.get("roundPhase"),
                 "map": corr.get("map"),
@@ -805,19 +908,13 @@ def process_corpus(captures_dir: Path, out_dir: Path) -> dict:
             }
             session_frames.append(record)
 
-            # Anchored near-identical clustering on both ROI crops.
+            # Anchored near-identical clustering on both ROI crops. Check the
+            # cheap signature first so active frames reject before full-res diff.
             near_identical = False
             if current_group and anchor_sig and anchor_gray:
                 near_identical = True
                 for roi_name in ("killfeed", "scoreboard"):
                     if anchor_gray[roi_name].size != roi_gray[roi_name].size:
-                        near_identical = False
-                        break
-                    anchor_diff = image_diff_metrics(anchor_gray[roi_name], roi_gray[roi_name])
-                    if anchor_diff.get("sizeMismatch"):
-                        near_identical = False
-                        break
-                    if anchor_diff["changedPixelRatio"] > MAX_CHANGED_PIXEL_RATIO:
                         near_identical = False
                         break
                     if (
@@ -826,6 +923,15 @@ def process_corpus(captures_dir: Path, out_dir: Path) -> dict:
                         )
                         > MAX_SIGNATURE_MEAN_ABS_DIFF
                     ):
+                        near_identical = False
+                        break
+                    anchor_diff = image_diff_metrics(
+                        anchor_gray[roi_name], roi_gray[roi_name]
+                    )
+                    if anchor_diff.get("sizeMismatch"):
+                        near_identical = False
+                        break
+                    if anchor_diff["changedPixelRatio"] > MAX_CHANGED_PIXEL_RATIO:
                         near_identical = False
                         break
             if current_group and near_identical:
@@ -841,68 +947,95 @@ def process_corpus(captures_dir: Path, out_dir: Path) -> dict:
             previous_sig = sig_bytes
             previous_frame_id = frame_id
 
-            trigger_counts[str(frame_meta.get("trigger"))] = (
-                trigger_counts.get(str(frame_meta.get("trigger")), 0) + 1
-            )
-            phase = str(corr.get("roundPhase"))
-            phase_counts[phase] = phase_counts.get(phase, 0) + 1
-            quality = str(corr.get("matchQuality"))
-            match_quality_counts[quality] = match_quality_counts.get(quality, 0) + 1
-            round_values.add(corr.get("round"))
-            map_values.add(corr.get("map"))
+        for pending in pending_saves:
+            pending.result()
 
-        if current_group:
-            groups_frames.append(current_group)
+    if current_group:
+        groups_frames.append(current_group)
 
-        session_groups: list[dict] = []
-        for group_index, group_frames in enumerate(groups_frames, start=1):
-            group_record = build_group_record(
-                session_id, group_index, group_frames, match_summary
-            )
-            session_groups.append(group_record)
-            rep = next(frame for frame in group_frames if frame["representative"])
-            rep_public = public_value(rep)
-            rep_public["representativeForFrames"] = [
-                frame["frameId"] for frame in group_frames
-            ]
-            rep_public["representativeReason"] = group_record["representativeReason"]
-            representatives.append(rep_public)
-        session_segments = build_segments(session_id, session_groups)
-
-        all_groups.extend(session_groups)
-        all_segments.extend(session_segments)
-        all_frames.extend(session_frames)
-
-        session_summaries.append(
-            {
-                "sessionId": session_id,
-                "sessionDir": repo_relative(session_dir),
-                "manifestPath": repo_relative(session["manifestPath"]),
-                "matchLinkPath": (
-                    repo_relative(session["matchLinkPath"])
-                    if session["matchLinkPath"]
-                    else None
-                ),
-                "matchLink": match_summary,
-                "map": next(iter(map_values)) if len(map_values) == 1 else sorted(str(v) for v in map_values),
-                "rounds": sorted(v for v in round_values if v is not None),
-                "frameCount": len(session_frames),
-                "firstFrameId": session_frames[0]["frameId"],
-                "lastFrameId": session_frames[-1]["frameId"],
-                "dimensions": sorted(dims_seen),
-                "triggerCounts": trigger_counts,
-                "roundPhaseCounts": phase_counts,
-                "matchQualityCounts": match_quality_counts,
-                "groupCount": len(session_groups),
-                "staticGroupCount": sum(1 for g in session_groups if g["kind"] == "static"),
-                "activityGroupCount": sum(1 for g in session_groups if g["kind"] == "activity"),
-                "representativeCount": len(session_groups),
-                "scoreboardCandidateCount": sum(
-                    1 for f in session_frames if f["scoreboard"]["candidate"]
-                ),
-            }
+    session_groups: list[dict] = []
+    representatives: list[dict] = []
+    for group_index, group_frames in enumerate(groups_frames, start=1):
+        group_record = build_group_record(
+            session_id, group_index, group_frames, match_summary
         )
+        session_groups.append(group_record)
+        rep = next(frame for frame in group_frames if frame["representative"])
+        rep_public = public_value(rep)
+        rep_public["representativeForFrames"] = [
+            frame["frameId"] for frame in group_frames
+        ]
+        rep_public["representativeReason"] = group_record["representativeReason"]
+        representatives.append(rep_public)
+    session_segments = build_segments(session_id, session_groups)
+    session_summary = build_session_summary(
+        session_id,
+        repo_relative(session_dir),
+        repo_relative(session["manifestPath"]),
+        (
+            repo_relative(session["matchLinkPath"])
+            if session["matchLinkPath"]
+            else None
+        ),
+        match_summary,
+        session_frames,
+        session_groups,
+    )
+    return session_frames, session_groups, session_segments, representatives, session_summary
 
+
+def resolve_selected_sessions(
+    sessions: list[dict], selectors: list[str], captures_dir: Path
+) -> list[dict]:
+    """Resolve CLI selectors (session id, dir name, or capture dir path)."""
+    matched: list[dict] = []
+    seen: set[str] = set()
+    for selector in selectors:
+        found = None
+        selector_path = Path(selector)
+        if selector_path.is_dir():
+            resolved = selector_path.resolve()
+            found = next(
+                (s for s in sessions if s["sessionDir"].resolve() == resolved), None
+            )
+        if found is None:
+            candidate_dir = captures_dir / selector
+            if candidate_dir.is_dir():
+                resolved = candidate_dir.resolve()
+                found = next(
+                    (s for s in sessions if s["sessionDir"].resolve() == resolved), None
+                )
+        if found is None:
+            found = next(
+                (
+                    s
+                    for s in sessions
+                    if s["sessionId"] == selector
+                    or s["sessionDir"].name == selector
+                ),
+                None,
+            )
+        if found is None:
+            raise RuntimeError(f"capture session not found: {selector}")
+        if found["sessionId"] not in seen:
+            seen.add(found["sessionId"])
+            matched.append(found)
+    return matched
+
+
+def finalize_corpus(
+    out_dir: Path,
+    captures_dir: Path,
+    all_frames: list[dict],
+    all_groups: list[dict],
+    all_segments: list[dict],
+    representatives: list[dict],
+    session_summaries: list[dict],
+    skipped_sessions: list[dict],
+    labels: dict[tuple[str, int], dict],
+    overview_sessions: set[str] | None = None,
+    merge_sheets: bool = False,
+) -> dict:
     write_jsonl(out_dir / "frames.jsonl", all_frames)
     write_jsonl(out_dir / "representatives.jsonl", representatives)
 
@@ -967,7 +1100,12 @@ def process_corpus(captures_dir: Path, out_dir: Path) -> dict:
     write_jsonl(out_dir / "scoreboard_candidates.jsonl", candidate_rows)
 
     contact_sheets = generate_contact_sheets(
-        out_dir, all_frames, candidate_frames_sorted, labels
+        out_dir,
+        all_frames,
+        candidate_frames_sorted,
+        labels,
+        overview_sessions=overview_sessions,
+        merge_existing=merge_sheets,
     )
 
     # Summary + score distribution and optional label agreement.
@@ -995,7 +1133,11 @@ def process_corpus(captures_dir: Path, out_dir: Path) -> dict:
         positive_labels = {
             key for key, value in labels.items() if value.get("label") == "positive"
         }
-        candidate_keys = {(f["sessionId"], f["frameId"]) for f in all_frames if f["scoreboard"]["candidate"]}
+        candidate_keys = {
+            (f["sessionId"], f["frameId"])
+            for f in all_frames
+            if f["scoreboard"]["candidate"]
+        }
         all_keys = {(f["sessionId"], f["frameId"]) for f in all_frames}
         labeled_keys = positive_labels | {
             key for key, value in labels.items() if value.get("label") == "negative"
@@ -1216,11 +1358,171 @@ def process_corpus(captures_dir: Path, out_dir: Path) -> dict:
     return summary
 
 
+def process_corpus(
+    captures_dir: Path,
+    out_dir: Path,
+    select_sessions: list[str] | None = None,
+) -> dict:
+    sessions, skipped_sessions = discover_sessions(captures_dir)
+    if not sessions:
+        raise RuntimeError(f"no capture sessions with frames found under {captures_dir}")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    rois_dir = out_dir / "rois"
+    rois_dir.mkdir(parents=True, exist_ok=True)
+    labels = load_labels(out_dir)
+
+    if select_sessions:
+        targets = resolve_selected_sessions(sessions, select_sessions, captures_dir)
+        selected_ids = {session["sessionId"] for session in targets}
+        existing_frames = read_jsonl(out_dir / "frames.jsonl")
+        existing_groups_payload = {}
+        groups_path = out_dir / "activity_groups.json"
+        if groups_path.is_file():
+            existing_groups_payload = json.loads(groups_path.read_text(encoding="utf-8"))
+        existing_reps = read_jsonl(out_dir / "representatives.jsonl")
+        existing_summary_path = out_dir / "summary.json"
+        existing_summary = {}
+        if existing_summary_path.is_file():
+            existing_summary = json.loads(existing_summary_path.read_text(encoding="utf-8"))
+        if existing_frames:
+            if existing_summary and existing_summary.get("schemaVersion") != SCHEMA_VERSION:
+                raise RuntimeError(
+                    "existing corpus schemaVersion mismatch; run a full rebuild without --capture"
+                )
+            if any(
+                int(frame.get("schemaVersion", SCHEMA_VERSION)) != SCHEMA_VERSION
+                for frame in existing_frames
+            ):
+                raise RuntimeError(
+                    "existing frames.jsonl schemaVersion mismatch; run a full rebuild without --capture"
+                )
+            existing_roi = (existing_summary.get("roiProfile") or {}).get("id")
+            if existing_roi not in (None, ROI_PROFILE_ID):
+                raise RuntimeError(
+                    "existing corpus ROI profile mismatch; run a full rebuild without --capture"
+                )
+        old_summaries = {
+            entry["sessionId"]: entry
+            for entry in existing_summary.get("sessions", [])
+            if entry.get("sessionId") not in selected_ids
+        }
+        all_frames = [
+            frame
+            for frame in existing_frames
+            if frame.get("sessionId") not in selected_ids
+        ]
+        all_groups = [
+            group
+            for group in existing_groups_payload.get("groups", [])
+            if group.get("sessionId") not in selected_ids
+        ]
+        all_segments = [
+            segment
+            for segment in existing_groups_payload.get("segments", [])
+            if segment.get("sessionId") not in selected_ids
+        ]
+        representatives = [
+            rep
+            for rep in existing_reps
+            if rep.get("sessionId") not in selected_ids
+        ]
+        new_summaries: list[dict] = []
+        merge_sheets = True
+        overview_sessions: set[str] | None = selected_ids
+    else:
+        selected_ids = set()
+        old_summaries = {}
+        all_frames = []
+        all_groups = []
+        all_segments = []
+        representatives = []
+        new_summaries = []
+        merge_sheets = False
+        overview_sessions = None
+        targets = sessions
+        existing_frames = []
+
+    for session in targets:
+        (
+            session_frames,
+            session_groups,
+            session_segments,
+            session_reps,
+            session_summary,
+        ) = process_session(session, out_dir, rois_dir)
+        all_frames.extend(session_frames)
+        all_groups.extend(session_groups)
+        all_segments.extend(session_segments)
+        representatives.extend(session_reps)
+        new_summaries.append(session_summary)
+
+    all_session_ids = sorted({frame["sessionId"] for frame in all_frames})
+    session_order = {sid: index for index, sid in enumerate(all_session_ids)}
+    all_frames.sort(key=lambda f: (session_order[f["sessionId"]], int(f["frameId"])))
+    all_groups.sort(
+        key=lambda g: (session_order[g["sessionId"]], str(g.get("groupId", "")))
+    )
+    all_segments.sort(
+        key=lambda seg: (
+            session_order[seg["sessionId"]],
+            str(seg.get("segmentId", "")),
+        )
+    )
+    representatives.sort(
+        key=lambda rep: (
+            session_order[rep["sessionId"]],
+            int(
+                (rep.get("representativeForFrames") or [rep.get("frameId", 0)])[0]
+            ),
+        )
+    )
+
+    if select_sessions:
+        merged_summaries = {sid: summary for sid, summary in old_summaries.items()}
+        for summary in new_summaries:
+            merged_summaries[summary["sessionId"]] = summary
+        for session_id in all_session_ids:
+            if session_id in merged_summaries:
+                continue
+            session_frames = [f for f in all_frames if f["sessionId"] == session_id]
+            session_groups = [g for g in all_groups if g["sessionId"] == session_id]
+            first = session_frames[0]
+            merged_summaries[session_id] = build_session_summary(
+                session_id,
+                repo_relative(captures_dir / session_id),
+                first.get("manifestPath"),
+                first.get("matchLinkPath"),
+                first.get("matchLink"),
+                session_frames,
+                session_groups,
+            )
+        session_summaries = [merged_summaries[sid] for sid in all_session_ids]
+    else:
+        session_summaries = sorted(new_summaries, key=lambda entry: entry["sessionId"])
+
+    return finalize_corpus(
+        out_dir,
+        captures_dir,
+        all_frames,
+        all_groups,
+        all_segments,
+        representatives,
+        session_summaries,
+        skipped_sessions,
+        labels,
+        overview_sessions=overview_sessions,
+        merge_sheets=merge_sheets,
+    )
+
+
 def generate_contact_sheets(
     out_dir: Path,
     all_frames: list[dict],
     candidate_frames: list[dict],
     labels: dict[tuple[str, int], dict],
+    overview_sessions: set[str] | None = None,
+    merge_existing: bool = False,
 ) -> dict:
     sheets_dir = out_dir / "contact-sheets"
     sheets_dir.mkdir(parents=True, exist_ok=True)
@@ -1230,11 +1532,29 @@ def generate_contact_sheets(
     candidate_label_h = 46
     sheet_records = []
 
-    def load_thumb(frame: dict, box: tuple[int, int]) -> tuple[Image.Image, int, int]:
-        image = Image.open(REPO_ROOT / frame["path"]) if not Path(frame["path"]).is_absolute() else Image.open(frame["path"])
-        return contain_resize(image, box[0], box[1])
+    existing_sheets: list[dict] = []
+    if merge_existing and (sheets_dir / "manifest.json").is_file():
+        try:
+            existing_sheets = json.loads(
+                (sheets_dir / "manifest.json").read_text(encoding="utf-8")
+            ).get("sheets", [])
+        except (json.JSONDecodeError, OSError):
+            existing_sheets = []
+    # If merging but there is no old manifest, regenerate all overview sheets.
+    if merge_existing and not existing_sheets:
+        overview_sessions = None
 
-    # All-frames overview, paged per session.
+    def load_thumb(frame: dict, box: tuple[int, int]) -> tuple[Image.Image, int, int]:
+        path = Path(frame["path"])
+        if not path.is_absolute():
+            path = REPO_ROOT / path
+        with Image.open(path) as image:
+            # JPEG thumbnails only need a reduced decode; draft() lets libjpeg
+            # produce the reduced image directly instead of full QHD decode.
+            if image.format == "JPEG":
+                image.draft("RGB", box)
+            return contain_resize(image, box[0], box[1])
+
     sessions_order = []
     frames_by_session: dict[str, list[dict]] = {}
     for frame in all_frames:
@@ -1243,104 +1563,158 @@ def generate_contact_sheets(
             sessions_order.append(sid)
             frames_by_session[sid] = []
         frames_by_session[sid].append(frame)
+    session_rank = {sid: index for index, sid in enumerate(sessions_order)}
+
+    overview_records: list[dict] = []
+    if merge_existing:
+        for record in existing_sheets:
+            if (
+                record.get("kind") == "overview"
+                and record.get("sessionId") not in (overview_sessions or set())
+            ):
+                overview_records.append(record)
 
     per_page = OVERVIEW_COLUMNS * OVERVIEW_ROWS
-    for sid in sessions_order:
-        session_frames = sorted(frames_by_session[sid], key=lambda f: f["frameId"])
-        for page_index in range(0, len(session_frames), per_page):
-            page_frames = session_frames[page_index : page_index + per_page]
-            rows = max(1, math.ceil(len(page_frames) / OVERVIEW_COLUMNS))
+    overview_targets = (
+        set(overview_sessions) if overview_sessions is not None else set(sessions_order)
+    )
+    with ThreadPoolExecutor(max_workers=IO_WORKERS) as thumb_pool:
+        for sid in sessions_order:
+            if sid not in overview_targets:
+                continue
+            # Remove stale pages for this session before regenerating them.
+            for old_page in sheets_dir.glob(f"overview-{sid}-p*.jpg"):
+                old_page.unlink()
+            session_frames = sorted(frames_by_session[sid], key=lambda f: f["frameId"])
+            for page_index in range(0, len(session_frames), per_page):
+                page_frames = session_frames[page_index : page_index + per_page]
+                rows = max(1, math.ceil(len(page_frames) / OVERVIEW_COLUMNS))
+                sheet = Image.new(
+                    "RGB",
+                    (
+                        OVERVIEW_COLUMNS * OVERVIEW_THUMB[0],
+                        rows * (OVERVIEW_THUMB[1] + overview_label_h),
+                    ),
+                    (18, 18, 18),
+                )
+                draw = ImageDraw.Draw(sheet)
+                thumbs = list(
+                    thumb_pool.map(
+                        lambda frame: load_thumb(frame, OVERVIEW_THUMB), page_frames
+                    )
+                )
+                for i, (frame, (thumb, ox, oy)) in enumerate(
+                    zip(page_frames, thumbs)
+                ):
+                    col = i % OVERVIEW_COLUMNS
+                    row = i // OVERVIEW_COLUMNS
+                    x = col * OVERVIEW_THUMB[0]
+                    y = row * (OVERVIEW_THUMB[1] + overview_label_h)
+                    sheet.paste(thumb, (x + ox, y + overview_label_h + oy))
+                    marker = "*" if frame["scoreboard"]["candidate"] else " "
+                    label = f"{frame['sessionId']} #{frame['frameId']}{marker}"
+                    draw.text(
+                        (x + 2, y + 2),
+                        label,
+                        fill=(245, 245, 245),
+                        font=overview_font,
+                    )
+                page_no = page_index // per_page + 1
+                filename = f"overview-{sid}-p{page_no:02d}.jpg"
+                sheet.save(sheets_dir / filename, format="JPEG", quality=88)
+                overview_records.append(
+                    {
+                        "kind": "overview",
+                        "path": f"contact-sheets/{filename}",
+                        "sessionId": sid,
+                        "page": page_no,
+                        "columns": OVERVIEW_COLUMNS,
+                        "rows": rows,
+                        "thumbnail": {
+                            "width": OVERVIEW_THUMB[0],
+                            "height": OVERVIEW_THUMB[1],
+                        },
+                        "frameIds": [f["frameId"] for f in page_frames],
+                        "frameCount": len(page_frames),
+                        "labelFormat": "full sessionId #frameId; trailing * marks scoreboard heuristic candidate",
+                    }
+                )
+        overview_records.sort(
+            key=lambda record: (
+                session_rank.get(record.get("sessionId"), 10**9),
+                int(record.get("page", 0)),
+            )
+        )
+        sheet_records.extend(overview_records)
+
+        # Candidate sheet(s), highest score first. Always regenerate globally
+        # because targeted sessions can change the ranking.
+        for old_candidate_page in sheets_dir.glob("scoreboard-candidates-p*.jpg"):
+            old_candidate_page.unlink()
+        cand_per_page = CANDIDATE_COLUMNS * CANDIDATE_ROWS
+        for page_index in range(0, len(candidate_frames), cand_per_page):
+            page_frames = candidate_frames[page_index : page_index + cand_per_page]
+            rows = max(1, math.ceil(len(page_frames) / CANDIDATE_COLUMNS))
             sheet = Image.new(
                 "RGB",
                 (
-                    OVERVIEW_COLUMNS * OVERVIEW_THUMB[0],
-                    rows * (OVERVIEW_THUMB[1] + overview_label_h),
+                    CANDIDATE_COLUMNS * CANDIDATE_THUMB[0],
+                    rows * (CANDIDATE_THUMB[1] + candidate_label_h),
                 ),
-                (18, 18, 18),
+                (16, 16, 16),
             )
             draw = ImageDraw.Draw(sheet)
-            for i, frame in enumerate(page_frames):
-                col = i % OVERVIEW_COLUMNS
-                row = i // OVERVIEW_COLUMNS
-                x = col * OVERVIEW_THUMB[0]
-                y = row * (OVERVIEW_THUMB[1] + overview_label_h)
-                thumb, ox, oy = load_thumb(frame, OVERVIEW_THUMB)
-                sheet.paste(thumb, (x + ox, y + overview_label_h + oy))
-                marker = "*" if frame["scoreboard"]["candidate"] else " "
-                label = f"{frame['sessionId']} #{frame['frameId']}{marker}"
-                draw.text(
-                    (x + 2, y + 2),
-                    label,
-                    fill=(245, 245, 245),
-                    font=overview_font,
+            thumbs = list(
+                thumb_pool.map(
+                    lambda frame: load_thumb(frame, CANDIDATE_THUMB), page_frames
                 )
-            page_no = page_index // per_page + 1
-            filename = f"overview-{sid}-p{page_no:02d}.jpg"
+            )
+            for i, (frame, (thumb, ox, oy)) in enumerate(
+                zip(page_frames, thumbs)
+            ):
+                col = i % CANDIDATE_COLUMNS
+                row = i // CANDIDATE_COLUMNS
+                x = col * CANDIDATE_THUMB[0]
+                y = row * (CANDIDATE_THUMB[1] + candidate_label_h)
+                sheet.paste(thumb, (x + ox, y + candidate_label_h + oy))
+                rank = page_index + i + 1
+                sb = frame["scoreboard"]
+                label = f"#{rank} {frame['sessionId']} #{frame['frameId']}"
+                label2 = f"score={sb['score']:.1f} conf={sb['confidence']} r{frame['round']} {frame['roundPhase']}"
+                draw.text((x + 3, y + 2), label, fill=(255, 255, 255), font=candidate_font)
+                draw.text(
+                    (x + 3, y + 15), label2, fill=(210, 220, 210), font=candidate_font
+                )
+                label_record = labels.get((frame["sessionId"], frame["frameId"]))
+                if label_record:
+                    label3 = f"GT: {label_record.get('label')}"
+                    draw.text(
+                        (x + 3, y + 28), label3, fill=(190, 235, 190), font=candidate_font
+                    )
+            page_no = page_index // cand_per_page + 1
+            filename = f"scoreboard-candidates-p{page_no:02d}.jpg"
             sheet.save(sheets_dir / filename, format="JPEG", quality=88)
             sheet_records.append(
                 {
-                    "kind": "overview",
+                    "kind": "scoreboard_candidates",
                     "path": f"contact-sheets/{filename}",
-                    "sessionId": sid,
                     "page": page_no,
-                    "columns": OVERVIEW_COLUMNS,
+                    "columns": CANDIDATE_COLUMNS,
                     "rows": rows,
-                    "thumbnail": {"width": OVERVIEW_THUMB[0], "height": OVERVIEW_THUMB[1]},
+                    "thumbnail": {
+                        "width": CANDIDATE_THUMB[0],
+                        "height": CANDIDATE_THUMB[1],
+                    },
                     "frameIds": [f["frameId"] for f in page_frames],
+                    "sessions": sorted({f["sessionId"] for f in page_frames}),
                     "frameCount": len(page_frames),
-                    "labelFormat": "full sessionId #frameId; trailing * marks scoreboard heuristic candidate",
+                    "labelFormat": "line1 rank + full sessionId #frameId; line2 score/confidence/round/phase; line3 optional GT label",
+                    "candidateRankRange": [
+                        page_index + 1,
+                        page_index + len(page_frames),
+                    ],
                 }
             )
-
-    # Candidate sheet(s), highest score first.
-    cand_per_page = CANDIDATE_COLUMNS * CANDIDATE_ROWS
-    for page_index in range(0, len(candidate_frames), cand_per_page):
-        page_frames = candidate_frames[page_index : page_index + cand_per_page]
-        rows = max(1, math.ceil(len(page_frames) / CANDIDATE_COLUMNS))
-        sheet = Image.new(
-            "RGB",
-            (
-                CANDIDATE_COLUMNS * CANDIDATE_THUMB[0],
-                rows * (CANDIDATE_THUMB[1] + candidate_label_h),
-            ),
-            (16, 16, 16),
-        )
-        draw = ImageDraw.Draw(sheet)
-        for i, frame in enumerate(page_frames):
-            col = i % CANDIDATE_COLUMNS
-            row = i // CANDIDATE_COLUMNS
-            x = col * CANDIDATE_THUMB[0]
-            y = row * (CANDIDATE_THUMB[1] + candidate_label_h)
-            thumb, ox, oy = load_thumb(frame, CANDIDATE_THUMB)
-            sheet.paste(thumb, (x + ox, y + candidate_label_h + oy))
-            rank = page_index + i + 1
-            sb = frame["scoreboard"]
-            label = f"#{rank} {frame['sessionId']} #{frame['frameId']}"
-            label2 = f"score={sb['score']:.1f} conf={sb['confidence']} r{frame['round']} {frame['roundPhase']}"
-            draw.text((x + 3, y + 2), label, fill=(255, 255, 255), font=candidate_font)
-            draw.text((x + 3, y + 15), label2, fill=(210, 220, 210), font=candidate_font)
-            label_record = labels.get((frame["sessionId"], frame["frameId"]))
-            if label_record:
-                label3 = f"GT: {label_record.get('label')}"
-                draw.text((x + 3, y + 28), label3, fill=(190, 235, 190), font=candidate_font)
-        page_no = page_index // cand_per_page + 1
-        filename = f"scoreboard-candidates-p{page_no:02d}.jpg"
-        sheet.save(sheets_dir / filename, format="JPEG", quality=88)
-        sheet_records.append(
-            {
-                "kind": "scoreboard_candidates",
-                "path": f"contact-sheets/{filename}",
-                "page": page_no,
-                "columns": CANDIDATE_COLUMNS,
-                "rows": rows,
-                "thumbnail": {"width": CANDIDATE_THUMB[0], "height": CANDIDATE_THUMB[1]},
-                "frameIds": [f["frameId"] for f in page_frames],
-                "sessions": sorted({f["sessionId"] for f in page_frames}),
-                "frameCount": len(page_frames),
-                "labelFormat": "line1 rank + full sessionId #frameId; line2 score/confidence/round/phase; line3 optional GT label",
-                "candidateRankRange": [page_index + 1, page_index + len(page_frames)],
-            }
-        )
 
     manifest = {
         "schemaVersion": SCHEMA_VERSION,
@@ -1356,11 +1730,6 @@ def generate_contact_sheets(
     }
     write_json(sheets_dir / "manifest.json", manifest)
     return manifest
-
-
-# ---------------------------------------------------------------------------
-# Deterministic self-test using synthetic small images (never reads real frames)
-# ---------------------------------------------------------------------------
 
 
 def run_self_test() -> int:
@@ -1570,6 +1939,115 @@ def run_self_test() -> int:
         for sheet in sheet_manifest["sheets"]:
             check((out_dir / sheet["path"]).is_file(), f"missing contact sheet {sheet['path']}")
 
+        # Targeted/merge mode: add a second session without rebuilding the first.
+        session2_dir = captures / "synthetic-session-2"
+        frames2_dir = session2_dir / "capture" / "frames"
+        frames2_dir.mkdir(parents=True)
+        manifest_frames2 = []
+        for index, pattern in enumerate([pattern_a, pattern_b], start=1):
+            frame_id = 200 + index
+            filename = f"frame-{frame_id:08d}.png"
+            pattern.save(frames2_dir / filename, format="PNG")
+            manifest_frames2.append(
+                {
+                    "frameId": frame_id,
+                    "sessionId": "synthetic-session-2",
+                    "capturedAtMs": 2000000 + index * 1000,
+                    "trigger": "timed",
+                    "width": 320,
+                    "height": 180,
+                    "format": "png",
+                    "filePath": f"capture/frames/{filename}",
+                    "correlation": {
+                        "round": 2,
+                        "roundPhase": "live",
+                        "map": "de_test",
+                        "mapPhase": "live",
+                        "payloadSeq": index,
+                        "payloadReceivedAtMs": 2000000 + index * 1000,
+                        "deltaMs": 0,
+                        "absDeltaMs": 0,
+                        "skewToleranceMs": 250,
+                        "withinTolerance": True,
+                        "matchQuality": "within_tolerance",
+                    },
+                }
+            )
+        (session2_dir / "capture" / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "format": 0,
+                    "sessionId": "synthetic-session-2",
+                    "frames": manifest_frames2,
+                }
+            ),
+            encoding="utf-8",
+        )
+        (session2_dir / "match-link.json").write_text(
+            json.dumps(
+                {
+                    "sessionId": "synthetic-session-2",
+                    "map": "de_test",
+                    "demo": "synthetic-2.dem",
+                }
+            ),
+            encoding="utf-8",
+        )
+        old_overview = out_dir / "contact-sheets" / "overview-synthetic-session-p01.jpg"
+        check(old_overview.is_file(), "first-session overview page missing before merge")
+        old_first_frame = frames_rows[0]
+        summary_merged = process_corpus(
+            captures, out_dir, select_sessions=["synthetic-session-2"]
+        )
+        merged_frames = read_jsonl(out_dir / "frames.jsonl")
+        check(len(merged_frames) == 7, f"targeted merge frame count wrong: {len(merged_frames)}")
+        check(summary_merged["frameCounts"]["total"] == 7, "merged summary frame total wrong")
+        check(
+            [s["sessionId"] for s in summary_merged["sessions"]]
+            == ["synthetic-session", "synthetic-session-2"],
+            "merged session summaries wrong",
+        )
+        check(
+            any(frame["frameId"] == 201 for frame in merged_frames)
+            and any(frame["frameId"] == 102 for frame in merged_frames),
+            "merged frames lost a session",
+        )
+        merged_first = next(
+            frame
+            for frame in merged_frames
+            if frame["sessionId"] == "synthetic-session" and frame["frameId"] == 101
+        )
+        check(
+            merged_first["sha256"] == old_first_frame["sha256"]
+            and merged_first["groupId"] == old_first_frame["groupId"],
+            "unchanged session frame metadata changed during merge",
+        )
+        merged_groups = json.loads(
+            (out_dir / "activity_groups.json").read_text(encoding="utf-8")
+        )
+        group_sessions = [g["sessionId"] for g in merged_groups["groups"]]
+        check(
+            "synthetic-session" in group_sessions
+            and "synthetic-session-2" in group_sessions,
+            "merged activity groups lost a session",
+        )
+        check(old_overview.is_file(), "unchanged overview page disappeared during merge")
+        new_overview = out_dir / "contact-sheets" / "overview-synthetic-session-2-p01.jpg"
+        check(new_overview.is_file(), "targeted session overview page missing")
+        merged_sheet_manifest = json.loads(
+            (out_dir / "contact-sheets" / "manifest.json").read_text(encoding="utf-8")
+        )
+        check(
+            {s["sessionId"] for s in merged_sheet_manifest["sheets"] if s["kind"] == "overview"}
+            == {"synthetic-session", "synthetic-session-2"},
+            "merged contact sheet manifest overview sessions wrong",
+        )
+        for sheet in merged_sheet_manifest["sheets"]:
+            check((out_dir / sheet["path"]).is_file(), f"missing merged contact sheet {sheet['path']}")
+        # Full rebuild remains available and includes both sessions.
+        full_again = process_corpus(captures, out_dir)
+        check(full_again["frameCounts"]["total"] == 7, "full rebuild after merge wrong")
+
     print(f"self-test OK ({checks} checks)")
     return 0
 
@@ -1594,6 +2072,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=f"output corpus directory (default: {repo_relative(DEFAULT_OUT)})",
     )
     parser.add_argument(
+        "--capture",
+        "--session",
+        dest="capture_selectors",
+        action="append",
+        default=[],
+        metavar="SESSION",
+        help="only process this capture session id/dir and merge into existing output (repeatable); default rebuilds all",
+    )
+    parser.add_argument(
         "--self-test",
         action="store_true",
         help="run deterministic synthetic self-tests and exit without reading real frames",
@@ -1607,7 +2094,11 @@ def main(argv: list[str] | None = None) -> int:
         return run_self_test()
     captures = args.captures if args.captures.is_absolute() else (Path.cwd() / args.captures)
     out_dir = args.out if args.out.is_absolute() else (Path.cwd() / args.out)
-    summary = process_corpus(captures.resolve(), out_dir.resolve())
+    summary = process_corpus(
+        captures.resolve(),
+        out_dir.resolve(),
+        select_sessions=args.capture_selectors or None,
+    )
     print(
         json.dumps(
             {

@@ -242,12 +242,22 @@ Local outputs: `eval/vision/corpus/` (gitignored, ~205 MB).
 - Scoreboard seed labels from visual contact-sheet review: 22 candidates (20 positive, 2 false
   positives): precision 0.909, recall 1.0, F1 0.952. Labels are seed annotations, not final
   truth; contact sheets remain under ignored `eval/vision/corpus/contact-sheets/`.
-- Self-test: 37 deterministic synthetic checks pass.
+- Self-test: 50 deterministic synthetic checks pass (including targeted single-session merge).
+- Incremental add/update path: `corpus_catalog.py --capture <sessionId>` processes only that
+  capture session and merges records/groups/overview pages into the existing corpus output;
+  unchanged session records and overview sheets are preserved. Full rebuild remains the default.
+- Performance pass (local 1056-frame QHD session, 2560×1440 JPEG q80): targeted merge took ~24 s
+  with async crop saves (`compress_level=1` lossless PNG), JPEG draft thumbnail decode + threaded
+  contact sheets, C-level scoreboard feature masks/histograms, duplicate-read removal, and cheap
+  signature prechecks before full-res cluster diffs. All feature/candidate outputs were
+  byte-identical to the pre-optimization run. Full rebuild still parses all sessions/frames.
 
 ### Track C — demo ground truth
 
 Tools: `src/lib/visionGroundTruth.js`, `scripts/vision-demo-groundtruth.js`,
-`tests/vision-groundtruth.test.js` (3 tests; synthetic parser via adapter seam).
+`tests/vision-groundtruth.test.js` (4 tests; synthetic parser via adapter seam).
+Targeted `--demo <file>` parses only that demo (~1 s) and merges it into the existing index,
+preserving unchanged demo outputs/metadata; no-arg runs still do a full parse of all demos.
 
 Local outputs: `eval/vision/ground-truth/` (gitignored).
 
@@ -312,12 +322,18 @@ node --test tests/ocr-paths.test.js
 node --test tests/vision-groundtruth.test.js
 
 # Corpus catalog / crops (local, no OCR)
-python3 crates/engine/scripts/vision/corpus_catalog.py
 python3 crates/engine/scripts/vision/corpus_catalog.py --self-test
+# targeted one-session merge into existing index (normal post-match flow)
+python3 crates/engine/scripts/vision/corpus_catalog.py --capture <sessionId>
+# full rebuild (schema/ROI/extractor/parser change or explicit verification)
+python3 crates/engine/scripts/vision/corpus_catalog.py
 
 # Demo ground truth (local, no OCR)
-node scripts/vision-demo-groundtruth.js
 node scripts/vision-demo-groundtruth.js --help
+# targeted one-demo merge into existing index (normal post-match flow)
+node scripts/vision-demo-groundtruth.js --demo demos/<match>.dem
+# full rebuild (schema/parser/extractor change or explicit verification)
+node scripts/vision-demo-groundtruth.js
 
 # OCR validation (after security gate/acceptance; models + probe must be available)
 crates/engine/scripts/ocr/validate-ocr.sh --quick --with-screenshots

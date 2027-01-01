@@ -575,6 +575,99 @@ test('writes normalized files and links synthetic/capture sessions while isolati
   }
 });
 
+test('targeted merge parses only selected demo and preserves the rest of the index', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vision-groundtruth-merge-'));
+  try {
+    const demoDir = path.join(root, 'demos');
+    const outDir = path.join(root, 'eval', 'vision', 'ground-truth');
+    const corpusIndexPath = path.join(root, 'eval', 'gsi-corpus', 'index.json');
+    const capturesDir = path.join(root, 'eval', 'gsi-captures');
+    fs.mkdirSync(demoDir, { recursive: true });
+    fs.mkdirSync(path.dirname(corpusIndexPath), { recursive: true });
+    fs.mkdirSync(capturesDir, { recursive: true });
+    for (const name of ['match_a.dem', 'match_b.dem']) {
+      fs.writeFileSync(path.join(demoDir, name), '');
+    }
+    const raw = fakeRawParser();
+    const parsed = [];
+    const originalParseHeader = raw.parseHeader;
+    raw.parseHeader = file => {
+      parsed.push(path.basename(String(file)));
+      return originalParseHeader(file);
+    };
+    const parser = createParserAdapter(raw, { build: 'test-build' });
+    const full = extractGroundTruthCorpus({ root, demoDir, outDir, corpusIndexPath, capturesDir }, { parser });
+    assert.equal(full.index.counts.demos, 2);
+    assert.deepEqual(parsed, ['match_a.dem', 'match_b.dem']);
+    const oldA = full.index.demos.find(entry => entry.demo === 'match_a.dem');
+    const oldAMeta = fs.readFileSync(path.join(outDir, 'match_a', 'meta.json'), 'utf8');
+    fs.writeFileSync(path.join(demoDir, 'match_c.dem'), '');
+    fs.mkdirSync(path.join(capturesDir, 'cap-c'), { recursive: true });
+    fs.writeFileSync(
+      path.join(capturesDir, 'cap-c', 'match-link.json'),
+      JSON.stringify({ sessionId: 'cap-c', demo: 'demos/match_c.dem', map: 'de_test', mode: 'competitive' })
+    );
+    parsed.length = 0;
+    const merged = extractGroundTruthCorpus(
+      {
+        root,
+        demoDir,
+        outDir,
+        corpusIndexPath,
+        capturesDir,
+        demos: [path.join(demoDir, 'match_c.dem')],
+        mergeExisting: true
+      },
+      { parser }
+    );
+    assert.deepEqual(parsed, ['match_c.dem']);
+    assert.deepEqual(
+      merged.index.demos.map(entry => entry.demo),
+      ['match_a.dem', 'match_b.dem', 'match_c.dem']
+    );
+    assert.equal(merged.index.counts.demos, 3);
+    assert.equal(merged.index.counts.ok, 3);
+    assert.equal(merged.index.counts.rounds, 6);
+    assert.equal(merged.index.links.demosWithCaptures, 1);
+    assert.deepEqual(
+      merged.index.demos.find(entry => entry.demo === 'match_a.dem'),
+      oldA
+    );
+    assert.equal(fs.readFileSync(path.join(outDir, 'match_a', 'meta.json'), 'utf8'), oldAMeta);
+    const cEntry = merged.index.demos.find(entry => entry.demo === 'match_c.dem');
+    assert.equal(cEntry.links.captures.length, 1);
+    assert.equal(cEntry.links.captures[0].sessionId, 'cap-c');
+    // Full rebuild still parses all demos.
+    parsed.length = 0;
+    const fullAgain = extractGroundTruthCorpus({ root, demoDir, outDir, corpusIndexPath, capturesDir }, { parser });
+    assert.deepEqual(parsed, ['match_a.dem', 'match_b.dem', 'match_c.dem']);
+    assert.equal(fullAgain.index.counts.demos, 3);
+    // Schema mismatch refuses silent merge.
+    const indexPath = path.join(outDir, 'index.json');
+    const broken = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+    broken.schema = 'vision-demo-groundtruth-v0';
+    fs.writeFileSync(indexPath, JSON.stringify(broken));
+    assert.throws(
+      () =>
+        extractGroundTruthCorpus(
+          {
+            root,
+            demoDir,
+            outDir,
+            corpusIndexPath,
+            capturesDir,
+            demos: [path.join(demoDir, 'match_a.dem')],
+            mergeExisting: true
+          },
+          { parser }
+        ),
+      /schema mismatch/
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('writeDemoGroundTruth removes stale files for a re-extracted demo', () => {
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vision-groundtruth-write-'));
   try {
