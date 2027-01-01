@@ -284,50 +284,85 @@ function extractDemoFacts(demoPath, options = {}) {
   const sampleSeconds = options.sampleSeconds || DEFAULT_SAMPLE_SECONDS;
   const header = parser.parseHeader(demoPath);
   if (!header || !header.map) throw new Error('parser header has no map name');
-  const playerInfo = parser.parsePlayerInfo(demoPath) || [];
-  const localPlayer = pickLocalPlayer(playerInfo, options.localSteamId || null);
-  const localSteamId = String(localPlayer.steamid);
+  let playerInfo = parser.parsePlayerInfo(demoPath) || [];
   const events = parser.parseEvents(demoPath, EVENT_NAMES, [], ['is_warmup_period']) || [];
   const warnings = [];
 
   const beginTicks = events.filter(e => e.event_name === 'begin_new_match' && !e.is_warmup_period).map(e => numOrNull(e.tick));
   const matchStart = beginTicks.some(t => t !== null) ? Math.max(0, ...beginTicks.filter(t => t !== null)) : 0;
   const live = events
-    .filter(e => e && !e.is_warmup_period && numOrNull(e.tick) !== null && numOrNull(e.tick) >= matchStart)
+    .filter(e => e && !e.is_warmup_period && numOrNull(e.tick) !== null && e.tick >= matchStart)
     .map(e => ({ ...e, tick: numOrNull(e.tick) }))
     .sort((a, b) => a.tick - b.tick);
+
+  // Some downloaded demo parts omit the player-info table but still contain full player_death
+  // events. Recover a deterministic roster from those events instead of failing the whole part.
+  if (!playerInfo.length) {
+    const roster = new Map();
+    for (const event of live) {
+      if (event.event_name !== 'player_death') continue;
+      for (const [id, name] of [
+        [event.attacker_steamid, event.attacker_name],
+        [event.user_steamid, event.user_name],
+        [event.assister_steamid, event.assister_name]
+      ]) {
+        if (id) roster.set(String(id), name || roster.get(String(id)) || String(id));
+      }
+    }
+    playerInfo = [...roster].map(([steamid, name]) => ({ steamid, name, team_number: null }));
+    if (playerInfo.length) warnings.push('player-info table missing; roster reconstructed from player_death events');
+  }
+
+  const localPlayer = pickLocalPlayer(playerInfo, options.localSteamId || null);
+  const localSteamId = String(localPlayer.steamid);
 
   const starts = live.filter(e => e.event_name === 'round_start');
   const freezeEnds = live.filter(e => e.event_name === 'round_freeze_end');
   const ends = live.filter(e => e.event_name === 'round_end');
   const startTicks = starts.map(e => e.tick);
   const firstFreeze = freezeEnds.length ? freezeEnds[0].tick : Infinity;
-  if (!startTicks.length || startTicks[0] > firstFreeze) startTicks.unshift(matchStart);
+  if (!startTicks.length || startTicks[0] > firstFreeze) {
+    startTicks.unshift(matchStart);
+    starts.unshift({ tick: matchStart, round: null });
+  }
 
   const rounds = [];
+  const missingRounds = [];
   for (let i = 0; i < startTicks.length; i++) {
-    const startTick = startTicks[i];
+    const startEvent = starts[i];
+    const startTick = startEvent.tick;
+    const startRound = numOrNull(startEvent.round);
     const nextStartTick = i + 1 < startTicks.length ? startTicks[i + 1] : null;
     const limit = nextStartTick === null ? Infinity : nextStartTick;
     const freeze = freezeEnds.find(e => e.tick >= startTick && e.tick < limit);
-    const end = ends.find(e => e.tick >= startTick && e.tick < limit);
+    const end = ends.find(
+      e =>
+        e.tick > startTick &&
+        e.tick < limit &&
+        normalizeSide(e.winner) &&
+        (startRound === null ||
+          numOrNull(e.round) === startRound ||
+          numOrNull(e.round) === startRound + 1 ||
+          numOrNull(e.round) === startRound + 2)
+    );
     if (!end) {
-      warnings.push(`round starting at tick ${startTick} has no round_end event; skipped`);
+      const label = startRound === null ? `at tick ${startTick}` : String(startRound);
+      missingRounds.push(label);
+      warnings.push(`round ${label} has no matching round_end event; skipped`);
       continue;
     }
-    if (!freeze) warnings.push(`round ${rounds.length + 1} has no round_freeze_end; using round_start as live start`);
-    const freezeTick = freeze ? freeze.tick : startTick;
     const inRound = e => e.tick >= startTick && e.tick < limit;
     const planted = live.find(e => e.event_name === 'bomb_planted' && inRound(e));
     const defused = live.find(e => e.event_name === 'bomb_defused' && inRound(e));
     const exploded = live.find(e => e.event_name === 'bomb_exploded' && inRound(e));
     const winner = normalizeSide(end.winner);
-    if (!winner) warnings.push(`round ${rounds.length + 1} round_end has no recognized winner (${end.winner})`);
+    if (!winner) warnings.push(`round ${end.round} round_end has no recognized winner (${end.winner})`);
+    const demoRound = numOrNull(end.round);
     rounds.push({
-      number: rounds.length + 1,
-      demoRound: numOrNull(end.round),
+      number: demoRound ?? rounds.length + 1,
+      demoRound,
       startTick,
-      freezeEndTick: freezeTick,
+      freezeEndTick: freeze ? freeze.tick : startTick,
       endTick: end.tick,
       nextStartTick,
       winner,
@@ -339,6 +374,8 @@ function extractDemoFacts(demoPath, options = {}) {
     });
   }
   if (!rounds.length) throw new Error('no complete rounds found in demo events');
+  const firstDemoRound = rounds.find(round => round.demoRound !== null)?.demoRound ?? null;
+  const partialFragment = missingRounds.length > 0 || (firstDemoRound !== null && firstDemoRound > 1);
 
   const localEvents = [];
   for (const e of live) {
@@ -370,6 +407,9 @@ function extractDemoFacts(demoPath, options = {}) {
     localPlayer: { steamid: localSteamId, name: rosterName, finalTeamNumber: numOrNull(localPlayer.team_number) },
     matchStart,
     rounds: history,
+    partialFragment,
+    firstDemoRound,
+    missingRounds,
     localEvents,
     extraLocalTicks,
     eventCounts: Object.fromEntries(
@@ -738,12 +778,18 @@ function buildSyntheticPayloads(facts, tickRows, payloadOptions = {}) {
   return { payloads, roundsSummary, warnings, moments, tickrate, sampleSeconds };
 }
 
+function sourceMetadata(sourceKind) {
+  const kind = typeof sourceKind === 'string' ? sourceKind.trim() : '';
+  return kind ? { sourceKind: kind, isProMatch: kind === 'pro-hltv' } : {};
+}
+
 function buildSyntheticInfo(facts, built, options = {}) {
   const parserInfo = typeof options.parser?.info === 'function' ? options.parser.info() : options.parserInfo || null;
   const baseTimeMs = options.baseTimeMs ?? DEFAULT_BASE_TIME_MS;
   return {
     schema: SYNTHETIC_MARKER,
     synthetic: true,
+    ...sourceMetadata(options.sourceKind),
     generatedBy: 'scripts/generate-gsi-corpus.js',
     sessionId: options.sessionId,
     sourceDemo: {
@@ -855,7 +901,8 @@ function generateSyntheticGsiFromDemo(demoPath, options = {}) {
   const info = buildSyntheticInfo(facts, built, {
     parser,
     sessionId,
-    baseTimeMs: options.baseTimeMs ?? DEFAULT_BASE_TIME_MS
+    baseTimeMs: options.baseTimeMs ?? DEFAULT_BASE_TIME_MS,
+    sourceKind: options.sourceKind
   });
   const firstMs = built.payloads[0].receivedAtMs;
   const lastMs = built.payloads[built.payloads.length - 1].receivedAtMs;
@@ -877,6 +924,8 @@ function generateSyntheticGsiFromDemo(demoPath, options = {}) {
     engineVersion: ENGINE_VERSION,
     synthetic: true,
     syntheticMarker: SYNTHETIC_MARKER,
+    ...sourceMetadata(options.sourceKind),
+    ...(facts.partialFragment ? { partialFragment: true, firstDemoRound: facts.firstDemoRound, missingRounds: facts.missingRounds } : {}),
     sourceDemoFile: facts.sourceDemo,
     provenanceFile: 'synthetic.json'
   };

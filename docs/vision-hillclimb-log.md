@@ -28,6 +28,22 @@ docs, synthetic fixtures and aggregate metrics belong in git.
   duplicate stacked grenade entries, matching real CS2 GSI's one-entry-per-weapon-identity shape.
   Raw payloads/captures and repository eval indexes were not modified.
 
+## Professional HLTV corpus import — 2027-01-01
+
+- Extracted three usable RAR archives under `demos/pro_hltv_demos/`: BLAST Rivals NaVi/Vitality BO5,
+  IEM Atlanta NaVi/Vitality BO3, and IEM Rio Furia/Vitality BO3. A fourth archive was a zero-byte
+  incomplete download and was skipped. The Rio Overpass map is split into p1/p2 source demos.
+- Extended `scripts/generate-gsi-corpus.js` with `--source-kind pro-hltv`, recursive demo-folder
+  discovery, collision-safe session IDs, and merge-into-existing-index behavior. Synthetic session
+  metadata and index entries now carry `sourceKind`/`isProMatch`; incomplete source parts also carry
+  `partialFragment`, first demo round, and missing-round metadata.
+- Hardened reconstruction for pro-demo quirks: missing player-info tables fall back to a roster from
+  death events; same-tick/spurious round endings are ignored; pro `round_end.round` completed-count
+  offsets are accepted without assigning unrelated boundary events to the wrong round.
+- Generated 9 pro sessions alongside the existing corpus: **27 total sessions / 31,871 payloads /
+  539 reconstructed rounds**, all JSON-valid and explicitly flagged `pro-hltv`. Rio Overpass p1/p2
+  remain separate partial fragments rather than being silently rewritten into a synthetic full match.
+
 ## BLOCKING GATE — capture/evaluation resolution (must be fixed before ADR-011 or any new hillclimb stage)
 
 **Do not start ADR-011 (multi-frame row tracker) or any other new vision/OCR hillclimb work until this is fixed and re-evaluated.**

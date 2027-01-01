@@ -160,6 +160,15 @@ then use the resulting corpus to check economy estimation logic and drive the co
       correlation: 274/279 facts matched; mismatches are final-gameover loss-streak counter and
       live-only chat/menu activity not reconstructible from demos. Cadence configurable
       (`--sample-seconds`, default 2s); synthetic provenance/limitations recorded in `synthetic.json`.
+- [x] Import the downloaded professional HLTV demo archives and extend the synthetic corpus.
+      Three usable RAR archives yielded 9 demos (three series; Overpass split into p1/p2); a fourth
+      archive was empty and skipped. Extracted under `demos/pro_hltv_demos/` with a local manifest.
+      Generator now supports `--source-kind pro-hltv`, merges new sessions into the existing index,
+      recurses demo folders, avoids same-basename fixture collisions, reconstructs a roster from death
+      events when player-info is absent, and handles pro-demo round-number offsets/boundary gaps
+      conservatively. Corpus now has 27 sessions / 31,871 payloads / 539 reconstructed rounds; all 9
+      pro sessions carry `sourceKind: pro-hltv` and `isProMatch: true`. Split/incomplete source parts
+      are marked `partialFragment` with round/missing-round metadata.
 - [x] Agent 2: run economy estimate/forecast/observe/smooth/replay logic against the synthetic
       corpus and the real captured session; identify wrong assumptions, calibration/threshold
       problems, missing data paths, and edge cases; propose/implement targeted fixes with regression

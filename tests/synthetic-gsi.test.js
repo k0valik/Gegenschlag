@@ -415,6 +415,108 @@ test('correlation ignores post-gameover menu activity that synthetic fixtures ca
   assert.equal(report.summary.checks.player_activity_by_round.mismatched, 0);
 });
 
+test('round matching ignores spurious same-tick and mismatched round_end events', () => {
+  const base = fakeDemoParser();
+  const parser = {
+    ...base,
+    parseEvents: () => [
+      { event_name: 'round_end', tick: 10, round: 0, winner: null, reason: null, is_warmup_period: false },
+      ...base.parseEvents(),
+      { event_name: 'round_end', tick: 105, round: 99, winner: 'CT', reason: 'ct_killed', is_warmup_period: false }
+    ]
+  };
+  const result = generateSyntheticGsiFromDemo('fake-boundary.dem', { parser, sampleSeconds: 0.5 });
+  assert.equal(result.meta.roundsSeen, 3);
+  assert.equal(result.facts.rounds[0].number, 1);
+  assert.equal(result.facts.rounds[0].winner, 'T');
+  assert.equal(result.warnings.length, 0);
+});
+
+test('round matching accepts pro-demo completed-count round offsets', () => {
+  const base = fakeDemoParser();
+  for (const offset of [1, 2]) {
+    const parser = {
+      ...base,
+      parseEvents: () =>
+        base.parseEvents().map(event => (event.event_name === 'round_end' ? { ...event, round: event.round + offset } : event))
+    };
+    const result = generateSyntheticGsiFromDemo('fake-pro-offset.dem', { parser, sampleSeconds: 0.5 });
+    assert.equal(result.meta.roundsSeen, 3);
+    assert.deepEqual(
+      result.facts.rounds.map(round => round.winner),
+      ['T', 'CT', 'T']
+    );
+    assert.equal(result.warnings.length, 0);
+  }
+});
+
+test('missing player-info table falls back to roster from death events', () => {
+  const base = fakeDemoParser();
+  const parser = { ...base, parsePlayerInfo: () => [] };
+  const result = generateSyntheticGsiFromDemo('fake-no-player-info.dem', { parser, sampleSeconds: 0.5 });
+  assert.equal(result.meta.localSteamId, '76561198000000001');
+  assert.ok(result.warnings.some(warning => /roster reconstructed/.test(warning)));
+  assert.ok(result.payloads.length > 0);
+});
+
+test('synthetic source kind marks professional HLTV demos in session metadata', () => {
+  const result = generateSyntheticGsiFromDemo('fake-pro.dem', {
+    parser: fakeDemoParser(),
+    sourceKind: 'pro-hltv'
+  });
+  assert.equal(result.meta.sourceKind, 'pro-hltv');
+  assert.equal(result.meta.isProMatch, true);
+  assert.equal(result.synthetic.sourceKind, 'pro-hltv');
+  assert.equal(result.synthetic.isProMatch, true);
+});
+
+test('corpus generator merges sessions and avoids same-basename fixture collisions', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gg-syn-merge-'));
+  try {
+    const firstDir = path.join(dir, 'series-a');
+    const secondDir = path.join(dir, 'series-b');
+    const thirdDir = path.join(dir, 'series-c');
+    for (const folder of [firstDir, secondDir, thirdDir]) fs.mkdirSync(folder);
+    const first = path.join(firstDir, 'same-map.dem');
+    const second = path.join(secondDir, 'same-map.dem');
+    const third = path.join(thirdDir, 'another-map.dem');
+    fs.writeFileSync(first, 'first-demo');
+    fs.writeFileSync(second, 'second-demo');
+    fs.writeFileSync(third, 'third-demo');
+    const outDir = path.join(dir, 'corpus');
+    const options = {
+      demos: [],
+      demoDirs: [firstDir, secondDir],
+      out: outDir,
+      sampleSeconds: 2,
+      baseTimeMs: 1700000000000,
+      tickrate: 64,
+      player: null,
+      sourceKind: 'pro-hltv',
+      json: false,
+      help: false
+    };
+    const firstRun = generateCorpus(options, { parser: fakeDemoParser() }).index;
+    assert.equal(firstRun.counts.demos, 2);
+    assert.equal(firstRun.counts.ok, 2);
+    assert.notEqual(firstRun.demos[0].fixture, firstRun.demos[1].fixture);
+    for (const demo of firstRun.demos) {
+      assert.equal(demo.sourceKind, 'pro-hltv');
+      assert.equal(demo.isProMatch, true);
+      const meta = JSON.parse(fs.readFileSync(path.join(outDir, demo.meta), 'utf8'));
+      assert.equal(meta.sourceKind, 'pro-hltv');
+      assert.equal(meta.isProMatch, true);
+    }
+    const secondRun = generateCorpus({ ...options, demoDirs: [thirdDir], sourceKind: null }, { parser: fakeDemoParser() }).index;
+    assert.equal(secondRun.counts.demos, 3);
+    assert.equal(secondRun.counts.ok, 3);
+    assert.equal(secondRun.demos.filter(d => d.sourceKind === 'pro-hltv').length, 2);
+    assert.equal(secondRun.demos.find(d => d.sourcePath === third).sourceKind, undefined);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('corpus generator writes index and deduplicates identical demo basename+size inputs', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gg-syn-corpus-'));
   try {
@@ -455,6 +557,9 @@ test('corpus generator writes index and deduplicates identical demo basename+siz
     assert.equal(fs.existsSync(path.join(outDir, index.demos[0].fixture, 'payloads.ndjson')), true);
     const parsed = parseGenerateArgs(['--demo', demoA, '--sample-seconds', '3', '--out', outDir]);
     assert.equal(parsed.sampleSeconds, 3);
+    assert.equal(parsed.sourceKind, null);
+    assert.equal(parseGenerateArgs(['--source-kind', 'pro-hltv']).sourceKind, 'pro-hltv');
+    assert.throws(() => parseGenerateArgs(['--source-kind', 'Bad Label']), /source-kind/);
     assert.throws(() => parseGenerateArgs(['--sample-seconds', '0']), /sample-seconds/);
     const corrArgs = parseCorrelateArgs(['--synthetic', outDir, '--real', demoDir, '--strict']);
     assert.equal(corrArgs.strict, true);
