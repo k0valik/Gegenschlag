@@ -713,6 +713,32 @@ def build_session_summary(
     }
 
 
+def frame_in_capture_match_window(frame_meta: dict, match_link: dict | None) -> bool:
+    """Filter frames outside the archived matchWindow when a match-link has correlation."""
+    if not isinstance(match_link, dict):
+        return True
+    window = match_link.get("matchWindow")
+    if not isinstance(window, dict):
+        return True
+    corr = frame_meta.get("correlation") if isinstance(frame_meta.get("correlation"), dict) else {}
+    flags = corr.get("flags") if isinstance(corr.get("flags"), list) else []
+    if "map_removed" in flags:
+        return False
+    if "map" in corr and corr.get("map") is None:
+        return False
+    start_seq = window.get("startSeq")
+    end_seq = window.get("endSeq")
+    seq = corr.get("payloadSeq")
+    if start_seq is not None and end_seq is not None and seq is not None:
+        return int(start_seq) <= int(seq) <= int(end_seq)
+    start_ms = window.get("startReceivedAtMs")
+    end_ms = window.get("endReceivedAtMs")
+    captured = frame_meta.get("capturedAtMs")
+    if start_ms is not None and end_ms is not None and captured is not None:
+        return int(start_ms) <= int(captured) <= int(end_ms)
+    return True
+
+
 def process_session(
     session: dict, out_dir: Path, rois_dir: Path
 ) -> tuple[list[dict], list[dict], list[dict], list[dict], dict]:
@@ -720,8 +746,6 @@ def process_session(
     session_id = session["sessionId"]
     session_dir = session["sessionDir"]
     match_summary = session_match_summary(session["matchLink"])
-    for roi_name in ("killfeed", "scoreboard"):
-        (rois_dir / roi_name / session_id).mkdir(parents=True, exist_ok=True)
 
     session_frames: list[dict] = []
     groups_frames: list[list[dict]] = []
@@ -733,7 +757,25 @@ def process_session(
     anchor_gray: dict[str, Image.Image] = {}
     anchor_sig: dict[str, bytes] = {}
 
-    frames_meta = session["frames"]
+    all_frames_meta = session["frames"]
+    frames_meta = [
+        frame_meta
+        for frame_meta in all_frames_meta
+        if frame_in_capture_match_window(frame_meta, session.get("matchLink"))
+    ]
+    if not frames_meta:
+        raise RuntimeError(
+            f"no frames for session {session_id} remain inside its matched capture window"
+        )
+    expected_crop_names = {
+        f"frame-{int(frame_meta['frameId']):08d}.png" for frame_meta in frames_meta
+    }
+    for roi_name in ("killfeed", "scoreboard"):
+        roi_session_dir = rois_dir / roi_name / session_id
+        roi_session_dir.mkdir(parents=True, exist_ok=True)
+        for stale_crop in roi_session_dir.glob("frame-*.png"):
+            if stale_crop.name not in expected_crop_names:
+                stale_crop.unlink()
     source_paths = []
     for frame_meta in frames_meta:
         source_path = session_dir / frame_meta["filePath"]
@@ -1983,12 +2025,52 @@ def run_self_test() -> int:
             ),
             encoding="utf-8",
         )
+        # Add an out-of-match/menu frame to verify matchWindow filtering at indexing time.
+        outside_filename = "frame-00000203.png"
+        pattern_a.save(frames2_dir / outside_filename, format="PNG")
+        manifest_frames2.append(
+            {
+                "frameId": 203,
+                "sessionId": "synthetic-session-2",
+                "capturedAtMs": 2003000,
+                "trigger": "timed",
+                "width": 320,
+                "height": 180,
+                "format": "png",
+                "filePath": f"capture/frames/{outside_filename}",
+                "correlation": {
+                    "round": 2,
+                    "roundPhase": "freezetime",
+                    "map": "de_test",
+                    "mapPhase": "gameover",
+                    "payloadSeq": 3,
+                    "payloadReceivedAtMs": 2003000,
+                    "flags": ["gameover", "menu", "map_removed"],
+                },
+            }
+        )
+        (session2_dir / "capture" / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "format": 0,
+                    "sessionId": "synthetic-session-2",
+                    "frames": manifest_frames2,
+                }
+            ),
+            encoding="utf-8",
+        )
         (session2_dir / "match-link.json").write_text(
             json.dumps(
                 {
                     "sessionId": "synthetic-session-2",
                     "map": "de_test",
                     "demo": "synthetic-2.dem",
+                    "matchWindow": {
+                        "startSeq": 1,
+                        "endSeq": 2,
+                        "startReceivedAtMs": 2001000,
+                        "endReceivedAtMs": 2002000,
+                    },
                 }
             ),
             encoding="utf-8",
@@ -2034,6 +2116,20 @@ def run_self_test() -> int:
         check(old_overview.is_file(), "unchanged overview page disappeared during merge")
         new_overview = out_dir / "contact-sheets" / "overview-synthetic-session-2-p01.jpg"
         check(new_overview.is_file(), "targeted session overview page missing")
+        check(
+            not (
+                out_dir
+                / "rois"
+                / "killfeed"
+                / "synthetic-session-2"
+                / "frame-00000203.png"
+            ).exists(),
+            "outside-match frame was indexed despite matchWindow filter",
+        )
+        check(
+            merged_frames[-1]["frameId"] == 202,
+            "outside-match frame leaked into merged frames",
+        )
         merged_sheet_manifest = json.loads(
             (out_dir / "contact-sheets" / "manifest.json").read_text(encoding="utf-8")
         )

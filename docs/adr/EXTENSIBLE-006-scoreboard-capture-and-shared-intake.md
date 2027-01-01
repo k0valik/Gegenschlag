@@ -85,6 +85,9 @@ tuned for snapshot UI.
 - **Retention/crop preservation.** Same as killfeed: do not depend on the 300-frame OBS retention
   manifold after recognition is queued; keep a bounded crop/snapshot reference or process before
   eviction. Raw full scoreboard crops should not be retained indefinitely by default.
+  Match-scoped archives/corpus inputs are trimmed to the correlated match window (ADR-002): keep
+  all in-match frames from warmup/game start through last gameover payload, but remove and do not
+  feed main-menu/loading/post-gameover screenshots into the scoreboard/economy pipeline.
 - **Mode gating.** Apply only to regular 5v5 competitive/Premier matches (and explicitly
   supported states); ignore warmup, casual, Wingman, deathmatch/arms race, danger zone,
   menus/replays, or modes where scoreboard layout/economy semantics differ unless explicitly

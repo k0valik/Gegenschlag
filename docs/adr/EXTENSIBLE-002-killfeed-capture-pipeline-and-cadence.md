@@ -82,6 +82,16 @@ Considerations:
   on game state/mode and record the gate decision. Default scope is regular 5v5 competitive /
   Premier matches; ignore Wingman, casual, deathmatch/arms race, danger zone and other modes until
   explicitly supported and tested (side counts/rules/economy differ).
+- **Match-window archive trimming:** after demo/GSI correlation, trim archived OBS frames outside
+  the selected match window — pre-match main menu/loading and post-gameover map-less waiting or
+  other-match frames — from the archived capture manifest/files so those screenshots are not
+  retained and the economy/vision pipeline never receives them. Determine boundaries from the
+  first map-bearing/warmup payload through the last map-bearing gameover payload; **keep every
+  frame between match start and end**, including frames between sparse/unchanged GSI payloads
+  (do not trim in-between gameplay frames based on payload gaps). Record the trim decision,
+  retained range/reasons, and retained/trimmed counts in `match-link.json`. Warmup frames inside
+  the retained match window are startup/calibration context only and remain subject to the
+  economy evidence gate above.
 - **Deterministic scheduling:** define sampling relative to captured `frameId`/timestamps (e.g.,
   every Nth retained frame) rather than wall-clock jitter; detector run on a frame may be skipped
   for performance only if the policy is explicit and recorded.

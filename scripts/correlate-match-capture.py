@@ -13,17 +13,21 @@ more than one match. This tool:
     warmup/early-match if the session started there, or live round if joined mid-match;
   - updates `match-link.json` with the payload match window and OBS capture coverage,
     including manifest correlation (round/phase/frame timestamps) so late starts or
-    retention-evicted early frames are explicit.
+    retention-evicted early frames are explicit;
+  - with `--trim-outside-frames`, removes archived OBS frames/manifest entries that do not
+    correlate to the selected match window (pre-match main menu/loading, post-gameover menu
+    waiting, map-less or other-match frames) so those screenshots are not retained and the
+    economy/vision pipeline never receives them. This updates the archived capture tree only;
+    raw `payloads.ndjson` and events are never modified.
 
 This is archive prep only: no OCR, calibration, model evaluation, or test suite is run here.
-Raw `payloads.ndjson`, frames and events are never modified.
 
 Usage:
   python3 scripts/correlate-match-capture.py \
     --capture eval/gsi-captures/<sessionId> \
     --demo demos/<match>.dem \
     [--match-link eval/gsi-captures/<sessionId>/match-link.json] \
-    [--json]
+    [--trim-outside-frames] [--json]
   python3 scripts/correlate-match-capture.py --self-test
 """
 
@@ -209,7 +213,132 @@ def choose_run(runs: list[dict], gt: dict | None):
     return sorted(pool, key=lambda r: r["seq_end"] if r["seq_end"] is not None else -1)[-1]
 
 
-def correlate_capture(capture_dir: Path, demo_path: Path | None, gt_index: Path):
+def frame_in_match_window(frame: dict, match_window: dict) -> tuple[bool, str | None]:
+    """Decision for whether one manifest frame belongs to the selected match window."""
+    corr = frame.get("correlation") if isinstance(frame.get("correlation"), dict) else {}
+    flags = corr.get("flags") if isinstance(corr.get("flags"), list) else []
+    if "map_removed" in flags:
+        return False, "map_removed"
+    if "map" in corr and corr.get("map") is None:
+        return False, "map_missing"
+    start_seq = num_or_none(match_window.get("startSeq"))
+    end_seq = num_or_none(match_window.get("endSeq"))
+    seq = num_or_none(corr.get("payloadSeq"))
+    if start_seq is not None and end_seq is not None and seq is not None:
+        if seq < start_seq:
+            return False, "payload_before_match_window"
+        if seq > end_seq:
+            return False, "payload_after_match_window"
+        return True, None
+    start_ms = num_or_none(match_window.get("startReceivedAtMs"))
+    end_ms = num_or_none(match_window.get("endReceivedAtMs"))
+    captured = num_or_none(frame.get("capturedAtMs"))
+    if start_ms is not None and end_ms is not None and captured is not None:
+        if captured < start_ms:
+            return False, "timestamp_before_match_window"
+        if captured > end_ms:
+            return False, "timestamp_after_match_window"
+        return True, None
+    # Legacy manifests without correlation/timestamp data cannot be classified; keep.
+    return True, None
+
+
+def compress_frame_id_ranges(frame_ids: list[int]) -> list[list[int]]:
+    ids = sorted({int(frame_id) for frame_id in frame_ids if frame_id is not None})
+    ranges = []
+    for frame_id in ids:
+        if ranges and frame_id == ranges[-1][1] + 1:
+            ranges[-1][1] = frame_id
+        else:
+            ranges.append([frame_id, frame_id])
+    return ranges
+
+
+def trim_outside_frames(
+    capture_dir: Path,
+    manifest_path: Path,
+    manifest: dict,
+    frames: list[dict],
+    matched_frames: list[dict],
+    outside_reasons: dict[int, str],
+    link: dict,
+) -> dict:
+    """Remove archived frames outside the selected match window and update manifest."""
+    frames_dir = (capture_dir / "capture" / "frames").resolve()
+    matched_ids = {frame.get("frameId") for frame in matched_frames}
+    outside = [frame for frame in frames if frame.get("frameId") not in matched_ids]
+    if not outside:
+        return link.get("captureTrim") or {
+            "enabled": True,
+            "framesBefore": len(frames),
+            "retainedFrames": len(matched_frames),
+            "trimmedFrames": 0,
+            "trimmedFrameIdRanges": [],
+            "trimmedBytes": 0,
+            "outsideReasons": {},
+            "criteria": (
+                "retain only frames correlated to the selected match payload window "
+                "(map present, payloadSeq within matchWindow.startSeq..endSeq, not map_removed)"
+            ),
+            "purpose": (
+                "Prevent economy/vision pipelines from consuming out-of-match/menu/loading/"
+                "post-gameover screenshots; trimmed frames are not retained in the archive."
+            ),
+        }
+
+    trimmed_frame_ids: list[int] = []
+    trimmed_bytes = 0
+    reason_counts: dict[str, int] = {}
+    for frame in outside:
+        frame_id = int(frame.get("frameId"))
+        reason = outside_reasons.get(frame_id) or "outside_match_window"
+        trimmed_frame_ids.append(frame_id)
+        reason_counts[reason] = reason_counts.get(reason, 0) + 1
+        rel_path = frame.get("filePath")
+        if not rel_path:
+            continue
+        frame_path = (capture_dir / str(rel_path)).resolve()
+        try:
+            frame_path.relative_to(frames_dir)
+        except ValueError as error:
+            raise RuntimeError(
+                f"refusing to trim frame outside capture/frames: {frame_path}"
+            ) from error
+        if frame_path.is_file():
+            trimmed_bytes += frame_path.stat().st_size
+            frame_path.unlink()
+
+    manifest["frames"] = matched_frames
+    manifest_path.write_text(
+        json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    trim_info = {
+        "enabled": True,
+        "framesBefore": len(frames),
+        "retainedFrames": len(matched_frames),
+        "trimmedFrames": len(trimmed_frame_ids),
+        "trimmedFrameIdRanges": compress_frame_id_ranges(trimmed_frame_ids),
+        "trimmedBytes": trimmed_bytes,
+        "outsideReasons": reason_counts,
+        "criteria": (
+            "retain only frames correlated to the selected match payload window "
+            "(map present, payloadSeq within matchWindow.startSeq..endSeq, not map_removed)"
+        ),
+        "purpose": (
+            "Prevent economy/vision pipelines from consuming out-of-match/menu/loading/"
+            "post-gameover screenshots; trimmed frames are not retained in the archive."
+        ),
+    }
+    link["captureTrim"] = trim_info
+    return trim_info
+
+
+def correlate_capture(
+    capture_dir: Path,
+    demo_path: Path | None,
+    gt_index: Path,
+    trim_outside: bool = False,
+):
     capture_dir = capture_dir.resolve()
     payloads_path = capture_dir / "payloads.ndjson"
     manifest_path = capture_dir / "capture" / "manifest.json"
@@ -245,17 +374,20 @@ def correlate_capture(capture_dir: Path, demo_path: Path | None, gt_index: Path)
     end_seq = selected["seq_end"]
     start_ms = selected["received_start"]
     end_ms = selected["received_end"]
+    window_for_frames = {
+        "startSeq": start_seq,
+        "endSeq": end_seq,
+        "startReceivedAtMs": start_ms,
+        "endReceivedAtMs": end_ms,
+    }
     matched_frames = []
+    outside_reasons: dict[int, str] = {}
     for frame in frames:
-        corr = frame.get("correlation") if isinstance(frame.get("correlation"), dict) else {}
-        seq = num_or_none(corr.get("payloadSeq"))
-        in_window = False
-        if start_seq is not None and end_seq is not None and seq is not None:
-            in_window = start_seq <= seq <= end_seq
-        elif frame.get("capturedAtMs") is not None:
-            in_window = start_ms <= frame["capturedAtMs"] <= end_ms
+        in_window, reason = frame_in_match_window(frame, window_for_frames)
         if in_window:
             matched_frames.append(frame)
+        else:
+            outside_reasons[int(frame.get("frameId"))] = reason or "outside_match_window"
 
     def frame_round_phase(frame):
         corr = frame.get("correlation") if isinstance(frame.get("correlation"), dict) else {}
@@ -360,6 +492,27 @@ def correlate_capture(capture_dir: Path, demo_path: Path | None, gt_index: Path)
         link["captureFrameRange"] = [frames[0].get("frameId"), frames[-1].get("frameId")]
     if coverage:
         link["captureCoverage"] = coverage
+    trim_info = None
+    if trim_outside and frames:
+        if not matched_frames:
+            raise ValueError(
+                "refusing to trim outside frames: no retained frames match the selected match window"
+            )
+        trim_info = trim_outside_frames(
+            capture_dir,
+            manifest_path,
+            manifest,
+            frames,
+            matched_frames,
+            outside_reasons,
+            link,
+        )
+        if matched_frames:
+            link["captureFrames"] = len(matched_frames)
+            link["captureFrameRange"] = [
+                matched_frames[0].get("frameId"),
+                matched_frames[-1].get("frameId"),
+            ]
     note_parts = ["Local-only archive under gitignored eval/ and demos/; not committed."]
     if selected["start_phase"] == "warmup":
         start_desc = "starts at map/warmup (map present)"
@@ -375,6 +528,11 @@ def correlate_capture(capture_dir: Path, demo_path: Path | None, gt_index: Path)
     )
     if coverage:
         note_parts.append(coverage["note"] + ".")
+    if trim_info and trim_info.get("trimmedFrames"):
+        note_parts.append(
+            f"Trimmed {trim_info['trimmedFrames']} outside-match frame(s) "
+            f"({trim_info['trimmedBytes']} bytes) from archived capture/manifest."
+        )
     link["note"] = " ".join(note_parts)
     match_link_path.write_text(json.dumps(link, indent=2) + "\n", encoding="utf-8")
 
@@ -384,6 +542,7 @@ def correlate_capture(capture_dir: Path, demo_path: Path | None, gt_index: Path)
         "matchWindow": match_window,
         "captureCoverage": coverage,
         "matchLink": str(match_link_path),
+        "captureTrim": trim_info,
         "groundTruth": gt,
         "runs": [
             {
@@ -520,6 +679,61 @@ def self_test() -> int:
         )
         late_cov = correlate_capture(cap, None, Path(tmp) / "none.json")["captureCoverage"]
         check(late_cov["coverMatchStart"] is False, "late live frame does not cover match start")
+    # Trim mode removes pre-match/menu/map-less/post-gameover frames and rewrites manifest.
+    with tempfile.TemporaryDirectory() as tmp:
+        cap = Path(tmp) / "cap"
+        frames_dir = cap / "capture" / "frames"
+        frames_dir.mkdir(parents=True)
+        lines = [
+            line(1, 1000, "de_nuke", "warmup", 0),
+            line(2, 2000, "de_nuke", "live", 0),
+            line(3, 3000, "de_nuke", "gameover", 1, 1, 0),
+            json.dumps({"seq": 4, "receivedAtMs": 4000, "raw": {}}),
+        ]
+        (cap / "payloads.ndjson").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        (cap / "match-link.json").write_text(
+            json.dumps({"sessionId": "trim-test", "map": "de_nuke", "mode": "competitive"}),
+            encoding="utf-8",
+        )
+        frame_meta = [
+            (10, 1500, {"payloadSeq": 1, "map": "de_nuke", "mapPhase": "warmup", "round": None, "roundPhase": None, "flags": []}),
+            (11, 2500, {"payloadSeq": 2, "map": "de_nuke", "mapPhase": "live", "round": 1, "roundPhase": "live", "flags": []}),
+            (12, 3500, {"payloadSeq": 3, "map": "de_nuke", "mapPhase": "gameover", "round": 1, "roundPhase": "freezetime", "flags": ["gameover"]}),
+            (13, 4500, {"payloadSeq": 4, "map": "de_nuke", "mapPhase": "gameover", "round": 1, "roundPhase": "freezetime", "flags": ["gameover", "menu", "map_removed"]}),
+            (14, 500, {"payloadSeq": 0, "map": None, "mapPhase": None, "round": None, "roundPhase": None, "flags": ["menu"]}),
+            (15, 4800, {"payloadSeq": 4, "map": "de_nuke", "mapPhase": "gameover", "round": 1, "roundPhase": "freezetime", "flags": ["gameover"]}),
+        ]
+        manifest_frames = []
+        for frame_id, captured, corr in frame_meta:
+            rel = f"capture/frames/frame-{frame_id:08d}.jpg"
+            (cap / rel).write_bytes(b"x" * (100 + frame_id))
+            manifest_frames.append(
+                {"frameId": frame_id, "capturedAtMs": captured, "filePath": rel, "correlation": corr}
+            )
+        (cap / "capture" / "manifest.json").write_text(
+            json.dumps({"sessionId": "trim-test", "frames": manifest_frames}), encoding="utf-8"
+        )
+        result = correlate_capture(cap, None, Path(tmp) / "none.json", trim_outside=True)
+        trim = result["captureTrim"]
+        check(trim["framesBefore"] == 6 and trim["retainedFrames"] == 3, "trim retains only match frames")
+        check(trim["trimmedFrames"] == 3 and trim["trimmedFrameIdRanges"] == [[13, 15]], "trim id ranges wrong")
+        check(
+            trim["outsideReasons"].get("map_removed") == 1
+            and trim["outsideReasons"].get("map_missing") == 1
+            and trim["outsideReasons"].get("payload_after_match_window") == 1,
+            "trim outside reasons wrong",
+        )
+        manifest_after = json.loads((cap / "capture" / "manifest.json").read_text(encoding="utf-8"))
+        check([f["frameId"] for f in manifest_after["frames"]] == [10, 11, 12], "trim manifest frames wrong")
+        check((cap / "capture" / "frames" / "frame-00000010.jpg").is_file(), "trim removed retained frame")
+        for removed_id in (13, 14, 15):
+            check(
+                not (cap / "capture" / "frames" / f"frame-{removed_id:08d}.jpg").exists(),
+                f"trim failed to remove frame {removed_id}",
+            )
+        link_after = json.loads((cap / "match-link.json").read_text(encoding="utf-8"))
+        check(link_after["captureFrames"] == 3 and link_after["captureFrameRange"] == [10, 12], "trim link frame count wrong")
+        check(link_after["captureTrim"]["trimmedFrames"] == 3, "match-link missing trim summary")
     ok = all(flag for flag, _ in checks)
     print(f"correlate-match-capture self-test: {sum(1 for f, _ in checks if f)}/{len(checks)} checks")
     return 0 if ok else 1
@@ -531,6 +745,14 @@ def main(argv=None):
     ap.add_argument("--demo", help="demo path used to select map/round match (e.g. demos/match730_....dem)")
     ap.add_argument("--match-link", help="override match-link path (default <capture>/match-link.json)")
     ap.add_argument("--gt-index", default=str(DEFAULT_GT_INDEX), help=argparse.SUPPRESS)
+    ap.add_argument(
+        "--trim-outside-frames",
+        action="store_true",
+        help=(
+            "remove archived capture frames/manifest entries outside the selected match window "
+            "(pre-match/menu/map-less/post-gameover/other-match); payloads are untouched"
+        ),
+    )
     ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
@@ -545,7 +767,9 @@ def main(argv=None):
     if demo is not None and not demo.is_absolute():
         demo = ROOT / demo
     try:
-        result = correlate_capture(capture, demo, Path(args.gt_index))
+        result = correlate_capture(
+            capture, demo, Path(args.gt_index), trim_outside=args.trim_outside_frames
+        )
     except Exception as error:
         print(f"correlate-match-capture: {error}", file=sys.stderr)
         return 2
@@ -572,6 +796,13 @@ def main(argv=None):
             print(
                 f"capture frames {cov['matchedFrames']}/{cov['sessionFrames']} "
                 f"round {cov['firstRound']}..{cov['lastRound']} coverStart={cov['coverMatchStart']}: {cov['note']}"
+            )
+        trim = result.get("captureTrim")
+        if trim:
+            print(
+                f"capture trim: retained {trim['retainedFrames']}/{trim['framesBefore']}, "
+                f"trimmed {trim['trimmedFrames']} frame(s) "
+                f"({trim['trimmedBytes']} bytes)"
             )
         if result.get("groundTruth"):
             print(f"ground truth: {result['groundTruth']}")

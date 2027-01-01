@@ -246,6 +246,12 @@ Local outputs: `eval/vision/corpus/` (gitignored, ~205 MB).
 - Incremental add/update path: `corpus_catalog.py --capture <sessionId>` processes only that
   capture session and merges records/groups/overview pages into the existing corpus output;
   unchanged session records and overview sheets are preserved. Full rebuild remains the default.
+- Match-window capture trimming: `correlate-match-capture.py --trim-outside-frames` removes only
+  out-of-match archived frames (main menu/loading, map-less/post-gameover waiting, other matches)
+  and records `captureTrim` in `match-link.json`; every frame between match start and end is kept,
+  including gaps between sparse GSI payloads. This is intentional so the economy engine/vision
+  pipeline never receives menu/loading screenshots. Corpus indexing also filters by the
+  match-link `matchWindow` if an older capture manifest was not physically trimmed.
 - Performance pass (local 1056-frame QHD session, 2560×1440 JPEG q80): targeted merge took ~24 s
   with async crop saves (`compress_level=1` lossless PNG), JPEG draft thumbnail decode + threaded
   contact sheets, C-level scoreboard feature masks/histograms, duplicate-read removal, and cheap

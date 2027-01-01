@@ -75,8 +75,8 @@ Both `demos/` and `eval/` are gitignored; never `git add` raw match files, frame
      "roundsSeen": 21,
      "score": { "ct": 13, "t": 8 },
      "demo": "demos/match730_003862781175990845522_1066156745_441.dem",
-     "captureFrames": 300,
-     "captureFrameRange": [2201, 2500],
+     "captureFrames": 293,
+     "captureFrameRange": [2201, 2493],
      "note": "Local-only archive under gitignored eval/ and demos/; not committed."
    }
    ```
@@ -107,7 +107,8 @@ Both `demos/` and `eval/` are gitignored; never `git add` raw match files, frame
    ```bash
    python3 scripts/correlate-match-capture.py \
      --capture eval/gsi-captures/<sessionId> \
-     --demo demos/<match>.dem
+     --demo demos/<match>.dem \
+     --trim-outside-frames
    ```
 
    The helper splits raw payloads into logical match runs by map/mode + map.phase/round
@@ -127,10 +128,22 @@ Both `demos/` and `eval/` are gitignored; never `git add` raw match files, frame
      timestamps): matched vs session frames, first/last retained frame round/phase, offset from
      live start, and `coverMatchStart` (a warmup-first frame counts as covering match start).
 
+   **Trim outside-match screenshots (important for the economy/vision pipeline):** pass
+   `--trim-outside-frames`. The helper identifies frames whose manifest correlation anchors to
+   the selected match payload window and **removes only out-of-match frames** from the archived
+   `capture/frames` + manifest: pre-match/main-menu/loading frames, post-gameover map-less menu
+   waiting, and other-match frames. It records `captureTrim` in `match-link.json` (frames
+   before/retained/trimmed, frame-id ranges, reasons, bytes, criteria/purpose). This keeps
+   menu/loading/post-gameover screenshots from being retained or fed into the economy engine.
+   **Keep every frame between match start and end**, even where GSI payloads are sparse or
+   unchanged — do not trim in-between match frames based on payload gaps. Warmup frames at match
+   start remain part of the retained match window for calibration context (economy evidence
+   gating still excludes warmup/non-live states per ADR-002). Raw `payloads.ndjson` is untouched;
+   match-scoped evals should use `payloads.match.ndjson`.
+
    **OBS captures may start late or lose early frames to retention/eviction.** Never claim a full
    match capture when `coverMatchStart` is false or the first retained frame is mid-match; record
-   the actual round/phase span in `match-link.json`. Keep raw `payloads.ndjson` untouched as the
-   full session snapshot; match-scoped evals should use `payloads.match.ndjson`.
+   the actual round/phase span in `match-link.json`.
 
 9. **Targeted corpus indexing (default for a newly saved match):** after correlation updates
    `match-link.json`, process only this capture session and merge its ROI crops/frame records/
@@ -170,5 +183,7 @@ Both `demos/` and `eval/` are gitignored; never `git add` raw match files, frame
   targeted ground-truth/corpus indexing above (or a requested full verification rebuild) is
   allowed without asking.
 - Do not delete or overwrite earlier captures/demos, and do not rewrite raw `payloads.ndjson`
-  or capture frames when correlating; write the match slice and metadata beside them.
+  or in-match capture frames when correlating. The explicit `--trim-outside-frames` step may
+  remove only out-of-match/menu/loading/post-gameover screenshots from the current archived
+  capture tree/manifest; never trim in-between frames solely because GSI payloads are sparse.
 - Do not commit anything under `demos/` or `eval/`.
