@@ -167,6 +167,17 @@ test('capture normalizers whitelist safe fields and reject unsafe/invalid config
 
   assert.deepEqual(normalizeCaptureFramesInput({}), {});
   assert.deepEqual(normalizeCaptureFramesInput({ sessionId: 'sess-1', extra: true }), { sessionId: 'sess-1' });
+  assert.deepEqual(normalizeCaptureFramesInput({ sessionId: 'sess-1', limit: '25' }), {
+    sessionId: 'sess-1',
+    limit: 25
+  });
+  assert.deepEqual(normalizeCaptureFramesInput({ limit: 1 }), { limit: 1 });
+  for (const badLimit of [0, 1001, 1.5, 'nope']) {
+    assert.throws(
+      () => normalizeCaptureFramesInput({ limit: badLimit }),
+      error => error.code === 'INVALID_REQUEST' && /limit must be an integer 1..=1000/.test(error.message)
+    );
+  }
   assert.throws(
     () => normalizeCaptureFramesInput({ sessionId: 5 }),
     error => error.code === 'INVALID_REQUEST'
@@ -289,6 +300,8 @@ test('IPC registrar validates capture input and exposes dedicated channels; main
     frames: []
   });
   assert.deepEqual(calls.find(c => c[0] === 'frames')[1], { sessionId: 's1' });
+  await channels.get('economyLive:captureFrames')({ sessionId: 's1', limit: '25', extra: true });
+  assert.deepEqual(calls.filter(c => c[0] === 'frames').at(-1)[1], { sessionId: 's1', limit: 25 });
   assert.deepEqual(await channels.get('economyLive:captureFrameGet')({ frameId: '1', includeImage: true, sessionId: 's1' }), {
     frameId: 1
   });

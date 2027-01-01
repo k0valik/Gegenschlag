@@ -194,7 +194,17 @@ function normalizeCaptureSessionInput(raw) {
 }
 
 function normalizeCaptureFramesInput(raw) {
-  return normalizeCaptureSessionInput(raw);
+  const src = requireObject(raw, 'capture request');
+  const base = normalizeCaptureSessionInput(src);
+  if (!hasOwn(src, 'limit') || src.limit === undefined || src.limit === null) return base;
+  let limit;
+  if (typeof src.limit === 'number') limit = src.limit;
+  else if (typeof src.limit === 'string' && src.limit.trim() !== '') limit = Number(src.limit.trim());
+  else throw invalidRequest('limit must be an integer 1..=1000');
+  if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
+    throw invalidRequest('limit must be an integer 1..=1000');
+  }
+  return { ...base, limit };
 }
 
 function normalizeCaptureFrameGetInput(raw) {

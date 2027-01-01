@@ -1438,7 +1438,10 @@ class GegenschlagService {
     try {
       const options = normalizeCaptureFramesInput(raw);
       const client = await this._requireCaptureClient();
-      const result = await client.captureFrames(options.sessionId ? { sessionId: options.sessionId } : {});
+      const params = {};
+      if (options.sessionId) params.sessionId = options.sessionId;
+      if (options.limit !== undefined) params.limit = options.limit;
+      const result = await client.captureFrames(params);
       const safe = sanitizeValue(result && typeof result === 'object' ? result : {});
       const frames = Array.isArray(safe.frames) ? safe.frames : [];
       return { ...safe, frames, count: Number.isFinite(safe.count) ? safe.count : frames.length };

@@ -1558,6 +1558,10 @@ fn capture_obs_mock_end_to_end_correlation_retention_replay_and_timed_capture() 
     assert_eq!(manifest["sessionId"], session_id);
     assert_eq!(manifest["frames"].as_array().unwrap().len(), 1);
     assert_eq!(manifest["frames"][0]["frameId"], 1);
+    assert!(!manifest["frames"][0]["correlation"]["assumptions"]
+        .as_array()
+        .unwrap()
+        .is_empty());
 
     let frames = engine.send_request("capture.frames", json!({}));
     assert_eq!(frames["ok"], true, "{frames}");
@@ -1573,6 +1577,7 @@ fn capture_obs_mock_end_to_end_correlation_retention_replay_and_timed_capture() 
     );
     assert_eq!(frame_get["ok"], true, "{frame_get}");
     assert_eq!(frame_get["result"]["frameId"], 1);
+    assert!(frame_get["result"]["correlation"]["assumptions"].is_array());
     let image_data = frame_get["result"]["imageData"].as_str().unwrap();
     assert!(image_data.starts_with("data:image/png;base64,"));
     assert!(!frame_get.to_string().contains(password));
@@ -1590,6 +1595,7 @@ fn capture_obs_mock_end_to_end_correlation_retention_replay_and_timed_capture() 
         1
     );
     assert_eq!(replay["result"]["captureFrames"][0]["frameId"], 1);
+    assert!(replay["result"]["captureFrames"][0]["correlation"]["assumptions"].is_array());
 
     // Configure while running is rejected explicitly.
     let busy = engine.send_request("capture.configure", json!({"intervalMs": 1000}));
@@ -1611,6 +1617,11 @@ fn capture_obs_mock_end_to_end_correlation_retention_replay_and_timed_capture() 
         .is_file());
     let frames_after = engine.send_request("capture.frames", json!({}));
     assert_eq!(frames_after["result"]["count"], 2);
+    assert_eq!(frames_after["result"]["returned"], 2);
+    assert!(frames_after["result"]["correlationAssumptions"].is_array());
+    assert!(frames_after["result"]["frames"][0]["correlation"]
+        .get("assumptions")
+        .is_none());
     let ids: Vec<u64> = frames_after["result"]["frames"]
         .as_array()
         .unwrap()
@@ -1618,6 +1629,13 @@ fn capture_obs_mock_end_to_end_correlation_retention_replay_and_timed_capture() 
         .map(|f| f["frameId"].as_u64().unwrap())
         .collect();
     assert_eq!(ids, vec![2, 3]);
+    let frames_limited = engine.send_request("capture.frames", json!({"limit": 1}));
+    assert_eq!(frames_limited["result"]["count"], 2);
+    assert_eq!(frames_limited["result"]["returned"], 1);
+    assert_eq!(frames_limited["result"]["frames"][0]["frameId"], 3);
+    let bad_limit = engine.send_request("capture.frames", json!({"limit": 0}));
+    assert_eq!(bad_limit["ok"], false);
+    assert_eq!(bad_limit["error"]["code"], "INVALID_REQUEST");
     let missing = engine.send_request("capture.frame.get", json!({"frameId": 1}));
     assert_eq!(missing["ok"], false);
     assert_eq!(missing["error"]["code"], "FRAME_NOT_FOUND");

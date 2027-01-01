@@ -1174,13 +1174,29 @@ manifest entry/event).
 
 #### `capture.frames`
 
-Params `{"sessionId": "..."}` (optional; defaults to the active GSI session;
-requires `NO_ACTIVE_SESSION`/`SESSION_NOT_FOUND`/`SESSION_ID_INVALID`
-otherwise). Result:
+Params `{"sessionId": "...", "limit": 200}` (`sessionId` optional; defaults to
+the active GSI session; requires `NO_ACTIVE_SESSION`/`SESSION_NOT_FOUND`/
+`SESSION_ID_INVALID` otherwise; `limit` optional integer `1..=1000`, default
+`200`). Returns the newest `limit` retained frames oldest-first. Result:
 
 ```json
-{ "sessionId": "20261225T101500000Z-ab12cd", "count": 1, "frames": [{ "...": "FrameRecord" }] }
+{
+  "sessionId": "20261225T101500000Z-ab12cd",
+  "count": 1500,
+  "returned": 200,
+  "frames": [{ "...": "FrameRecord without correlation.assumptions" }],
+  "correlationAssumptions": ["..."]
+}
 ```
+
+`count` is the total retained frame count; `returned` is `frames.length`. When
+all returned frames share identical `correlation.assumptions` (the normal
+case), the response deduplicates them once at top-level
+`correlationAssumptions` and omits `correlation.assumptions` from each frame
+in this list response. If assumptions differ, per-frame fields are kept.
+Single-frame responses (`capture.frame`, `capture.frame.get`) always include
+the full per-frame `correlation.assumptions`. The bounded `limit` keeps the
+NDJSON response under the 2 MiB protocol/stdout line cap for long captures.
 
 #### `capture.frame.get`
 

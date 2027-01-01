@@ -1,7 +1,7 @@
 //! NDJSON stdio protocol v0 server and transport framing.
 
 use crate::capture_runtime::CaptureEvent;
-use crate::engine::{Engine, PendingEvent};
+use crate::engine::{Engine, PendingEvent, MAX_CAPTURE_FRAMES_LIMIT};
 use gegenschlag_engine::gsi::RawGsiPayload;
 use serde_json::{json, Value};
 use std::io::Write;
@@ -114,6 +114,28 @@ fn required_session_id(params: &Value) -> Result<&str, ProtocolError> {
     match optional_session_id(params)? {
         Some(id) => Ok(id),
         None => Err(ProtocolError::invalid_request("sessionId is required")),
+    }
+}
+
+fn optional_capture_frames_limit(params: &Value) -> Result<Option<usize>, ProtocolError> {
+    match params.get("limit") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => {
+            let value = n.as_u64().ok_or_else(|| {
+                ProtocolError::invalid_request(format!(
+                    "limit must be an integer 1..={MAX_CAPTURE_FRAMES_LIMIT}"
+                ))
+            })?;
+            if value == 0 || value > MAX_CAPTURE_FRAMES_LIMIT as u64 {
+                return Err(ProtocolError::invalid_request(format!(
+                    "limit must be an integer 1..={MAX_CAPTURE_FRAMES_LIMIT}"
+                )));
+            }
+            Ok(Some(value as usize))
+        }
+        Some(_) => Err(ProtocolError::invalid_request(format!(
+            "limit must be an integer 1..={MAX_CAPTURE_FRAMES_LIMIT}"
+        ))),
     }
 }
 
@@ -231,10 +253,12 @@ async fn handle_line(engine: &mut Engine, line: &str) -> bool {
         "capture.start" => engine.capture_start().await,
         "capture.stop" => engine.capture_stop().await,
         "capture.screenshot" => engine.capture_screenshot().await,
-        "capture.frames" => match optional_session_id(&params) {
-            Ok(session) => engine.capture_frames(session),
-            Err(err) => Err(err),
-        },
+        "capture.frames" => {
+            match (optional_session_id(&params), optional_capture_frames_limit(&params)) {
+                (Ok(session), Ok(limit)) => engine.capture_frames(session, limit),
+                (Err(err), _) | (_, Err(err)) => Err(err),
+            }
+        }
         "capture.frame.get" => engine.capture_frame_get(&params),
         "shutdown" => {
             shutdown = true;

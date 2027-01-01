@@ -173,6 +173,15 @@ const EconomyShapeCapture = (() => {
     };
   }
 
+  function normalizeAssumptions(raw) {
+    return Array.isArray(raw)
+      ? raw
+          .map(item => clean(item, 300))
+          .filter(Boolean)
+          .slice(0, 12)
+      : [];
+  }
+
   function normalizeCorrelation(raw) {
     const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
     const deltaMs = pickNumber(src.deltaMs);
@@ -212,12 +221,7 @@ const EconomyShapeCapture = (() => {
       flags,
       boundaryAmbiguous: src.boundaryAmbiguous === true,
       alternatives,
-      assumptions: Array.isArray(src.assumptions)
-        ? src.assumptions
-            .map(item => clean(item, 300))
-            .filter(Boolean)
-            .slice(0, 12)
-        : []
+      assumptions: normalizeAssumptions(src.assumptions)
     };
   }
 
@@ -267,10 +271,23 @@ const EconomyShapeCapture = (() => {
 
   function shapeCaptureFrames(raw) {
     const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-    const frames = Array.isArray(src.frames) ? src.frames.slice(0, 5000).map(shapeCaptureFrame).filter(Boolean) : [];
+    const sharedAssumptions = normalizeAssumptions(src.correlationAssumptions);
+    const frames = Array.isArray(src.frames)
+      ? src.frames
+          .slice(0, 5000)
+          .map(item => {
+            const frame = shapeCaptureFrame(item);
+            if (frame && sharedAssumptions.length && !frame.correlation.assumptions.length) {
+              frame.correlation.assumptions = sharedAssumptions.slice();
+            }
+            return frame;
+          })
+          .filter(Boolean)
+      : [];
     return {
       sessionId: clean(src.sessionId, 128) || '',
       count: pickNumber(src.count) ?? frames.length,
+      returned: pickNumber(src.returned) ?? frames.length,
       frames
     };
   }

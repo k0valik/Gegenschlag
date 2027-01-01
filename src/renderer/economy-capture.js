@@ -191,7 +191,7 @@ const EconomyCapture = (() => {
     cap.framesLoading = true;
     if (!quiet) cap.framesError = '';
     try {
-      const raw = await api.economyLiveCaptureFrames({});
+      const raw = await api.economyLiveCaptureFrames({ limit: 200 });
       const result = shapeFrameResult(raw);
       cap.frames = result.frames;
       cap.framesSessionId = result.sessionId || cap.framesSessionId;

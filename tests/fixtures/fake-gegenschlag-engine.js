@@ -4192,8 +4192,32 @@ function handleLine(line) {
       fail(id, 'NO_ACTIVE_SESSION', 'no active GSI session; wait for a GSI payload first');
       return;
     }
-    const frames = clone(captureFramesBySession[resolved.sessionId] || []);
-    ok(id, { sessionId: resolved.sessionId, count: frames.length, frames });
+    const allFrames = clone(captureFramesBySession[resolved.sessionId] || []);
+    const rawLimit = params?.limit;
+    let limit = 200;
+    if (rawLimit !== undefined && rawLimit !== null) {
+      if (!Number.isInteger(rawLimit) || rawLimit < 1 || rawLimit > 1000) {
+        fail(id, 'INVALID_REQUEST', 'limit must be an integer 1..=1000');
+        return;
+      }
+      limit = rawLimit;
+    }
+    const frames = allFrames.slice(-limit);
+    const sharedAssumptions =
+      frames.length &&
+      frames.every(frame => JSON.stringify(frame.correlation?.assumptions) === JSON.stringify(frames[0].correlation?.assumptions))
+        ? frames[0].correlation.assumptions || []
+        : null;
+    const responseFrames = sharedAssumptions
+      ? frames.map(frame => {
+          const copy = clone(frame);
+          if (copy.correlation) delete copy.correlation.assumptions;
+          return copy;
+        })
+      : frames;
+    const result = { sessionId: resolved.sessionId, count: allFrames.length, returned: frames.length, frames: responseFrames };
+    if (sharedAssumptions) result.correlationAssumptions = clone(sharedAssumptions);
+    ok(id, result);
     return;
   }
   if (method === 'capture.frame.get') {

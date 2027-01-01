@@ -1816,6 +1816,7 @@ test('EconomyShape shapes OBS capture status/preflight/frames, config forms and 
   assert.equal(frame.frameId, 1);
   assert.equal(frame.trigger, 'timed');
   assert.equal(frame.correlation.matchQuality, 'within_tolerance');
+  assert.equal(frame.correlation.assumptions.length > 0, true);
   assert.equal(frame.correlation.deltaMs, 10);
   assert.equal(frame.correlation.skewToleranceMs, 250);
   assert.equal(frame.correlation.contextId, 'ctx-1');
@@ -1876,6 +1877,16 @@ test('EconomyShape shapes OBS capture status/preflight/frames, config forms and 
   const list = EconomyShape.shapeCaptureFrames({ sessionId: 'sess-1', count: 1, frames: [slice3Frame] });
   assert.equal(list.count, 1);
   assert.equal(list.frames[0].width, 1920);
+  const dedupedList = EconomyShape.shapeCaptureFrames({
+    sessionId: 'sess-1',
+    count: 1500,
+    returned: 1,
+    correlationAssumptions: ['shared assumption'],
+    frames: [{ ...slice3Frame, correlation: { ...slice3Frame.correlation, assumptions: undefined } }]
+  });
+  assert.equal(dedupedList.count, 1500);
+  assert.equal(dedupedList.returned, 1);
+  assert.deepEqual(dedupedList.frames[0].correlation.assumptions, ['shared assumption']);
 
   const form = EconomyShape.captureFormFromStatus(status);
   assert.equal(form.launchMode, 'existing');

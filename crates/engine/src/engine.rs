@@ -58,6 +58,10 @@ use tokio::sync::mpsc;
 pub const CONNECTED_WINDOW_MS: u64 = 30_000;
 /// Snapshot event emission coalescing window.
 pub const SNAPSHOT_THROTTLE_MS: u64 = 200;
+/// Default `capture.frames` recent-frame limit (keeps stdout responses under the protocol line cap).
+pub const DEFAULT_CAPTURE_FRAMES_LIMIT: usize = 200;
+/// Maximum `capture.frames` recent-frame limit.
+pub const MAX_CAPTURE_FRAMES_LIMIT: usize = 1000;
 
 /// Pending protocol event queued by a request handler (drained after response).
 #[derive(Clone, Debug)]
@@ -2374,17 +2378,66 @@ impl Engine {
     }
 
     /// Handle `capture.frames`.
-    pub fn capture_frames(&self, session_id: Option<&str>) -> Result<Value, ProtocolError> {
+    pub fn capture_frames(
+        &self,
+        session_id: Option<&str>,
+        limit: Option<usize>,
+    ) -> Result<Value, ProtocolError> {
         let sid = self.resolve_capture_session(session_id)?;
         let store = CaptureStore::new(self.data_dir.clone());
-        let frames = store
+        let all_frames = store
             .list_frames(&sid)
             .map_err(|err| capture_error_to_protocol(&err))?;
-        Ok(json!({
+        let limit = limit.unwrap_or(DEFAULT_CAPTURE_FRAMES_LIMIT);
+        if limit == 0 || limit > MAX_CAPTURE_FRAMES_LIMIT {
+            return Err(ProtocolError::invalid_request(format!(
+                "limit must be an integer 1..={MAX_CAPTURE_FRAMES_LIMIT}"
+            )));
+        }
+        let total_count = all_frames.len();
+        let frames = if total_count > limit {
+            all_frames[total_count - limit..].to_vec()
+        } else {
+            all_frames
+        };
+        let returned = frames.len();
+        let shared_assumptions = frames
+            .first()
+            .map(|frame| frame.correlation.assumptions.clone());
+        let shared_consistent = shared_assumptions
+            .as_ref()
+            .map(|shared| {
+                frames
+                    .iter()
+                    .all(|frame| &frame.correlation.assumptions == shared)
+            })
+            .unwrap_or(false);
+        let mut frame_values: Vec<Value> = frames
+            .into_iter()
+            .map(|frame| serde_json::to_value(frame).unwrap_or(Value::Null))
+            .collect();
+        if shared_consistent {
+            for value in &mut frame_values {
+                if let Some(correlation) = value
+                    .get_mut("correlation")
+                    .and_then(Value::as_object_mut)
+                {
+                    correlation.remove("assumptions");
+                }
+            }
+        }
+        let mut result = json!({
             "sessionId": sid,
-            "count": frames.len(),
-            "frames": frames,
-        }))
+            "count": total_count,
+            "returned": returned,
+            "frames": frame_values,
+        });
+        if shared_consistent {
+            if let Some(assumptions) = shared_assumptions {
+                result["correlationAssumptions"] = json!(assumptions);
+            }
+        }
+        Ok(result)
     }
 
     /// Handle `capture.frame.get`.
