@@ -13,7 +13,7 @@ use gegenschlag_engine::core::economy::{
 };
 use gegenschlag_engine::core::economy_estimation::{
     AdaptivePolicySummary, EconomyEstimate, EconomyForecast, ObservationSummary,
-    OnlineBehaviorOverlaySummary,
+    OnlineBehaviorOverlaySummary, UnifiedEconomyEstimate,
 };
 use gegenschlag_engine::core::enemy_economy::EnemyTeamEstimate;
 use gegenschlag_engine::core::ledger::{
@@ -395,6 +395,8 @@ pub struct UnknownItem {
 pub struct SnapshotFoundation {
     /// Generic economy estimates for own/enemy team subjects.
     pub economy_estimates: Vec<EconomyEstimate>,
+    /// Unified scoreboard-like team+player estimates for own/enemy teams.
+    pub economy_unified: Vec<UnifiedEconomyEstimate>,
     /// Causal scenario forecasts for own/enemy teams.
     pub economy_forecasts: Vec<EconomyForecast>,
     /// Observation ledger summary when observations were ingested.
@@ -450,6 +452,9 @@ pub struct EconomySnapshot {
     /// Generic foundation estimates for own/enemy teams (additive).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub economy_estimates: Vec<EconomyEstimate>,
+    /// Unified scoreboard-like team+player estimates for own/enemy teams.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub economy_unified: Vec<UnifiedEconomyEstimate>,
     /// Causal scenario forecasts for own/enemy teams (additive).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub economy_forecasts: Vec<EconomyForecast>,
@@ -1713,6 +1718,7 @@ pub fn build_snapshot(input: SnapshotInput<'_>) -> EconomySnapshot {
         enemy_estimates,
         enemy_economy: input.enemy_economy,
         economy_estimates: input.foundation.economy_estimates,
+        economy_unified: input.foundation.economy_unified,
         economy_forecasts: input.foundation.economy_forecasts,
         economy_observations: input.foundation.economy_observations,
         economy_adaptive: input.foundation.economy_adaptive,

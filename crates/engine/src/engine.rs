@@ -103,6 +103,7 @@ fn foundation_from_cache(cache: Option<&FoundationCache>) -> SnapshotFoundation 
     match cache {
         Some(cache) => SnapshotFoundation {
             economy_estimates: cache.estimates.clone(),
+            economy_unified: cache.unified_estimates.clone(),
             economy_forecasts: cache.forecasts.clone(),
             economy_observations: cache.observation_summary.clone(),
             economy_adaptive: cache.adaptive_summary.clone(),

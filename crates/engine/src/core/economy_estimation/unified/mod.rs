@@ -12,6 +12,7 @@ pub mod assembler;
 pub mod band;
 pub mod coherence;
 pub mod contract;
+pub mod ensemble;
 pub mod evidence;
 pub mod evidence_factors;
 pub mod segmentation_adapter;
@@ -28,6 +29,11 @@ pub use contract::{
     UnifiedVersions, POSTURE_CANNOT_BUY, POSTURE_COULD_BUY, POSTURE_HAS_TO_FORCE, POSTURE_UNKNOWN,
     UNIFIED_BAND_POLICY_VERSION, UNIFIED_BASELINE_METHOD, UNIFIED_CONTRACT_VERSION,
     UNIFIED_ESTIMATOR_VERSION,
+};
+pub use ensemble::{
+    base_expert_weights, blend_expert_estimates, context_expert_weights, expert_contributions,
+    ExpertContribution, MixtureContext, UNIFIED_MIXTURE_METHOD, UNIFIED_MIXTURE_STRATEGY_ID,
+    UNIFIED_MIXTURE_VERSION,
 };
 pub use evidence::{
     ClaimActor, ClaimIdentityCandidate, ClaimTimeWindow, EvidenceCompileError, EvidenceCompiler,

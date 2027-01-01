@@ -25,14 +25,7 @@ impl ImageBuf {
         }
     }
 
-    fn fill_rect(
-        &mut self,
-        x0: i64,
-        y0: i64,
-        x1: i64,
-        y1: i64,
-        rgb: (u8, u8, u8),
-    ) {
+    fn fill_rect(&mut self, x0: i64, y0: i64, x1: i64, y1: i64, rgb: (u8, u8, u8)) {
         let xa = x0.clamp(0, self.width as i64) as u32;
         let ya = y0.clamp(0, self.height as i64) as u32;
         let xb = x1.clamp(0, self.width as i64) as u32;
@@ -51,8 +44,7 @@ impl ImageBuf {
         self.pixels
             .chunks_exact(3)
             .map(|px| {
-                ((px[0] as u32 * 19595 + px[1] as u32 * 38470 + px[2] as u32 * 7471 + 0x8000)
-                    >> 16)
+                ((px[0] as u32 * 19595 + px[1] as u32 * 38470 + px[2] as u32 * 7471 + 0x8000) >> 16)
                     .min(255) as u8
             })
             .collect()
@@ -92,8 +84,7 @@ fn draw_scoreboard_in_rect(img: &mut ImageBuf, rx: f64, ry: f64, rw: f64, rh: f6
             (205, 205, 205),
         );
         for c in 0..6 {
-            let cx = inner_x0
-                + ((inner_x1 - inner_x0) as f64 * (0.48 + c as f64 * 0.085)) as i64;
+            let cx = inner_x0 + ((inner_x1 - inner_x0) as f64 * (0.48 + c as f64 * 0.085)) as i64;
             let cw = (((inner_x1 - inner_x0) as f64) * 0.045).max(2.0) as i64;
             img.fill_rect(cx, y, cx + cw, y + bar_h, (190, 190, 190));
         }
@@ -176,7 +167,15 @@ fn detect_raw(
 #[test]
 fn scoreboard_detect_roi_rgb8_detects_maps_origin_and_is_deterministic() {
     let img = synthetic_roi();
-    let (ok, value, err) = detect_raw(&img.pixels, img.width, img.height, "rgb8", "roi", "206,173", &[]);
+    let (ok, value, err) = detect_raw(
+        &img.pixels,
+        img.width,
+        img.height,
+        "rgb8",
+        "roi",
+        "206,173",
+        &[],
+    );
     assert!(ok, "cli failed: {err}");
     assert_eq!(value["schemaVersion"], 1);
     assert_eq!(value["algoVersion"], "scoreboard-detector-v1");
@@ -201,7 +200,10 @@ fn scoreboard_detect_roi_rgb8_detects_maps_origin_and_is_deterministic() {
     assert_eq!(roi["otherOverlayHint"]["kind"], "none");
     assert!(roi["rowBandCount"].as_u64().unwrap() >= 1);
     assert!(roi["columnBandCount"].as_u64().unwrap() >= 1);
-    assert_eq!(roi["rowBands"].as_array().unwrap().len() as u64, roi["rowBandCount"].as_u64().unwrap());
+    assert_eq!(
+        roi["rowBands"].as_array().unwrap().len() as u64,
+        roi["rowBandCount"].as_u64().unwrap()
+    );
     assert_eq!(
         det["panelBoxSourcePx"],
         serde_json::json!({
@@ -220,8 +222,15 @@ fn scoreboard_detect_roi_rgb8_detects_maps_origin_and_is_deterministic() {
         serde_json::json!({"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0})
     );
 
-    let (ok2, value2, err2) =
-        detect_raw(&img.pixels, img.width, img.height, "rgb8", "roi", "206,173", &[]);
+    let (ok2, value2, err2) = detect_raw(
+        &img.pixels,
+        img.width,
+        img.height,
+        "rgb8",
+        "roi",
+        "206,173",
+        &[],
+    );
     assert!(ok2, "second cli failed: {err2}");
     assert_eq!(value["detection"], value2["detection"]);
 }
@@ -273,7 +282,10 @@ fn scoreboard_detect_fullframe_uses_default_roi_and_maps_back_to_frame() {
         det["roiCalibration"]["hint"],
         "panel_inside_default_roi_with_margin"
     );
-    assert_eq!(det["roiCalibration"]["defaultProfile"], "cs2-16x9-normalized-v1");
+    assert_eq!(
+        det["roiCalibration"]["defaultProfile"],
+        "cs2-16x9-normalized-v1"
+    );
     assert!(det["roiCalibration"]["defaultRoiNormalized"]["x"].is_number());
     assert_eq!(value["input"]["inputKind"], "fullframe");
 }
@@ -281,7 +293,15 @@ fn scoreboard_detect_fullframe_uses_default_roi_and_maps_back_to_frame() {
 #[test]
 fn scoreboard_detect_auto_infers_roi_and_fullframe() {
     let roi = synthetic_roi();
-    let (ok, value, err) = detect_raw(&roi.pixels, roi.width, roi.height, "rgb8", "auto", "0,0", &[]);
+    let (ok, value, err) = detect_raw(
+        &roi.pixels,
+        roi.width,
+        roi.height,
+        "rgb8",
+        "auto",
+        "0,0",
+        &[],
+    );
     assert!(ok, "roi auto failed: {err}");
     assert_eq!(value["detection"]["inputKind"], "roi");
     assert_eq!(value["detection"]["roiDetection"]["presence"], true);
@@ -359,7 +379,10 @@ fn scoreboard_detect_gray8_and_file_input() {
     assert!(ok, "file input failed: {err}");
     let text = std::fs::read_to_string(&out_path).expect("read output");
     let value: Value = serde_json::from_str(&text).expect("valid output JSON");
-    assert_eq!(value["detection"]["roiOrigin"], serde_json::json!({"x": 206, "y": 173}));
+    assert_eq!(
+        value["detection"]["roiOrigin"],
+        serde_json::json!({"x": 206, "y": 173})
+    );
     assert_eq!(value["detection"]["roiDetection"]["presence"], true);
 }
 
@@ -408,7 +431,10 @@ fn scoreboard_detect_rejects_bad_dimensions_and_byte_lengths() {
         &["--presence-threshold", "NaN"],
     );
     assert!(!ok);
-    assert!(err.contains("presence threshold must be finite"), "stderr={err}");
+    assert!(
+        err.contains("presence threshold must be finite"),
+        "stderr={err}"
+    );
 
     // Missing required options and unreadable input file.
     let (ok, _, err) = run_cli(&["scoreboard-detect", "--input", "-", "--height", "4"], &[]);

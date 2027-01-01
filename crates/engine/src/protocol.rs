@@ -254,7 +254,10 @@ async fn handle_line(engine: &mut Engine, line: &str) -> bool {
         "capture.stop" => engine.capture_stop().await,
         "capture.screenshot" => engine.capture_screenshot().await,
         "capture.frames" => {
-            match (optional_session_id(&params), optional_capture_frames_limit(&params)) {
+            match (
+                optional_session_id(&params),
+                optional_capture_frames_limit(&params),
+            ) {
                 (Ok(session), Ok(limit)) => engine.capture_frames(session, limit),
                 (Err(err), _) | (_, Err(err)) => Err(err),
             }

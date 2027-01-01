@@ -2369,6 +2369,26 @@ fn economy_foundation_observe_estimate_forecast_and_replay() {
         .as_array()
         .unwrap()
         .is_empty());
+    let unified_snapshot = snapshot_after["economyUnified"]
+        .as_array()
+        .expect("economyUnified snapshot field");
+    assert!(!unified_snapshot.is_empty());
+    for unified in unified_snapshot {
+        assert_eq!(
+            unified["versions"]["contractVersion"],
+            "unified-economy-contract-v1"
+        );
+        assert!(unified["team"]["posture"]["dominant"].is_string());
+    }
+    assert!(unified_snapshot
+        .iter()
+        .any(|unified| unified["diagnostics"]["notes"]
+            .as_array()
+            .map(|notes| notes.iter().any(|note| note
+                .as_str()
+                .unwrap_or("")
+                .contains("kill evidence factors:")))
+            .unwrap_or(false)));
     // Observation event emitted alongside snapshot event.
     let obs_event = engine.wait_for_event("economy.observation", Duration::from_secs(3));
     assert_eq!(obs_event["params"]["sessionId"], session_id);
@@ -2413,6 +2433,10 @@ fn economy_foundation_observe_estimate_forecast_and_replay() {
     assert_eq!(replay_snapshot["economyObservations"]["rounds"], 1);
     assert_eq!(replay_snapshot["economyObservations"]["batches"], 2);
     assert!(!replay_snapshot["economyEstimates"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(!replay_snapshot["economyUnified"]
         .as_array()
         .unwrap()
         .is_empty());

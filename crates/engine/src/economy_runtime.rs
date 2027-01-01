@@ -24,6 +24,11 @@ use gegenschlag_engine::core::economy_estimation::strategies::{
 use gegenschlag_engine::core::economy_estimation::subjects::{
     normalize_identity_key, EconomyPerspective, EconomySubject,
 };
+use gegenschlag_engine::core::economy_estimation::unified::{
+    assemble_unified_baseline_with_evidence, blend_expert_estimates, expert_contributions,
+    EvidenceCompiler, EvidenceView, MixtureContext, UnifiedAssembleInput, UnifiedAssemblerConfig,
+    UnifiedEconomyEstimate,
+};
 use gegenschlag_engine::core::enemy_economy::behavior::{hash_seed, mix_seed};
 use gegenschlag_engine::core::enemy_economy::EnemyBehaviorCalibration;
 use gegenschlag_engine::core::ledger::reason_label;
@@ -58,6 +63,8 @@ pub struct FoundationCache {
     pub fingerprint: u64,
     /// Generic estimates for own/enemy teams (subjects `OwnTeam`/`EnemyTeam`).
     pub estimates: Vec<EconomyEstimate>,
+    /// Unified scoreboard-like team+player estimates for own/enemy teams.
+    pub unified_estimates: Vec<UnifiedEconomyEstimate>,
     /// Causal scenario forecasts for own/enemy teams.
     pub forecasts: Vec<gegenschlag_engine::core::economy_estimation::forecast::EconomyForecast>,
     /// Pending predictions for online feedback.
@@ -521,7 +528,83 @@ fn overlay_from_frames(
     }
 }
 
-/// Estimate arbitrary subjects through the registry/adaptive policy.
+fn snapshot_has_direct_observation(snapshot: &RoundObservationSnapshot, side: Side) -> bool {
+    let side_ok = |value: Option<Side>| value.is_none() || value == Some(side);
+    snapshot.players.iter().any(|row| {
+        matches!(row.source, Source::Gsi | Source::Manual)
+            && side_ok(row.side)
+            && (row.money.is_some() || row.equipment_value.is_some())
+    }) || snapshot.scoreboard.iter().any(|row| {
+        matches!(row.source, Source::Gsi | Source::Manual)
+            && side_ok(row.side)
+            && (row.money.is_some() || row.equipment_value.is_some())
+    })
+}
+
+/// Build a causal evidence view for the active round from normalized ledger
+/// kill observations. Only accepted observations already in the causal ledger
+/// are compiled; the cutoff is the latest observed timestamp among them.
+fn evidence_view_for_round(ledger: &ObservationLedger, round: u32) -> Option<EvidenceView> {
+    let snapshot = ledger.round(round)?;
+    if snapshot.kills.is_empty() {
+        return None;
+    }
+    let mut compiler = EvidenceCompiler::new();
+    let mut as_of_ms = 0u64;
+    for (index, kill) in snapshot.kills.iter().enumerate() {
+        let observed_at_ms = kill.observed_at_ms.unwrap_or(0);
+        as_of_ms = as_of_ms.max(observed_at_ms);
+        let moment = kill
+            .moment
+            .clone()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "live".to_string());
+        let confidence = if kill.confidence.is_finite() && (0.0..=1.0).contains(&kill.confidence) {
+            kill.confidence
+        } else {
+            0.5
+        };
+        let batch = EconomyObservationBatch {
+            batch_id: format!("unified-ledger-r{round}-k{index}"),
+            round,
+            moment,
+            observed_at_ms,
+            source: kill.source,
+            channel: "ledger".to_string(),
+            confidence,
+            observations: vec![EconomyObservation::Kill(kill.clone())],
+        };
+        let _ = compiler.ingest_economy_batch(&batch, &[]);
+    }
+    Some(compiler.compile_round(round, as_of_ms))
+}
+
+fn mixture_context_for(frames: &ReplayFrames, side: Side, manual_active: bool) -> MixtureContext {
+    MixtureContext {
+        manual_active,
+        direct_observation: snapshot_has_direct_observation(&frames.current, side),
+        history_rounds: frames.history.len() as u32,
+    }
+}
+
+fn estimator_ids_for_subject(
+    registry: &StrategyRegistry,
+    context: &StrategyContext,
+    subject: &EconomySubject,
+) -> Vec<String> {
+    let mut ids = Vec::new();
+    for descriptor in registry.estimator_descriptors() {
+        if let Ok(estimator) = registry.create_estimator(Some(&descriptor.id), context) {
+            if estimator.supports(subject) {
+                ids.push(descriptor.id);
+            }
+        }
+    }
+    ids
+}
+
+/// Estimate arbitrary subjects through the unified deterministic expert mixture.
+/// An explicit strategy request bypasses the mixture and uses that expert only.
 #[allow(clippy::too_many_arguments)]
 pub fn estimate_subjects(
     tracker: &LiveTracker,
@@ -531,7 +614,7 @@ pub fn estimate_subjects(
     policy: &gegenschlag_engine::core::economy_estimation::AdaptivePolicy,
     subjects: Vec<EconomySubject>,
     explicit_strategy: Option<&str>,
-    mut options: EstimateOptions,
+    options: EstimateOptions,
 ) -> Result<EstimateResponse, gegenschlag_engine::core::economy_estimation::StrategyError> {
     let frames =
         build_replay_frames(tracker, &model.rules, ledger, overrides).ok_or_else(|| {
@@ -540,10 +623,10 @@ pub fn estimate_subjects(
             )
         })?;
     let overlay = overlay_from_frames(&frames);
-    let overlay_active = overlay.is_some();
     let strategy_context = strategy_context_for(model, overlay);
     let registry = StrategyRegistry::builtin();
     let manual_active = !overrides.is_empty();
+    let mixture_enabled = explicit_strategy.is_none() && options.strategy.is_none();
     let mut response = EstimateResponse {
         versions: gegenschlag_engine::core::economy_estimation::ModelVersions {
             strategy_id: explicit_strategy.unwrap_or("adaptive").to_string(),
@@ -560,6 +643,95 @@ pub fn estimate_subjects(
             ));
             continue;
         };
+        if mixture_enabled {
+            let candidate_ids = estimator_ids_for_subject(&registry, &strategy_context, &subject);
+            let mut expert_estimates = Vec::new();
+            let mut expert_notes = Vec::new();
+            for id in &candidate_ids {
+                let mut expert_options = options.clone();
+                expert_options.strategy = Some(id.clone());
+                let request = EstimateRequest {
+                    round: frames.current.round,
+                    perspective: frames.perspective.clone(),
+                    subjects: vec![subject.clone()],
+                    history: frames.history.clone(),
+                    observations: frames.current.clone(),
+                    manual: overrides.clone(),
+                    options: expert_options,
+                };
+                let Ok(mut estimator) = registry.create_estimator(Some(id), &strategy_context)
+                else {
+                    continue;
+                };
+                match estimator.estimate(&request) {
+                    Ok(result) => {
+                        expert_estimates.extend(result.estimates);
+                        for assumption in result.assumptions {
+                            expert_notes.push(format!("[{id}] {assumption}"));
+                        }
+                    }
+                    Err(error) => {
+                        expert_notes.push(format!("[{id}] estimate failed: {error}"));
+                    }
+                }
+            }
+            let mixture_context = mixture_context_for(&frames, resolved.side(), manual_active);
+            if let Some(blended) = blend_expert_estimates(
+                subject.clone(),
+                resolved.clone(),
+                frames.current.round,
+                "freeze_end",
+                &expert_estimates,
+                &mixture_context,
+            ) {
+                let contributions = expert_contributions(&expert_estimates, &mixture_context);
+                let applied: Vec<String> = contributions
+                    .iter()
+                    .filter(|item| item.applied)
+                    .map(|item| format!("{}={:.2}", item.strategy_id, item.weight))
+                    .collect();
+                response.evidence.merge_from(&blended.evidence);
+                response.assumptions.push(format!(
+                    "unified mixture contributions: {}",
+                    applied.join(", ")
+                ));
+                for note in expert_notes {
+                    for line in note.lines() {
+                        if !response.assumptions.iter().any(|existing| existing == line) {
+                            response.assumptions.push(line.to_string());
+                        }
+                    }
+                }
+                for assumption in &blended.assumptions {
+                    if !response
+                        .assumptions
+                        .iter()
+                        .any(|existing| existing == assumption)
+                    {
+                        response.assumptions.push(assumption.clone());
+                    }
+                }
+                for unknown in &blended.unknowns {
+                    if !response.unknowns.iter().any(|existing| {
+                        existing.path == unknown.path && existing.reason == unknown.reason
+                    }) {
+                        response.unknowns.push(unknown.clone());
+                    }
+                }
+                response.versions = blended.versions.clone();
+                response.estimates.push(blended);
+                continue;
+            }
+            for note in expert_notes {
+                if !response
+                    .assumptions
+                    .iter()
+                    .any(|existing| existing == &note)
+                {
+                    response.assumptions.push(note);
+                }
+            }
+        }
         let arm = if let Some(strategy) = explicit_strategy {
             strategy.to_string()
         } else if let Some(strategy) = options.strategy.clone() {
@@ -603,7 +775,8 @@ pub fn estimate_subjects(
             arm = "generic-rules".to_string();
             estimator = registry.create_estimator(Some(&arm), &strategy_context)?;
         }
-        options.strategy = Some(arm.clone());
+        let mut bound_options = options.clone();
+        bound_options.strategy = Some(arm.clone());
         let request = EstimateRequest {
             round: frames.current.round,
             perspective: frames.perspective.clone(),
@@ -611,7 +784,7 @@ pub fn estimate_subjects(
             history: frames.history.clone(),
             observations: frames.current.clone(),
             manual: overrides.clone(),
-            options: options.clone(),
+            options: bound_options,
         };
         let result = estimator.estimate(&request)?;
         response.evidence.merge_from(&result.evidence);
@@ -638,7 +811,6 @@ pub fn estimate_subjects(
             response.versions = estimate.versions.clone();
         }
     }
-    let _ = overlay_active;
     Ok(response)
 }
 
@@ -786,7 +958,9 @@ pub fn compute_foundation(
     };
     let registry = StrategyRegistry::builtin();
     let manual_active = !overrides.is_empty();
+    let evidence_view = evidence_view_for_round(ledger, round);
     let mut estimates = Vec::new();
+    let mut unified_estimates = Vec::new();
     let mut pending = Vec::new();
     let mut selected_arms = std::collections::BTreeMap::new();
     for subject in [EconomySubject::OwnTeam, EconomySubject::EnemyTeam] {
@@ -798,45 +972,50 @@ pub fn compute_foundation(
         let adaptive_context =
             AdaptiveContext::from_snapshot(&frames.current, manual_active, side, "team", own_side);
         let seed = context_seed(round, side, "team", FOUNDATION_SEED);
-        let selection = policy.select_seeded(&adaptive_context, seed);
-        let requested_arm = selection
-            .as_ref()
-            .map(|selection| selection.arm.clone())
-            .unwrap_or_else(|| "generic-rules".to_string());
-        let arm = if strategy_context_has_estimator(&registry, &requested_arm) {
-            requested_arm
+        let mixture_context = mixture_context_for(&frames, side, manual_active);
+        let candidate_ids = estimator_ids_for_subject(&registry, &strategy_context, &subject);
+        let mut expert_estimates = Vec::new();
+        for id in &candidate_ids {
+            let options = EstimateOptions {
+                strategy: Some(id.clone()),
+                seed: mix_seed(seed, 0x4553_5449_4d41_5445),
+                particles: FOUNDATION_PARTICLES,
+                ..Default::default()
+            };
+            let request = EstimateRequest {
+                round,
+                perspective: perspective.clone(),
+                subjects: vec![subject.clone()],
+                history: frames.history.clone(),
+                observations: frames.current.clone(),
+                manual: overrides.clone(),
+                options,
+            };
+            if let Ok(mut estimator) = registry.create_estimator(Some(id), &strategy_context) {
+                if let Ok(response) = estimator.estimate(&request) {
+                    if let Some(estimate) = response.estimates.into_iter().next() {
+                        expert_estimates.push(estimate);
+                    }
+                }
+            }
+        }
+        let contributions = expert_contributions(&expert_estimates, &mixture_context);
+        let estimate = if candidate_ids.len() > 1 {
+            blend_expert_estimates(
+                subject.clone(),
+                resolved.clone(),
+                round,
+                "freeze_end",
+                &expert_estimates,
+                &mixture_context,
+            )
         } else {
-            "generic-rules".to_string()
-        };
-        let options = EstimateOptions {
-            strategy: Some(arm.clone()),
-            seed: mix_seed(seed, 0x4553_5449_4d41_5445),
-            particles: FOUNDATION_PARTICLES,
-            ..Default::default()
-        };
-        let request = EstimateRequest {
-            round,
-            perspective: perspective.clone(),
-            subjects: vec![subject.clone()],
-            history: frames.history.clone(),
-            observations: frames.current.clone(),
-            manual: overrides.clone(),
-            options,
-        };
-        let estimate = registry
-            .create_estimator(Some(&arm), &strategy_context)
-            .ok()
-            .and_then(|mut estimator| estimator.estimate(&request).ok())
-            .and_then(|response| response.estimates.into_iter().next())
-            .or_else(|| {
-                registry
-                    .create_estimator(None, &strategy_context)
-                    .ok()
-                    .and_then(|mut estimator| estimator.estimate(&request).ok())
-                    .and_then(|response| response.estimates.into_iter().next())
-            });
+            None
+        }
+        .or_else(|| expert_estimates.into_iter().next());
         if let Some(estimate) = estimate {
             let label = format!("{}:{}", subject_kind_label(&subject), side_identity(side));
+            let arm = estimate.versions.strategy_id.clone();
             selected_arms.insert(label, arm.clone());
             pending.push(FoundationPending {
                 round,
@@ -844,7 +1023,39 @@ pub fn compute_foundation(
                 arm,
                 estimate: estimate.clone(),
             });
+            let phase = if estimate.phase.trim().is_empty() {
+                "freeze_end".to_string()
+            } else {
+                estimate.phase.clone()
+            };
+            let assemble_input = UnifiedAssembleInput {
+                round,
+                side,
+                phase: &phase,
+                team_estimate: Some(&estimate),
+                player_estimates: &[],
+                observations: Some(&frames.current),
+                rules: &model.rules,
+                prices: &model.prices,
+            };
+            let mut unified = assemble_unified_baseline_with_evidence(
+                &assemble_input,
+                &UnifiedAssemblerConfig::default(),
+                evidence_view.as_ref(),
+            );
+            let contribution_text = contributions
+                .iter()
+                .filter(|item| item.applied)
+                .map(|item| format!("{}={:.2}", item.strategy_id, item.weight))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if !contribution_text.is_empty() {
+                unified.diagnostics.notes.push(format!(
+                    "unified expert mixture contributions: {contribution_text}"
+                ));
+            }
             estimates.push(estimate);
+            unified_estimates.push(unified);
         }
     }
     let mut forecasts = Vec::new();
@@ -914,6 +1125,7 @@ pub fn compute_foundation(
     Some(FoundationCache {
         fingerprint: 0,
         estimates,
+        unified_estimates,
         forecasts,
         pending,
         observation_summary,
@@ -1153,7 +1365,7 @@ mod tests {
     use super::*;
     use crate::derive::LiveTracker;
     use gegenschlag_engine::core::economy_estimation::observations::{
-        ObservationIngestConfig, ScoreboardRowObservation,
+        KillObservation, ObservationIngestConfig, ScoreboardRowObservation,
     };
     use gegenschlag_engine::core::overrides::parse_overrides;
     use gegenschlag_engine::gsi::model::GameState;
@@ -1302,6 +1514,123 @@ mod tests {
         let again = compute_foundation(&tracker, &model, &overrides, &ledger, &policy).unwrap();
         assert_eq!(cache.estimates, again.estimates);
         assert_eq!(cache.forecasts, again.forecasts);
+    }
+
+    #[test]
+    fn default_estimate_subjects_uses_deterministic_expert_mixture() {
+        let tracker = fixture_tracker("live_player");
+        let model = EconomyModel::builtin();
+        let overrides = parse_overrides(&serde_json::json!({})).unwrap();
+        let ledger = ObservationLedger::new();
+        let policy = resolved_adaptive_policy(&model);
+        let response = estimate_subjects(
+            &tracker,
+            &model,
+            &overrides,
+            &ledger,
+            &policy,
+            vec![
+                EconomySubject::OwnTeam,
+                EconomySubject::EnemyTeam,
+                EconomySubject::LocalPlayer,
+            ],
+            None,
+            EstimateOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(response.estimates.len(), 3);
+        for estimate in &response.estimates {
+            assert_eq!(
+                estimate.versions.strategy_id,
+                gegenschlag_engine::core::economy_estimation::UNIFIED_MIXTURE_STRATEGY_ID
+            );
+            assert_eq!(
+                estimate.method,
+                gegenschlag_engine::core::economy_estimation::UNIFIED_MIXTURE_METHOD
+            );
+            assert!(estimate
+                .assumptions
+                .iter()
+                .any(|item| item.contains("unified facade blended")));
+        }
+        assert!(response
+            .assumptions
+            .iter()
+            .any(|item| item.starts_with("unified mixture contributions:")));
+        let team = response
+            .estimates
+            .iter()
+            .find(|estimate| estimate.subject == EconomySubject::EnemyTeam)
+            .unwrap();
+        assert!(team.metric(METRIC_POST_BUY_MONEY).is_some());
+        assert!(team.metric(METRIC_EQUIP_VALUE).is_some());
+    }
+
+    #[test]
+    fn compute_foundation_produces_unified_estimates_and_compiles_ledger_kill_evidence() {
+        let tracker = fixture_tracker("live_player");
+        let model = EconomyModel::builtin();
+        let overrides = parse_overrides(&serde_json::json!({})).unwrap();
+        let mut ledger = ObservationLedger::new();
+        let round = tracker.round_number.unwrap();
+        let batch = EconomyObservationBatch {
+            batch_id: "unified-kill-evidence-1".into(),
+            round,
+            moment: "live".into(),
+            observed_at_ms: 250,
+            source: Source::Gsi,
+            channel: "killfeed".into(),
+            confidence: 1.0,
+            observations: vec![EconomyObservation::Kill(KillObservation {
+                attacker_id: Some("enemy1".into()),
+                attacker_name: Some("enemy1".into()),
+                attacker_side: Some(Side::T),
+                victim_id: Some("local".into()),
+                victim_name: Some("local".into()),
+                victim_side: Some(Side::CT),
+                weapon: Some("ak47".into()),
+                observed_at_ms: Some(250),
+                source: Source::Gsi,
+                confidence: 1.0,
+                ..Default::default()
+            })],
+        };
+        let report = ledger.ingest_batch(&batch);
+        assert_eq!(report.accepted, 1, "kill observation should be accepted");
+        let policy = resolved_adaptive_policy(&model);
+        let cache = compute_foundation(&tracker, &model, &overrides, &ledger, &policy)
+            .expect("foundation cache");
+        assert_eq!(cache.unified_estimates.len(), 2);
+        for unified in &cache.unified_estimates {
+            assert_eq!(unified.round, round);
+            assert!(unified.team.metrics.contains_key(METRIC_POST_BUY_MONEY));
+            assert_eq!(
+                unified.versions.contract_version,
+                "unified-economy-contract-v1"
+            );
+            assert!(unified.versions.input_strategy_ids.iter().any(|id| id
+                == gegenschlag_engine::core::economy_estimation::UNIFIED_MIXTURE_STRATEGY_ID));
+            assert!(unified
+                .diagnostics
+                .notes
+                .iter()
+                .any(|note| note.contains("kill evidence factors:")));
+            assert!(unified
+                .diagnostics
+                .notes
+                .iter()
+                .any(|note| note.contains("expert mixture contributions")));
+        }
+        let own = cache
+            .unified_estimates
+            .iter()
+            .find(|unified| unified.side == Side::CT)
+            .expect("own unified estimate");
+        assert!(!own.players.is_empty());
+        assert!(own
+            .players
+            .iter()
+            .any(|player| player.name.as_deref() == Some("alice")));
     }
 
     #[test]

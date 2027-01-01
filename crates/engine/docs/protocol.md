@@ -348,8 +348,15 @@ with normalized `distribution`), optional `players`, `source`, `confidence`,
 `basis` (`deterministic_rules|direct_observation|calibrated_prior|speculative|
 unknown`), `evidence`, `versions`, `method`, `intervalNominalCoverage`,
 `assumptions` and explicit `unknowns`. Available estimators are exposed by
-`economy.strategy` (default `generic-rules`; legacy adapters
-`enemy-economy-particle`, `enemy-economy-intervals`, `static-prior`).
+`economy.strategy` (`generic-rules`; legacy adapters
+`enemy-economy-particle`, `enemy-economy-intervals`, `static-prior`). When
+neither `strategy` nor `options.strategy` is supplied, the engine now runs all
+supported built-in experts for the subject and returns one deterministic
+context-weighted mixture (`versions.strategyId: "unified-expert-mixture"`,
+`method: "deterministic_context_weighted_expert_mixture"`); direct GSI/manual
+observations are retained verbatim rather than averaged with priors, and
+expert contributions are exposed in `assumptions`. Supplying an explicit
+strategy bypasses the mixture for that request.
 
 ### `economy.forecast` (additive slice 5)
 
@@ -1718,8 +1725,21 @@ Slice 5 additive snapshot fields (tolerant readers may omit; omitted when empty/
 - `economyEstimates`: `[EconomyEstimate]` generic foundation estimates for
   own and enemy teams (subject `ownTeam`/`enemyTeam`, concrete `resolved`
   side, metrics/tags/player breakdown, basis/provenance/evidence/unknowns,
-  versions/method). Selected by the adaptive policy from the strategy registry
-  (or override/calibration).
+  versions/method). Produced by the deterministic context-weighted expert
+  mixture over supported built-in strategies (explicit strategy requests still
+  route to that single strategy). The legacy adaptive policy remains
+  diagnostics/feedback state and no longer hard-selects the live default.
+- `economyUnified`: `[UnifiedEconomyEstimate]` scoreboard-like unified
+  team+player estimates assembled for each resolvable side from the blended
+  experts, direct/ledger observations and versioned rules (`team` summary,
+  `players` rows with metrics/tags/posture bands/confidence/identity
+  confidence, explicit `unknownSlots`, `coverage`, `evidence`, `versions`
+  with contract/estimator/band-policy/ruleset/price versions and
+  `diagnostics` conflicts/constraints/notes). Ledger kill observations for the
+  active round are compiled into causal evidence factors (victim save
+  constraint, separate assisters, kill reward attribution) and attached as
+  diagnostics/unknowns/conflicts; they do not mutate deterministic bands yet.
+  Omitted when no unified estimate could be assembled.
 - `economyForecasts`: `[EconomyForecast]` causal scenario/expected forecasts
   for own/enemy teams (see `economy.forecast` shape).
 - `economyObservations`: `ObservationSummary` (rounds/batches/conflicts/
@@ -2291,3 +2311,12 @@ pipeline on captured frames only when enabled, and can optionally ingest the
 validated observation batches through `economy.observe`. No OCR/model crates are
 linked into the default build; no background OCR/network/game hooks are used.
 See `docs/vision-runtime-integration.md` and `fixtures/protocol/slice7.jsonl`.
+
+- 2027-01-01: unified economy groundwork (EXTENSIBLE-010, section 1):
+  added deterministic context-weighted expert mixture for default
+  `economy.estimate`/foundation estimates, scoreboard-like `economyUnified`
+  snapshot field (`UnifiedEconomyEstimate`) assembled from blended experts +
+  direct/ledger observations + versioned rules, and active-round ledger kill
+  evidence compilation into unified diagnostics. Explicit per-strategy
+  requests remain supported; adaptive policy is retained for diagnostics and
+  no longer hard-selects default live estimates. No UI/storage schema change.

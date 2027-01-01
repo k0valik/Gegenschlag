@@ -713,11 +713,14 @@ thin composition roots for these stage dumps once OCR is available.
 - **Visions runtime follow-ups:** full 227-row combined Stage 1→2 CLI parity (only local
   11-row smoke done), temporal state loop, capture/ROI resolution/scale calibration, provider
   cache-key lookup/general cache-format support; no production UI/engine wiring yet.
-- **Economy unified follow-ups:** finish reusable eval harness (in progress); scoreboard
-  snapshot/bracket constraints; wire compiled kill factors into joint/band posterior (currently
-  diagnostics only); shadow adapter/opt-in protocol; replace hard `AdaptivePolicy` arm selection
-  with soft mixture/joint estimator behind flag; offline mixture/band calibration. Existing
-  estimators/fixtures remain provisional (not ground truth); ADR-010/plan 15 are authoritative.
+- **Economy unified follow-ups:** section 1 groundwork landed (see change log): deterministic
+  context-weighted expert mixture replaces hard `AdaptivePolicy` default selection, unified
+  team+player contract is emitted as `economyUnified` snapshots, and active-round ledger kill
+  evidence is compiled into unified diagnostics. Remaining: wire compiled kill factors into
+  joint/band posterior (still diagnostics only); scoreboard snapshot/bracket constraints and
+  UI scoreboard rendering; shadow/opt-in rollout decisions; full offline mixture/band
+  calibration and validation; existing estimators/fixtures remain provisional (not ground
+  truth); ADR-010/plan 15 are authoritative.
 - **Production artifact rule:** normal live sidecar must process in memory and not create
   JSONL/debug trees; only explicit opt-in local bounded debug/eval outputs.
 - **Security/provenance follow-ups before distribution:** upstream model URLs/notices, model
@@ -773,3 +776,9 @@ thin composition roots for these stage dumps once OCR is available.
   `ee1ec83`, `5884bd9`, `7278d7d`). This replaced stale pending-stage notes and added the current
   status snapshot, local artifact map, commands and remaining-work list. Real Stage 2 OCR eval and
   economy eval harness were still running at update time.
+- 2027-01-01: unified economy groundwork (ADR-010 section 1): added deterministic
+expert-mixture module and wired default live estimation/foundation through it (explicit
+strategy requests unchanged); added `economyUnified` scoreboard contract to snapshots from
+blended team/player experts + direct/ledger observations + rules; compiled active-round
+ledger kill evidence into unified diagnostics; added core/runtime targeted tests.
+Validation and iteration on the unified bands/evidence posterior/UI remain separate.

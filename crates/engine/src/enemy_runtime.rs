@@ -15,8 +15,8 @@ use gegenschlag_engine::core::enemy_economy::{
     EnemyTeamEstimate, FreezeObservation, LocalPlayerObservation, PlayerDirectObservation,
     PublicRoundContext, RosterEntry, RoundOutcomeObservation,
 };
-use gegenschlag_engine::core::overrides::ManualOverrides;
 use gegenschlag_engine::core::ledger::reason_label;
+use gegenschlag_engine::core::overrides::ManualOverrides;
 use gegenschlag_engine::core::provenance::Source;
 use gegenschlag_engine::core::rules::{RoundEndReason, Side};
 use std::fmt::Write as _;
