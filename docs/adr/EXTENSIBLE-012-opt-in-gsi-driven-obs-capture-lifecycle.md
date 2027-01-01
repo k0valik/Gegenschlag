@@ -6,6 +6,11 @@ Related: [EXTENSIBLE-002](EXTENSIBLE-002-killfeed-capture-pipeline-and-cadence.m
 [EXTENSIBLE-006](EXTENSIBLE-006-scoreboard-capture-and-shared-intake.md),
 [`docs/economy-live-data-collection.md`](../../economy-live-data-collection.md)
 
+**Implementation prerequisite:** before implementing this ADR, briefly review the appendix below
+(`capture.frames` bound + correlation-assumption dedupe, commit `723d71f`). It defines the
+bounded live-list response boundary and explicitly preserves full screenshots/manifests/events for
+the economy/vision pipeline.
+
 ## Context
 
 Live OBS capture is currently started manually from the Economy page and runs until manually
@@ -146,3 +151,67 @@ deliberately not locked. Keep the invariant parts: explicit one-time opt-in/defa
 map/match lifecycle triggers (warmup included, menu ignored), lenient but bounded stop after
 gameover, no main-menu recording, no frame-exact end correlation requirement, visible status and
 recorded lifecycle metadata, with post-hoc match-window trimming retained as a safety net.
+
+## Appendix (implementation prerequisite): bounded `capture.frames` response + deduped assumptions
+
+Recorded after the ADR was first committed. Implementation commit: **`723d71f`**
+(`fix(capture): bound capture.frames responses and dedupe correlation assumptions`).
+
+### Why this exists
+
+During a long live session, `capture.frames` returned every retained `FrameRecord` on one stdout
+line. Each record repeats the six-string `correlation.assumptions` array (~780 bytes/frame), so a
+1505-frame session produced a ~2.71 MB response — past the client's 2 MiB stdout line cap
+(`DEFAULT_MAX_LINE_LENGTH`), at roughly ~1166 frames (~39 min at 0.5 fps). The client dropped the
+oversized line (`dropping oversized stdout line (> 2097152 chars)`), the 10 s `capture.frames`
+timeout fired, and the timeout handler aborted pending requests and restarted the sidecar. This
+was a UI/list-response failure after the match, not a capture failure or lost match screenshots.
+
+### What changed
+
+- `capture.frames` accepts optional `limit` (`1..=1000`, default `200`) and returns the newest
+  `limit` frames oldest-first. `count` remains total retained frames; `returned` is the response
+  frame count. The Economy capture UI requests `limit: 200` (it only displays the latest 40 and
+  fetches selected/latest images via `capture.frame.get`).
+- When returned frames share identical `correlation.assumptions` (normal case), the list response
+  moves them once to top-level `correlationAssumptions` and omits per-frame
+  `correlation.assumptions`; the renderer rehydrates the shared array into shaped frames. If
+  assumptions differ, per-frame fields are retained.
+- Protocol docs (`crates/engine/docs/protocol.md` and the fixture copy) and fake-engine/tests were
+  updated. `capture.frames` invalid limits return `INVALID_REQUEST`.
+
+### Pipeline / screenshot non-degradation guarantee (must preserve)
+
+This fix changes **only the `capture.frames` list RPC response**. It does **not** reduce, resize,
+sample, recompress, drop, or otherwise alter captured screenshots sent through the economy/vision
+pipeline:
+
+- OBS screenshot requests/cadence/resolution/format/quality and persisted image files are
+  unchanged (`capture.screenshot`/timed/transition capture and `CaptureStore` paths untouched).
+- The persisted per-session `capture/manifest.json` still contains **all** retained frames with
+  full correlation assumptions.
+- Live `capture.frame` events, `capture.frame.get`, and `session.replay.captureFrames` still
+  return full `FrameRecord`s including per-frame assumptions; image bytes are still fetched only
+  by explicit `capture.frame.get(includeImage: true)`.
+- `capture.frames` is a bounded **UI/recent-list** API, not the pipeline's frame source. Live
+  vision/economy processing must consume the in-memory capture stream/events or the complete
+  storage/manifest, not infer complete coverage from a `capture.frames` page. If another caller
+  needs more than 200 frames, it must use an explicit bounded `limit` (≤1000) or read the full
+  manifest/local store — never raise the 2 MiB stdout cap as a workaround.
+- Existing targeted tests (`crates/engine/tests/integration.rs` capture mock E2E, JS capture and
+  renderer tests) assert both sides: the list response is bounded/deduped while the manifest,
+  `capture.frame.get`, and `session.replay` keep full per-frame assumptions.
+
+### Review checklist for the ADR-012 implementer
+
+1. Keep this separation: auto-start/stop manages capture lifecycle and the full in-match frame
+   stream/manifest; it must not use `capture.frames` as a source of all screenshots or coverage.
+2. Do not degrade screenshots sent through the pipeline: preserve every in-match frame between
+   warmup/live start and gameover; only outside-match main-menu/loading/post-gameover frames are
+   excluded (see ADR-002/006 and the capture trimming policy).
+3. If the auto-start/stop implementation adds frame-list/status responses or extends the capture
+   protocol, keep responses bounded/deduplicated and ensure they cannot exceed the 2 MiB NDJSON
+   line limit on long matches.
+4. When touching `capture.frames`, re-run the capture E2E integration test plus
+   `tests/gegenschlag-capture.test.js` and `tests/economy-live-renderer.test.js` (or their
+   successors) and verify full manifest/event/replay shapes are unchanged.
