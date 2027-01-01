@@ -189,9 +189,15 @@ function inventoryToWeapons(inventory, activeWeaponName, side) {
   }
   entries.sort((a, b) => a.rank - b.rank || a.order - b.order);
   let activeAssigned = false;
+  const seenNames = new Set();
+  let slotIndex = 0;
   const weapons = {};
   for (let i = 0; i < entries.length; i++) {
     const item = entries[i];
+    // Real CS2 GSI exposes one weapon entry per weapon identity, coalescing stacked grenades
+    // (for example two flashbangs) instead of repeating the same weapon_* type in multiple slots.
+    if (seenNames.has(item.name)) continue;
+    seenNames.add(item.name);
     let state = 'holstered';
     if (activeKey && !activeAssigned && item.key === activeKey) {
       state = 'active';
@@ -203,7 +209,7 @@ function inventoryToWeapons(inventory, activeWeaponName, side) {
       state
     };
     if (item.type) slot.type = item.type;
-    weapons[`weapon_${i}`] = slot;
+    weapons[`weapon_${slotIndex++}`] = slot;
   }
   return weapons;
 }
@@ -793,7 +799,8 @@ function buildSyntheticInfo(facts, built, options = {}) {
         'player.match_stats.kills/deaths/assists': 'derived from player_death attacker/assister/victim',
         'player.match_stats.score': 'parseTicks().score when available; fallback 2*kills+assists',
         'player.match_stats.mvps': 'parseTicks().mvps',
-        'player.weapons': 'parseTicks().inventory + active_weapon_name mapped to weapon_* names/types',
+        'player.weapons':
+          'parseTicks().inventory + active_weapon_name mapped to unique weapon_* names/types (stacked duplicates coalesced like real GSI)',
         'previously/added': 'synthesized recursive diff of consecutive full synthetic snapshots (not CS2 sparse delta emission)'
       },
       unavailable: [

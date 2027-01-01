@@ -17,6 +17,8 @@
 //   node scripts/generate-gsi-corpus.js --demo-dir "<replays dir>" --out eval/gsi-corpus
 //   node scripts/generate-gsi-corpus.js --demo demos/match730_...dem --demo-dir "<replays dir>" \
 //     --sample-seconds 2 --base-time-ms 1767225600000 --out eval/gsi-corpus
+// Validate a generated fixture against its archived real capture with:
+//   node scripts/correlate-gsi.js --synthetic <fixture-dir> --real <capture-dir> --out <report> --strict
 const fs = require('fs');
 const path = require('path');
 const parserAdapter = require('../src/lib/parserAdapter');

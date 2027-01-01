@@ -137,6 +137,21 @@ test('inventory mapping produces GSI weapon names, types, slots and active state
   assert.deepEqual(inventoryToWeapons([], null, 'CT'), {});
 });
 
+test('stacked duplicate grenades coalesce into one GSI weapon entry like real captures', () => {
+  const weapons = inventoryToWeapons(
+    ['Flashbang', 'Flashbang', 'Smoke Grenade', 'Smoke Grenade', 'High Explosive Grenade', 'Flashbang'],
+    'Flashbang',
+    'T'
+  );
+  assert.deepEqual(Object.keys(weapons), ['weapon_0', 'weapon_1', 'weapon_2']);
+  assert.deepEqual(
+    Object.values(weapons).map(weapon => weapon.name),
+    ['weapon_flashbang', 'weapon_smokegrenade', 'weapon_hegrenade']
+  );
+  assert.equal(weapons.weapon_0.state, 'active');
+  assert.equal(Object.values(weapons).filter(weapon => weapon.state === 'active').length, 1);
+});
+
 test('round win labels map demo reasons to CS2 GSI round_wins values', () => {
   assert.equal(roundWinLabel('CT', 'bomb_defused'), 'ct_win_defuse');
   assert.equal(roundWinLabel('CT', 't_killed'), 'ct_win_elimination');

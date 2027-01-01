@@ -1,7 +1,7 @@
 # Vision/OCR Hillclimb Workbook
 
 **Status:** active experiment log (ongoing; not locked architecture).
-**Last updated:** 2026-12-31 (after Stage 1/2/3 vision/OCR ports + unified economy scaffolding).
+**Last updated:** 2027-01-01 (Anubis synthetic-vs-real GSI validation + capture lifecycle).
 **Purpose:** keep the incremental vision/OCR hillclimbing run recoverable across agent
 compactions/sessions — what was built, measured, rejected, and what comes next.
 
@@ -10,6 +10,23 @@ This is an **operational log**, not an ADR or schema. Architecture/edge-case rea
 [`docs/plan/15-economy-estimator-unification.md`](plan/15-economy-estimator-unification.md). Keep
 raw demos, captures, crops, player identifiers and eval outputs local/gitignored; only code,
 docs, synthetic fixtures and aggregate metrics belong in git.
+
+## Latest synthetic-vs-real GSI validation — 2027-01-01
+
+- Generated the archived de_anubis demo into `/tmp/ggsc-anubis-synthetic-gsi/` with
+  `scripts/generate-gsi-corpus.js` and compared it to the real captured session using the existing
+  `scripts/correlate-gsi.js --strict` path.
+- Result: **243/243 correlation facts matched, 0 skipped** (20/20 rounds for winners, round-win
+  labels, scores, loss streaks, bomb events, player side/activity, phase sets and end-of-round match
+  stats). A separate transition-level comparison matched all 70 public round/phase/score/bomb states
+  and 751/751 public field values after aligning at live round 0.
+- Confirmed expected fidelity limits rather than regressions: synthetic starts at round start (no
+  warmup reconstruction), keeps the owner POV instead of simulating teammate spectating, omits ammo/
+  status-effect fields, and uses demo-tick cadence rather than live receipt cadence. Closely spaced
+  local death/utility events can differ at 2-second sampling boundaries.
+- Fixed one real fidelity issue found by the comparison: synthetic weapon inventories now coalesce
+  duplicate stacked grenade entries, matching real CS2 GSI's one-entry-per-weapon-identity shape.
+  Raw payloads/captures and repository eval indexes were not modified.
 
 ## BLOCKING GATE — capture/evaluation resolution (must be fixed before ADR-011 or any new hillclimb stage)
 
