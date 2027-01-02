@@ -15,6 +15,10 @@ coherence constraints and targeted tests) is implemented under
 integration exists for live `economyUnified`/forecast; vision/OCR producer bridge, full
 empirical validation and optional smoothing/adaptive rollout remain deferred.
 
+Operational agent checklist/workflow: [`../../.pi/skills/economy-estimation-unification/SKILL.md`](../../.pi/skills/economy-estimation-unification/SKILL.md)
+(core architecture, invariants, semantic review harness, OCR/vision fold-in contract, validation
+and pitfalls).
+
 Related documents:
 
 - ADRs: [001](../adr/EXTENSIBLE-001-evidence-store-and-projection-boundary.md),

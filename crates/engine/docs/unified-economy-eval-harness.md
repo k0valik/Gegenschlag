@@ -9,6 +9,9 @@ explicit path is passed (`--out`, `--cache-dir`, `--predictions-out`). Outputs
 normally live under the gitignored `eval/` tree. Raw demos, player names/IDs,
 ground truth, predictions and reports stay local and are never committed.
 
+Agent workflow/checklist for the unified estimator + evaluation harness:
+[`../../../../.pi/skills/economy-estimation-unification/SKILL.md`](../../../../.pi/skills/economy-estimation-unification/SKILL.md).
+
 > **Epistemic status:** current ground truth, expert models, fixtures and
 > metrics are provisional sanity/regression signals, not accuracy truth. The
 > harness reports sample sizes/slices and exposes logical coherence checks; do
