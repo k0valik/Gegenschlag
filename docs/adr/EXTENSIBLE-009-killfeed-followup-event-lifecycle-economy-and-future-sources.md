@@ -307,6 +307,30 @@ These were discussed but are intentionally not first-phase commitments:
 - Which items in §7 should be scheduled first after the fixed-layout detector/icon/OCR foundation
   and baseline economy calibration exist?
 
+## Partial implementation note (provisional; 2027-01-01 / 2027-01-02): causal evidence seam
+
+Partial progress only; the event taxonomy/field names, live OCR producer, late-arrival lifecycle
+policy, richer optional sources and economy-rule checklist remain open. Relevant commits:
+`de8a142` (unified evidence compiler/constraints in the joint core), `f7c6201` (OCR-free
+segmentation/prepass seam), with joint conflict/coherence follow-ups in `afcad12`, `7b63d86` and
+`009a32e`. No live OCR bridge or production late-arrival handling is claimed.
+
+- `unified/evidence.rs` explores causal cutoff (`observedAtMs <= asOfMs`) with
+  timing/phase/provenance/confidence, collapses repeated correlated sightings without multiplying
+  confidence, and records conflicts instead of overwriting evidence.
+- `unified/segmentation_adapter.rs` adapts normalized OCR-ready segmentation JSON into kill/
+  scoreboard/identity claims with causal capture timestamps (`observedAtMs`/`capturedAtMs`), drops
+  file paths, preserves ambiguous identities/weapons/sides as explicit unknowns, and flags/skips
+  rows missing required phase/timestamp context rather than fabricating facts.
+- `unified/evidence_factors.rs` applies kill semantics once: assisters stay distinct and never
+  receive kill reward; death constrains only the victim's personal save; weapon-at-kill is use
+  evidence, not ownership/purchase; resolved-killer reward requires known sides/weapons and
+  conflicting/unknown rewards are withheld; teamkill/suicide/world deaths follow rule cases.
+- Offline/demo evaluation can exercise the same seam without allowing future demo facts into live
+  estimation. Still open: actual OCR producer/live bridge (ADR-008/011), calibrated per-field
+  likelihoods, late-arrival/out-of-order reconciliation and production corpus validation. Raw
+  retention and capture lifecycle remain governed by ADR-002/012.
+
 ## Extensible markers
 
 Event names/field shapes, economy rule amounts, reconciliation labels/UI, source additions, mode

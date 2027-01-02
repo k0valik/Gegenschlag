@@ -193,6 +193,32 @@ and local friend-group use are safer, but do not assume tolerance everywhere.
 - How do we retain enough calibration data without unbounded full-frame storage or leaking raw
   player identifiers into committed fixtures?
 
+## Partial implementation note (provisional; 2027-01-01 / 2027-01-02): demo-derived semantic review lane
+
+Partial progress only; the cross-check thresholds, calibration methodology, LODO/empirical
+validation and live-vs-offline restrictions above remain open. A no-OCR, no-calibration semantic
+review harness explores the demo ground-truth side of this ADR without treating local corpus
+metrics as an accuracy gate. Relevant commits: `f7c6201` (semantic review lane + OCR-free prepass),
+`009a32e` (ground-truth extraction hardening with the short-roster/cap slice), `de8a142` (eval
+pipeline), and `bf2d6e0` (optional canonical eval resolution, ADR-008).
+
+- `unified-economy-eval` extracts demo-derived ground truth through the canonical
+  `src/lib/parserAdapter.js` seam and can stream per-demo/round/side/evidence-regime records
+  (`rounds.jsonl`) pairing consolidated team + player estimates against demo truth, bands,
+  deltas, identity/roster status, conflicts and provenance; deterministic `review.md` highlights
+  top discrepancies for inspection.
+- Optional truth-only fields (e.g. round-end cash/next pre-buy when not predicted) are shown
+  without producing noisy missing-prediction flags; candidate round ends before freeze-end or
+  without a valid winner/reason are ignored when extracting ground truth.
+- Explicit local outputs stay under gitignored `eval/` because they may contain raw player
+  names/IDs and demo truth; no raw artifacts are committed. Synthetic GSI fixtures remain generated
+  data, not captured GSI, and semantic runs are explicitly sanity/inspection checks rather than
+  LODO/calibration proof. The current local 44-demo review is therefore only a partial semantic
+  sanity signal, not a validation gate or a locked calibration set.
+- The same evaluation lane exposes the OCR-free deterministic killfeed/scoreboard prepass seam
+  from ADR-006/008 and a reserved `visionPrepass` evidence slot. Calibrated OCR/vision likelihoods,
+  clean real-capture accuracy evaluation, fixture refits and broader LODO work remain open.
+
 ## Extensible markers
 
 The exact per-property confidence representation, cross-check thresholds, calibration dataset

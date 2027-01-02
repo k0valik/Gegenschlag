@@ -1,12 +1,15 @@
 # EXTENSIBLE ADR-010: Unified player-aware and team-aware economy estimation
 
-Status: **Extensible** — working design, not locked
+Status: **Extensible** — core unified estimator, causal evidence compiler, joint-sample forecast
+propagation and scoreboard UI slices implemented 2027-01-02; offline validation/calibration, live
+OCR bridge, optional joint smoothing and adaptive rollout remain open
 Date: 2026-12-31
 Related: [EXTENSIBLE-001](EXTENSIBLE-001-evidence-store-and-projection-boundary.md),
 [EXTENSIBLE-003](EXTENSIBLE-003-killfeed-normalization-dedup-round-association.md),
 [EXTENSIBLE-005](EXTENSIBLE-005-kill-evidence-to-round-facts-and-economy.md),
 [EXTENSIBLE-006](EXTENSIBLE-006-scoreboard-capture-and-shared-intake.md),
 [EXTENSIBLE-007](EXTENSIBLE-007-unknowns-cross-checks-and-demo-calibration.md),
+[EXTENSIBLE-008](EXTENSIBLE-008-ocr-runtime-preprocessing-and-icon-templates.md),
 [EXTENSIBLE-009](EXTENSIBLE-009-killfeed-followup-event-lifecycle-economy-and-future-sources.md),
 [`docs/plan/13-live-economy-companion.md`](../plan/13-live-economy-companion.md)
 
@@ -214,6 +217,64 @@ model:
   is acceptable, and when should priors dominate?
 - What is the live latency/refresh budget for joint team+player estimation alongside OCR/vision?
 - How to represent/update discrepancies and manual overrides across rounds and after late OCR?
+
+## Partial implementation notes (provisional; 2027-01-01 / 2027-01-02)
+
+Partial progress is recorded here for traceability; this is **not** a closed/locked decision and
+the open questions above remain open. Several slices have landed under
+`crates/engine/src/core/economy_estimation/unified/` and are wired through `economy_runtime`,
+protocol snapshots, forecasts and the companion/popout UI. Current working versions are
+`unified-economy-joint-2026.01.4` and `joint-sample-forecast-2026.01.2`; all existing
+experts/calibrations remain registered and callable.
+
+Relevant commits (partial map, not a complete milestone list): `96584b4` (expert mixture/runtime),
+`3d17f5d` (unified scoreboard UI), `de8a142` (joint posterior/evidence constraints/eval),
+`f7c6201` (semantic review + OCR-free prepass), `afcad12`/`7b63d86`/`009a32e` (joint sampling,
+coherence/conflict and short-roster fixes), `bf2d6e0` (canonical eval normalization, see ADR-008),
+and `7e2dc35`/`59466e9`/`fea9c9a` (forecast sample propagation and projected scoreboard UI).
+
+- **Joint team+player posterior + facade (partial):** deterministic seeded samples over active known and
+explicit unknown roster slots; team metrics are derived from the same sample's slots and must stay
+coherent with named player rows. Exact rules/direct facts pin feasible slots; caps,
+`pre = post + spent`, half/OT resets and non-negativity are enforced with diagnostics/conflicts;
+explicit complete short-handed rosters shrink active count and prune stale named rows, while
+partial visibility keeps latent unknown slots. Prior sampling is point-centered with
+endpoint-weighted power tails so conservative bands retain mean/spread without inflation.
+- **Single causal evidence/update pass (partial):** `unified/evidence.rs`, `evidence_factors.rs` and
+`segmentation_adapter.rs` feed compiled kill factors and scoreboard snapshot brackets into the
+joint update once. Scoreboard brackets collapse correlated duplicates, preserve conflicts, treat
+freeze-end monetary rows as confidence-scaled evidence (mid-round money is not post-buy fact), and
+cross-check cumulative KDA monotonicity/death deltas. Kill evidence keeps assisters distinct from
+killers, uses weapon-at-kill only as use evidence, does not force team weapon loss on death,
+withholds unknown rewards, and applies death/personal-save constraints without double counting.
+- **Mixture, runtime and UI (partial):** `unified/ensemble.rs` blends context-weighted existing experts;
+adaptive policy remains diagnostics/feedback rather than a hard default selector. The companion
+and compact popout render an estimated scoreboard with separate team headers/summaries and
+per-player rows, provisional bands/readiness, confidence/identity, and explicit unknown roster
+slots without fabricated rows. Developer diagnostics remain out of the compact popout.
+- **Forecasts (partial):** `economy.forecast` and live foundation forecasts consume joint posterior bands
+and weighted samples for every supported horizon (1–4). Samples are deterministically thinned
+(32 for horizon 1, 16 for multi-round) and propagated through exact scenario rules; each
+`horizonSteps` slice aggregates branch/expected team+player bands/tags independently, retains
+behavior-prior intervals and per-step interval calibration, and mirrors the terminal step at top
+level. Band-path fallback remains for absent/incompatible samples; outcome/behavior/interval
+models remain versioned priors. Companion and popout projected scoreboards render the selected
+horizon's expected branch (horizon-aware multi-round labels), including explicit unknown-slot
+inclusion in team totals.
+- **Evaluation/review (partial):** `unified-economy-eval` provides `baseline|unified-mixture|unified-joint`
+predictors across evidence regimes, plus a lightweight semantic review lane (`--review-out`
+streaming per-demo/round/side/regime `rounds.jsonl` with consolidated team/player estimates
+beside demo truth and deterministic `review.md` top discrepancies; no training/accuracy gate). It
+also adds OCR-free deterministic killfeed/scoreboard prepass helpers and a reserved
+`ReviewEvidence.visionPrepass` slot; no OCR is triggered. Corpus runs use explicit local ignored
+artifacts only, and local raw names/IDs are never committed.
+- **Local semantic sanity signal only (44-demo corpus: 35 PUG + 9 pro):** 100% identity matching and
+zero coherence violations across whole/PUG/pro runs after fixes. Remaining gaps are documented as
+prior/domain/calibration work, not hidden by the coherence checks: pro equipment prior shift,
+high-cash carry bias, freeze-timing pre/spend mismatch, and team buy tags still copied from expert
+templates without inventory/armor evidence. Full-corpus/LODO refit, calibrated OCR/vision
+likelihoods, live OCR bridge (ADR-011 gated on a labelled canonical baseline), optional joint
+smoothing, short-handed/bot/disconnect rule calibration and policy rollout gates remain open.
 
 ## Extensible markers
 

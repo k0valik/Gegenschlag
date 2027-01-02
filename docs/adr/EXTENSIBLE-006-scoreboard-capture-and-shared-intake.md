@@ -265,6 +265,28 @@ Scoreboard parsing must be **layout/tab aware**:
 - Should scoreboard observations be persisted as snapshot evidence locally (bounded), and for
   how long/debug mode?
 
+## Partial implementation note (provisional; 2027-01-01 / 2027-01-02): shared intake + deterministic prepass
+
+Partial progress only; scoreboard layout/trigger/cadence/OCR/reconciliation decisions above remain
+open. Relevant commits: `96584b4` (shared runtime intake), `de8a142` (unified evidence/scoreboard
+brackets), `3d17f5d` (scoreboard UI consumption), `f7c6201` (OCR-free prepass/eval seam), plus
+joint evidence follow-ups in `afcad12`/`7b63d86`.
+
+- A partial scoreboard intake seam exists in the unified economy evidence compiler as snapshot
+  brackets: rows are grouped by moment/observed timestamp, correlated duplicate brackets collapse
+  rather than voting independently, conflicting values stay recorded, and monetary rows are
+  confidence-scaled freeze-end evidence (mid-round cash is not treated as post-buy fact).
+  Cumulative KDA/death deltas are cross-checked against kill evidence where context supports it.
+- The deterministic scoreboard presence detector and OCR-free segmentation helpers are exposed to
+  the offline evaluation/prepass lane (`economy_eval/vision_prepass.rs`), with a reserved
+  `ReviewEvidence.visionPrepass` slot for future visual evidence. They detect/segment using
+  validated raw pixels/templates but do **not** run OCR, load models, decode images or write files;
+  no live scoreboard OCR bridge exists yet.
+- Canonical evaluation resolution/ROI mapping is an opt-in experimental policy
+  (`cs2-evaluation-1080p-v1`, commit `bf2d6e0`, see ADR-008); default source-resolution
+  capture/archive behavior is unchanged. Labeled scoreboard accuracy/calibration and actual OCR
+  parsing remain open.
+
 ## Extensible markers
 
 Scoreboard layout/fields, video trigger/detection method, refresh cadence, dimming support,

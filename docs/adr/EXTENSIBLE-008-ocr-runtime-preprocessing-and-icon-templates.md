@@ -433,6 +433,30 @@ remain provisional.
 - How do GPU model residency and recognition queues behave if CS2/GPU driver resets or VRAM is
   tight? What degradation/health UI is needed?
 
+## Partial implementation note (provisional; 2027-01-02): canonical evaluation normalization
+
+Partial progress only; canonical reference size, live OCR preprocessing, model/backend choice,
+ROI/safe-zone policy and training data decisions above remain open. Commit `bf2d6e0` adds one
+optional **offline evaluation** slice derived from §2:
+
+- Experimental pure Rust geometry/policy `cs2-evaluation-1080p-v1` in
+  `crates/engine/src/core/vision/resolution.rs` maps any source resolution into a centered
+  1920×1080 canvas with uniform aspect-preserving scale and black padding: 16:9 fills, ultrawide
+  is letterboxed and 4:3 is pillarboxed. It also maps source ROI boxes into canonical canvas space
+  and records source/canonical metadata/legacy-720p flags.
+- Offline Pillow helper/CLI `scripts/vision/frame_normalization.py` performs the same pixel
+  normalization and metadata emission; `corpus_catalog.py --evaluation-resolution canonical-1080p`
+  opts into canonical frames/ROI mapping, while default `source` mode keeps the legacy corpus
+  layout. Runtime code does not gain an image-decoding dependency.
+- Deterministic unit/synthetic checks cover geometry, ROI mapping, output pixels and metadata, and
+  a real archived 2560×1440 session was normalized through the canonical catalog path and exercised
+  with the deterministic killfeed/scoreboard detectors. This is unlabeled deterministic validation:
+  no OCR/model run, calibrated accuracy claim, or labelled canonical baseline rebuild is implied.
+- Scope boundary: canonical 1080p is only a provisional evaluation normalization policy for
+  comparing/preprocessing captures, not a locked live OCR input size or a model-training decision.
+  Labeled cross-resolution baseline work and ADR-011 gate closure remain pending; runtime OCR still
+  needs a runnable bridge.
+
 ## Extensible markers
 
 MNN is the initial candidate, not an irrevocable runtime decision. Canonical resolution/reference
