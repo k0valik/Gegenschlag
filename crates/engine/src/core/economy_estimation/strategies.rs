@@ -564,6 +564,50 @@ impl RuleBaselineEstimator {
         if entries.is_empty() {
             return;
         }
+        let complete_active = frame.roster_complete == Some(true);
+        if complete_active {
+            // Complete active-roster snapshot: shrink short-handed rosters to
+            // the actually active count and never retain stale named slots from
+            // previous rounds. Unknown/partial visibility keeps the legacy
+            // standard-slot behavior below.
+            let target_len = entries.len().clamp(1, Self::slot_count());
+            let old = sim.slots.clone();
+            let mut used = vec![false; old.len()];
+            let mut new_slots: Vec<SimSlot> = Vec::with_capacity(target_len);
+            for (key, name) in entries.into_iter().take(target_len) {
+                let key_norm = normalize_identity_key(key.as_deref().or(name.as_deref()));
+                let found = old.iter().enumerate().position(|(old_idx, old_slot)| {
+                    !used[old_idx]
+                        && ((key_norm.is_some()
+                            && normalize_identity_key(
+                                old_slot.key.as_deref().or(old_slot.name.as_deref()),
+                            ) == key_norm)
+                            || (name.is_some() && old_slot.name == name))
+                });
+                let mut slot = if let Some(src_idx) = found {
+                    used[src_idx] = true;
+                    old[src_idx].clone()
+                } else {
+                    let fallback_cash = self
+                        .rules
+                        .start_money_for_round(frame.round)
+                        .map(|start| start as f64)
+                        .unwrap_or(800.0);
+                    SimSlot::new(key.clone(), name.clone(), BVal::exact(fallback_cash))
+                };
+                if key.is_some() || slot.key.is_none() {
+                    slot.key = key;
+                }
+                if name.is_some() || slot.name.is_none() {
+                    slot.name = name;
+                }
+                slot.identified = slot.key.is_some() || slot.name.is_some();
+                new_slots.push(slot);
+            }
+            sim.slots = new_slots;
+            sim.roster_known = true;
+            return;
+        }
         self.ensure_slots(sim, frame.round);
         sim.roster_known = true;
         entries.truncate(sim.slots.len());
@@ -3596,5 +3640,51 @@ mod tests {
                 Some(3200.0)
             );
         }
+    }
+    #[test]
+    fn rules_baseline_complete_short_handed_roster_has_no_stale_named_slots() {
+        let mut estimator = RuleBaselineEstimator::new(&context());
+        let mut obs = freeze_with_local_and_enemy(1, Side::CT);
+        obs.roster_complete = Some(true);
+        obs.roster.retain(|entry| entry.side == Some(Side::T));
+        obs.roster.push(
+            crate::core::economy_estimation::observations::RosterObservation {
+                player_id: Some("e2".into()),
+                name: Some("cara".into()),
+                side: Some(Side::T),
+                source: Source::Gsi,
+                confidence: 1.0,
+                ..Default::default()
+            },
+        );
+        let request = EstimateRequest {
+            round: 1,
+            perspective: EconomyPerspective {
+                local_side: Some(Side::CT),
+                local_player_id: Some("local".into()),
+                local_player_name: Some("alice".into()),
+                enemy_side: Some(Side::T),
+            },
+            subjects: vec![EconomySubject::EnemyTeam],
+            history: Vec::new(),
+            observations: obs,
+            manual: ManualOverrides::default(),
+            options: EstimateOptions::default(),
+        };
+        let response = estimator.estimate(&request).unwrap();
+        let estimate = &response.estimates[0];
+        assert_eq!(estimate.players.len(), 2);
+        let names: Vec<_> = estimate
+            .players
+            .iter()
+            .filter_map(|p| p.name.as_deref())
+            .collect();
+        assert!(names.contains(&"bob"));
+        assert!(names.contains(&"cara"));
+        assert!(!names.iter().any(|name| name.starts_with("stale")));
+        assert_eq!(
+            estimate.metric(METRIC_PRE_BUY_MONEY).and_then(|m| m.point),
+            Some(1600.0)
+        );
     }
 }

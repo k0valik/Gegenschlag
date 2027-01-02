@@ -863,6 +863,9 @@ fn build_round_frames(
     let team = round.teams.get(side);
     let mut roster_keys: Vec<&String> = team.players.keys().collect();
     roster_keys.sort();
+    if regime.include_roster && !roster_keys.is_empty() {
+        freeze.roster_complete = Some(true);
+    }
     if regime.include_roster {
         for key in &roster_keys {
             let player = &team.players[*key];

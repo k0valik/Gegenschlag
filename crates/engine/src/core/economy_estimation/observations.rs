@@ -660,6 +660,11 @@ pub struct RoundObservationSnapshot {
     /// Resolved/observed roster entries.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roster: Vec<RosterObservation>,
+    /// Whether the roster entries for this snapshot describe the complete
+    /// active roster for its side(s), enabling short-handed active-count handling
+    /// instead of forcing a standard 5-slot team.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roster_complete: Option<bool>,
     /// Direct player state observations.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub players: Vec<PlayerStateObservation>,

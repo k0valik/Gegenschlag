@@ -837,3 +837,15 @@ calibration/evaluation run.
   player 0.806/0.898/0.803/0.962, conflicts 421->89. Remaining gaps remain prior/calibration
   issues (residual `roster_kda` high-cash bias, oracle pre/spent bias/undercoverage, stale team
   buy-tag evidence) rather than sampler/coherence bugs.
+- 2027-01-02: corpus-wide (44 demo: 35 PUG + 9 pro HLTV) review fixes: added explicit
+  `roster_complete` observation marker so complete active-roster snapshots shrink short-handed
+  rosters, prune stale historical named rows, and stop forcing 5-slot team totals (eval-only
+  regimes now report 0 extra rows / 0 unknown slots; extra rows also disqualify `rosterComplete`);
+  pre-clamped joint posterior bands to player/team caps and stopped copying prior-only
+  `clamped_to_cap` baseline conflicts; fixed GT extractor pairing of stray null `round_end` events
+  before freeze_end in HLTV demos (pro ancient round 1 winner/no-phantom fix). Bumped joint version
+  to `unified-economy-joint-2026.01.4`. Full final corpus run: all 44 = 3540 records, 0 coherence
+  violations, 0 conflicts, 0 extra/unknown; team pre/post/spent/equip MAE 2562/2775/2859/1893
+  (PUG 2496/2695/2803/1785; pro 2826/3092/3081/2324). Retained as explicit domain/data gaps:
+  pro roster_kda equipment underprediction, roster_kda high-cash carry bias, freeze-observation
+  pre/spend mismatch from post-freeze purchases, and team buy tags needing inventory/armor evidence.

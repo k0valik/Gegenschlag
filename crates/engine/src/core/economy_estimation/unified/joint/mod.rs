@@ -45,7 +45,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Version of the deterministic joint posterior implementation.
-pub const UNIFIED_JOINT_VERSION: &str = "unified-economy-joint-2026.01.3";
+pub const UNIFIED_JOINT_VERSION: &str = "unified-economy-joint-2026.01.4";
 /// Method label emitted by the joint posterior assembler.
 pub const UNIFIED_JOINT_METHOD: &str = "deterministic_joint_particle_posterior";
 /// Default deterministic seed base for joint posterior sampling.
@@ -1111,6 +1111,7 @@ fn samples_to_numeric(
     source: Source,
     confidence: Confidence,
     basis: EstimateBasis,
+    upper_cap: Option<f64>,
 ) -> NumericEstimate {
     let mut samples = WeightedSamples::new();
     for (value, weight) in values {
@@ -1144,6 +1145,37 @@ fn samples_to_numeric(
         estimate.quantiles.insert("p10".to_string(), min);
         estimate.quantiles.insert("p50".to_string(), min);
         estimate.quantiles.insert("p90".to_string(), min);
+    }
+    if let Some(cap) = upper_cap
+        .filter(|cap| cap.is_finite())
+        .map(|cap| cap.max(0.0))
+    {
+        let clamp_value = |value: f64| value.clamp(0.0, cap);
+        if let Some(value) = estimate.point.as_mut() {
+            *value = clamp_value(*value);
+        }
+        if let Some(value) = estimate.low.as_mut() {
+            *value = clamp_value(*value);
+        }
+        if let Some(value) = estimate.high.as_mut() {
+            *value = clamp_value(*value);
+        }
+        if let Some(value) = estimate.median.as_mut() {
+            *value = clamp_value(*value);
+        }
+        for value in estimate.quantiles.values_mut() {
+            *value = clamp_value(*value);
+        }
+        if let (Some(low), Some(high)) = (estimate.low, estimate.high) {
+            if low > high {
+                estimate.low = Some(high);
+                estimate.high = Some(low);
+            }
+        }
+        if let Some(point) = estimate.point {
+            estimate.low = Some(estimate.low.unwrap_or(point).min(point));
+            estimate.high = Some(estimate.high.unwrap_or(point).max(point));
+        }
     }
     estimate
 }
@@ -1201,6 +1233,7 @@ fn build_player_row(
     config: &JointPosteriorConfig,
     policy: &PosturePolicy,
     prices: &PriceTable,
+    cap: f64,
     baseline_row: &UnifiedPlayerRow,
     conflicts: &[UnifiedConflict],
     side: Side,
@@ -1243,6 +1276,7 @@ fn build_player_row(
             source,
             confidence,
             basis,
+            Some(cap),
         );
         metric.assumptions.push(format!(
             "joint posterior marginal over {} seeded sample(s) under {} (team metrics derive from the same samples)",
@@ -1401,7 +1435,8 @@ pub fn assemble_unified_posterior(
         return baseline;
     }
 
-    let roster_size = assembler_config
+    let roster_size = baseline
+        .coverage
         .roster_size
         .max(1)
         .max(baseline.players.len() as u32);
@@ -1633,7 +1668,16 @@ pub fn assemble_unified_posterior(
         UNIFIED_BAND_POLICY_VERSION,
         assembler_config.abstain_threshold.clamp(0.0, 1.0),
     );
-    let mut conflicts = baseline.diagnostics.conflicts.clone();
+    // The joint posterior re-derives and cap-clamps every band itself; cap
+    // clamps already recorded on the baseline prior rows are not final-output
+    // conflicts (the final sanitize below still records genuine ones).
+    let mut conflicts: Vec<UnifiedConflict> = baseline
+        .diagnostics
+        .conflicts
+        .iter()
+        .filter(|conflict| conflict.kind != "clamped_to_cap")
+        .cloned()
+        .collect();
     for conflict in &bracket_conflicts {
         conflicts.push(conflict.clone());
     }
@@ -1660,6 +1704,7 @@ pub fn assemble_unified_posterior(
             joint_config,
             &policy,
             input.prices,
+            cap,
             baseline_row,
             &conflicts,
             side,
@@ -1723,6 +1768,7 @@ pub fn assemble_unified_posterior(
             source,
             confidence,
             basis,
+            Some(cap * roster_size as f64),
         );
         metric.assumptions.push(format!(
             "team metric is the derived sum over the same {} joint sample(s) for all {} active/unknown slots",
@@ -1762,6 +1808,7 @@ pub fn assemble_unified_posterior(
                 Source::Inferred,
                 Confidence::Low,
                 EstimateBasis::CalibratedPrior,
+                Some(cap * unknown_slots as f64),
             );
             metric.assumptions.push(format!(
                 "latent aggregate for {unknown_slots} explicit unknown roster slot(s) from joint posterior samples; not a named player and not naive subtraction"

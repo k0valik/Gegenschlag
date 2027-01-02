@@ -286,12 +286,20 @@ function extractDemoGroundTruth(demoPath, options = {}) {
     const nextStartTick = i + 1 < starts.length ? starts[i + 1] : null;
     const limit = nextStartTick === null ? Infinity : nextStartTick;
     const freeze = freezeEnds.find(e => e.tick >= startTick && e.tick < limit);
-    const end = ends.find(e => e.tick >= startTick && e.tick < limit);
+    const freezeTick = freeze ? freeze.tick : startTick;
+    // Ignore stray/phantom round_end events that precede the round's freeze_end
+    // (some HLTV/pro demos emit a null round_end at tick 1 before the real round).
+    const end = ends.find(
+      e =>
+        e.tick >= startTick &&
+        e.tick < limit &&
+        e.tick >= freezeTick &&
+        (String(e.winner || '').trim() !== '' || String(e.reason || '').trim() !== '')
+    );
     if (!end) {
       warnings.push(`round starting at tick ${startTick} has no round_end; skipped`);
       continue;
     }
-    const freezeTick = freeze ? freeze.tick : startTick;
     rounds.push({
       number: rounds.length + 1,
       startTick,

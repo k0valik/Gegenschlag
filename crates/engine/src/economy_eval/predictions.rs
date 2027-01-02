@@ -681,6 +681,12 @@ pub fn prepare_record_events(
         }
     }
 
+    coverage.roster_complete = coverage.roster_complete
+        && coverage.player_extra_rows == 0
+        && coverage.player_missing_rows == 0
+        && coverage.player_unresolved_rows == 0
+        && coverage.player_duplicate_rows == 0;
+
     // Coherence/impossibility checks are independent of truth.
     let mut coherence = CoherenceEvent::default();
     coherence.duplicate_player_rows += duplicate_rows;
@@ -862,6 +868,28 @@ impl<'a> BaselineRunner<'a> {
                     })?
             }
             EvalPredictorKind::UnifiedMixture | EvalPredictorKind::UnifiedJoint => {
+                let active_roster_count = if current.roster_complete == Some(true) {
+                    let mut keys = BTreeSet::new();
+                    for entry in &current.roster {
+                        if entry.side.is_some() && entry.side != Some(side) {
+                            continue;
+                        }
+                        if let Some(key) = entry
+                            .player_id
+                            .as_deref()
+                            .or(entry.name.as_deref())
+                            .map(|value| value.trim().to_ascii_lowercase())
+                            .filter(|value| !value.is_empty())
+                        {
+                            keys.insert(key);
+                        }
+                    }
+                    (!keys.is_empty()).then_some(keys.len())
+                } else {
+                    None
+                };
+                let short_handed_complete =
+                    active_roster_count.map(|count| count < 5).unwrap_or(false);
                 let candidate_ids: Vec<String> = self
                     .registry
                     .estimator_descriptors()
@@ -873,6 +901,7 @@ impl<'a> BaselineRunner<'a> {
                             .filter(|estimator| estimator.supports(&subject))
                             .map(|_| descriptor.id)
                     })
+                    .filter(|id| !short_handed_complete || id == "generic-rules")
                     .collect();
                 let mut proposals = Vec::new();
                 for id in &candidate_ids {

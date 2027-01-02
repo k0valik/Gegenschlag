@@ -1056,8 +1056,11 @@ pub fn build_round_review_with_vision_prepass(
         });
     }
 
-    let roster_complete =
-        unified.unknown_slots == 0 && unified.players.len() as u32 == roster_size.max(1);
+    let roster_complete = unified.unknown_slots == 0
+        && unified.players.len() as u32 == roster_size.max(1)
+        && players
+            .iter()
+            .all(|player| player.status == ReviewPlayerStatus::Matched);
     let evidence = collect_evidence(unified, vision_prepass);
 
     let mut review_flags = team_flags.clone();

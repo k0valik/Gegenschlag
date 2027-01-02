@@ -701,6 +701,46 @@ fn synthesize_team_metrics_from_rows(
     }
 }
 
+fn observed_roster_identity_keys(
+    observations: &RoundObservationSnapshot,
+    target_side: Side,
+) -> Vec<String> {
+    let mut keys = Vec::new();
+    for entry in &observations.roster {
+        if entry.side.is_some() && entry.side != Some(target_side) {
+            continue;
+        }
+        if let Some(key) = normalize_key(entry.player_id.as_deref()) {
+            push_unique(&mut keys, key);
+        } else if let Some(key) = normalize_key(entry.name.as_deref()) {
+            push_unique(&mut keys, key);
+        }
+    }
+    keys
+}
+
+fn observed_active_roster_size(
+    observations: Option<&RoundObservationSnapshot>,
+    target_side: Side,
+) -> Option<u32> {
+    let observations = observations?;
+    if observations.roster_complete != Some(true) {
+        return None;
+    }
+    let count = observed_roster_identity_keys(observations, target_side).len() as u32;
+    (count > 0).then_some(count)
+}
+
+fn row_matches_observed_roster(row: &UnifiedPlayerRow, observed_keys: &[String]) -> bool {
+    let id = normalize_key(row.player_id.as_deref());
+    let name = normalize_key(row.name.as_deref());
+    id.as_deref()
+        .is_some_and(|key| observed_keys.iter().any(|k| k == key))
+        || name
+            .as_deref()
+            .is_some_and(|key| observed_keys.iter().any(|k| k == key))
+}
+
 /// Assemble one deterministic unified team+player estimate from existing
 /// expert outputs, rule facts and normalized observations.
 pub fn assemble_unified_baseline(
@@ -722,7 +762,8 @@ pub fn assemble_unified_baseline_with_evidence(
     config: &UnifiedAssemblerConfig,
     evidence_view: Option<&EvidenceView>,
 ) -> UnifiedEconomyEstimate {
-    let roster_size = config.roster_size.max(1);
+    let active_roster_size = observed_active_roster_size(input.observations, input.side);
+    let roster_size = active_roster_size.unwrap_or_else(|| config.roster_size.max(1));
     let policy = PosturePolicy::new(
         UNIFIED_BAND_POLICY_VERSION,
         config.abstain_threshold.clamp(0.0, 1.0),
@@ -829,6 +870,13 @@ pub fn assemble_unified_baseline_with_evidence(
     } else {
         Vec::new()
     };
+
+    if active_roster_size.is_some() {
+        if let Some(observations) = input.observations {
+            let observed_keys = observed_roster_identity_keys(observations, input.side);
+            rows.retain(|row| row_matches_observed_roster(row, &observed_keys));
+        }
+    }
 
     if let Some(observations) = input.observations {
         if config.include_observed_roster_rows || config.apply_observation_facts {
@@ -1065,10 +1113,17 @@ pub fn assemble_unified_baseline_with_evidence(
         &mut assumptions,
         "unified baseline assembler combines existing estimator outputs/rules/observations deterministically; existing estimators are provisional experts, not ground truth".to_string(),
     );
-    push_unique(
-        &mut assumptions,
-        format!("roster size {roster_size} is an explicit standard-roster assumption; unknown slots remain explicit"),
-    );
+    if let Some(active) = active_roster_size {
+        push_unique(
+            &mut assumptions,
+            format!("observed complete active roster size {active} overrides the default standard-roster assumption; no stale named rows are retained"),
+        );
+    } else {
+        push_unique(
+            &mut assumptions,
+            format!("roster size {roster_size} is an explicit standard-roster assumption; unknown slots remain explicit"),
+        );
+    }
     push_unique(
         &mut assumptions,
         "posture bands are derived by a provisional versioned capability policy from money bands, not from confirmed purchase intent".to_string(),
@@ -1390,6 +1445,104 @@ mod tests {
             .constraints_applied
             .iter()
             .any(|c| c.contains("intersected")));
+    }
+
+    #[test]
+    fn complete_active_roster_snapshot_shrinks_roster_and_drops_stale_named_rows() {
+        let rules = RuleTable::default();
+        let prices = PriceTable::default();
+        let metrics = || {
+            BTreeMap::from([
+                (METRIC_PRE_BUY_MONEY.to_string(), metric(800.0, 800.0)),
+                (METRIC_POST_BUY_MONEY.to_string(), metric(0.0, 2000.0)),
+                (METRIC_SPENT.to_string(), metric(0.0, 2000.0)),
+                (METRIC_EQUIP_VALUE.to_string(), metric(0.0, 4000.0)),
+            ])
+        };
+        let row = |id: &str, name: &str, slot: u32| {
+            let est = player_estimate_for_test(1, Side::T, id, name, metrics());
+            PlayerEconomyEstimate {
+                player_id: Some(id.to_string()),
+                name: Some(name.to_string()),
+                side: Side::T,
+                slot: Some(slot),
+                identified: true,
+                metrics: est.metrics,
+                tags: est.tags,
+                source: est.source,
+                confidence: est.confidence,
+                basis: est.basis,
+                assumptions: est.assumptions,
+                unknowns: est.unknowns,
+            }
+        };
+        let mut team_metrics = metrics();
+        team_metrics.remove(METRIC_PRE_BUY_MONEY);
+        let team = team_estimate_for_test(
+            1,
+            Side::T,
+            team_metrics,
+            vec![
+                row("p1", "alice", 0),
+                row("p2", "bob", 1),
+                row("p3", "stale_one", 2),
+                row("p4", "stale_two", 3),
+                row("p5", "stale_three", 4),
+            ],
+        );
+        let observations = RoundObservationSnapshot {
+            round: 1,
+            roster_complete: Some(true),
+            roster: vec![
+                RosterObservation {
+                    player_id: Some("p1".to_string()),
+                    name: Some("alice".to_string()),
+                    side: Some(Side::T),
+                    observer_slot: Some(0),
+                    source: Source::Gsi,
+                    confidence: 1.0,
+                },
+                RosterObservation {
+                    player_id: Some("p2".to_string()),
+                    name: Some("bob".to_string()),
+                    side: Some(Side::T),
+                    observer_slot: Some(1),
+                    source: Source::Gsi,
+                    confidence: 1.0,
+                },
+            ],
+            ..Default::default()
+        };
+        let input = default_input(
+            1,
+            Side::T,
+            Some(&team),
+            Some(&observations),
+            &rules,
+            &prices,
+        );
+        let out = assemble_unified_baseline(
+            &input,
+            &UnifiedAssemblerConfig {
+                roster_size: 5,
+                ..Default::default()
+            },
+        );
+        assert_eq!(out.coverage.roster_size, 2);
+        assert_eq!(out.players.len(), 2);
+        assert_eq!(out.unknown_slots, 0);
+        assert!(out
+            .players
+            .iter()
+            .all(|row| { matches!(row.name.as_deref(), Some("alice") | Some("bob")) }));
+        assert!(!out.players.iter().any(|row| row
+            .name
+            .as_deref()
+            .is_some_and(|name| name.starts_with("stale"))));
+        assert_eq!(
+            out.team.metrics.get(METRIC_PRE_BUY_MONEY).unwrap().point,
+            Some(1600.0)
+        );
     }
 
     #[test]
