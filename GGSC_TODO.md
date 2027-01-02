@@ -90,8 +90,10 @@ are consolidated here so the current backlog lives in one place.
       duplicate bracket collapse, KDA monotonicity/death delta, conflicts, mid-round money not
       post-buy); sample-derived bands/posture; eval predictors
       `baseline|unified-mixture|unified-joint`; forecast consumes unified joint bands; provisional
-      aggregate-only calibration fixture. Remaining: full-corpus/LODO validation + fixture refit,
-      vision/OCR calibrated likelihoods/live bridge, optional joint smoothing/joint-sample forecast
+      aggregate-only calibration fixture; horizon-1 forecast sample propagation (weighted joint
+      samples -> deterministic scenario branches, bounded deterministic thinning, team/player
+      coherence). Remaining: full-corpus/LODO validation + fixture refit, vision/OCR calibrated
+      likelihoods/live bridge, optional joint smoothing, horizon >1 joint-sample forecast
       propagation, short-handed/bot roster-rule calibration, rollout gates.
 - [x] Lightweight unified economy semantic review harness (2027-01-02): `unified-economy-eval
       --review-out <dir>` streams per-demo/round/side/regime team+player estimates side-by-side demo

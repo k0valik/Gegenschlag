@@ -1563,3 +1563,123 @@ fn empty_inputs_fall_back_explicitly_to_deterministic_baseline() {
         .iter()
         .any(|note| note.contains("joint posterior fallback to deterministic baseline")));
 }
+
+#[test]
+fn joint_posterior_exposes_weighted_samples_and_builds_forecast_inputs() {
+    let rules = RuleTable::default();
+    let prices = PriceTable::default();
+    let metrics = BTreeMap::from([
+        (METRIC_PRE_BUY_MONEY.to_string(), band(4000.0, 6000.0)),
+        (METRIC_POST_BUY_MONEY.to_string(), band(1000.0, 3000.0)),
+        (METRIC_SPENT.to_string(), band(2000.0, 4000.0)),
+        (METRIC_EQUIP_VALUE.to_string(), band(2000.0, 5000.0)),
+    ]);
+    let p1 = metric_map(3000.0, 1000.0, 2000.0);
+    let p2 = metric_map(3000.0, 1000.0, 2500.0);
+    let team = make_team_estimate(
+        5,
+        Side::T,
+        metrics,
+        vec![
+            ("p1", "alice", 0, p1, BTreeMap::new()),
+            ("p2", "bob", 1, p2, BTreeMap::new()),
+        ],
+    );
+    let snapshot = RoundObservationSnapshot {
+        round: 5,
+        roster: vec![
+            RosterObservation {
+                player_id: Some("p1".into()),
+                name: Some("alice".into()),
+                side: Some(Side::T),
+                source: Source::Gsi,
+                confidence: 1.0,
+                ..Default::default()
+            },
+            RosterObservation {
+                player_id: Some("p2".into()),
+                name: Some("bob".into()),
+                side: Some(Side::T),
+                source: Source::Gsi,
+                confidence: 1.0,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let assemble_input = input(5, Side::T, &team, Some(&snapshot), &rules, &prices);
+    let config = UnifiedAssemblerConfig {
+        roster_size: 3,
+        ..Default::default()
+    };
+    let joint_config = fast_config();
+    let (first, first_samples) =
+        assemble_unified_posterior_with_samples(&assemble_input, &config, None, &joint_config);
+    let (second, second_samples) =
+        assemble_unified_posterior_with_samples(&assemble_input, &config, None, &joint_config);
+    assert_eq!(first, second);
+    assert_eq!(first_samples, second_samples);
+    assert_eq!(first_samples.len(), 128);
+    assert!(first_samples.iter().all(|sample| sample.slots.len() == 3));
+    assert!(first_samples.iter().all(|sample| sample
+        .slots
+        .iter()
+        .filter(|slot| slot.is_unknown_slot)
+        .count()
+        == 1));
+    let weight_sum: f64 = first_samples.iter().map(|sample| sample.weight).sum();
+    assert!((weight_sum - 1.0).abs() < 1e-9);
+    for key in [
+        METRIC_PRE_BUY_MONEY,
+        METRIC_POST_BUY_MONEY,
+        METRIC_SPENT,
+        METRIC_EQUIP_VALUE,
+    ] {
+        let weighted_team_sum: f64 = first_samples
+            .iter()
+            .map(|sample| {
+                sample
+                    .slots
+                    .iter()
+                    .filter_map(|slot| slot.metrics.get(key))
+                    .sum::<f64>()
+                    * sample.weight
+            })
+            .sum();
+        let team_point = first.team.metrics.get(key).unwrap().point.unwrap();
+        assert!(
+            (weighted_team_sum - team_point).abs() < 1e-6,
+            "weighted sample team sum must equal posterior team point for {key}"
+        );
+    }
+    let subject = EconomySubject::team(Side::T);
+    let resolved = ResolvedSubject::Team { side: Side::T };
+    let forecast_samples =
+        crate::core::economy_estimation::unified::forecast::build_joint_forecast_samples(
+            &subject,
+            &resolved,
+            &first,
+            &first_samples,
+            None,
+            None,
+        );
+    assert_eq!(forecast_samples.len(), first_samples.len());
+    assert!(forecast_samples
+        .iter()
+        .all(|sample| sample.estimate.players.len() == 2));
+    assert!(forecast_samples.iter().all(|sample| {
+        let known_sum: f64 = sample
+            .estimate
+            .players
+            .iter()
+            .filter_map(|player| player.metrics.get(METRIC_POST_BUY_MONEY)?.point)
+            .sum();
+        let team_post = sample
+            .estimate
+            .metrics
+            .get(METRIC_POST_BUY_MONEY)
+            .and_then(|metric| metric.point)
+            .unwrap();
+        team_post + 1e-6 >= known_sum
+    }));
+}

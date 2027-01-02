@@ -1371,6 +1371,43 @@ fn build_player_row(
     }
 }
 
+/// One public joint-posterior slot state exposed for downstream sample
+/// propagation (for example deterministic next-round forecasting).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct JointPosteriorSlotSample {
+    /// Slot index in the side's active/unknown roster ordering.
+    pub slot: u32,
+    /// Resolved stable player identity key when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_id: Option<String>,
+    /// Display name when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Whether the slot resolved to an observed/identified player.
+    pub identified: bool,
+    /// Whether this is an explicit latent unknown roster slot.
+    pub is_unknown_slot: bool,
+    /// Sampled additive metric values for this slot.
+    #[serde(default)]
+    pub metrics: BTreeMap<String, f64>,
+}
+
+/// One weighted joint-posterior sample over all active/unknown slots.
+///
+/// Team totals for any metric are the sum over the slots in the same sample;
+/// exposing the samples lets forecast rules propagate correlated team/player
+/// uncertainty without collapsing to independent marginal bands first.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct JointPosteriorSample {
+    /// Normalized posterior sample weight.
+    pub weight: f64,
+    /// Active/unknown slots for the sampled side.
+    #[serde(default)]
+    pub slots: Vec<JointPosteriorSlotSample>,
+}
+
 /// Assemble one deterministic joint posterior unified estimate.
 ///
 /// The deterministic baseline assembler runs first to validate/canonicalize
@@ -1384,6 +1421,18 @@ pub fn assemble_unified_posterior(
     evidence_view: Option<&EvidenceView>,
     joint_config: &JointPosteriorConfig,
 ) -> UnifiedEconomyEstimate {
+    assemble_unified_posterior_with_samples(input, assembler_config, evidence_view, joint_config).0
+}
+
+/// Assemble one deterministic joint posterior estimate together with the
+/// public weighted roster samples used to derive it. Fallback to the
+/// deterministic baseline returns an empty sample vector.
+pub fn assemble_unified_posterior_with_samples(
+    input: &UnifiedAssembleInput<'_>,
+    assembler_config: &UnifiedAssemblerConfig,
+    evidence_view: Option<&EvidenceView>,
+    joint_config: &JointPosteriorConfig,
+) -> (UnifiedEconomyEstimate, Vec<JointPosteriorSample>) {
     let mut baseline =
         assemble_unified_baseline_with_evidence(input, assembler_config, evidence_view);
 
@@ -1432,7 +1481,7 @@ pub fn assemble_unified_posterior(
             &mut baseline.diagnostics.notes,
             format!("joint posterior fallback to deterministic baseline: {reason}"),
         );
-        return baseline;
+        return (baseline, Vec::new());
     }
 
     let roster_size = baseline
@@ -1971,7 +2020,7 @@ pub fn assemble_unified_posterior(
         input_versions,
         notes,
     };
-    UnifiedEconomyEstimate {
+    let estimate = UnifiedEconomyEstimate {
         round: input.round,
         side: input.side,
         phase: input.phase.to_string(),
@@ -1986,7 +2035,30 @@ pub fn assemble_unified_posterior(
         versions,
         method: UNIFIED_JOINT_METHOD.to_string(),
         diagnostics,
-    }
+    };
+    let public_samples = samples
+        .iter()
+        .map(|sample| JointPosteriorSample {
+            weight: sample.weight,
+            slots: sample
+                .slots
+                .iter()
+                .enumerate()
+                .map(|(index, slot)| {
+                    let template = &templates[index];
+                    JointPosteriorSlotSample {
+                        slot: template.slot,
+                        player_id: template.player_id.clone(),
+                        name: template.name.clone(),
+                        identified: template.identified,
+                        is_unknown_slot: template.is_unknown_slot,
+                        metrics: slot.metrics.clone(),
+                    }
+                })
+                .collect(),
+        })
+        .collect();
+    (estimate, public_samples)
 }
 
 fn split_bracket_compilation(

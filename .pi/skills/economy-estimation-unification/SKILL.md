@@ -56,7 +56,11 @@ rigorous validation/training platform unless explicitly requested.
 - `segmentation_adapter.rs`: pure killfeed-segmentation rows → observation/evidence bridge.
 - `joint/` (`constraints.rs`, `tests.rs`, `mod.rs`): deterministic seeded joint team+player
   posterior (`UNIFIED_JOINT_VERSION`), scoreboard bracket compiler/constraints, evidence once,
-  hard projections, sample-derived bands/posture/unknown residuals, baseline fallback.
+  hard projections, sample-derived bands/posture/unknown residuals, baseline fallback; public
+  weighted roster samples via `assemble_unified_posterior_with_samples` (`JointPosteriorSample`).
+- `forecast.rs`: converts joint samples into per-sample team/player point estimates
+  (`build_joint_forecast_samples`); paired opposing-side samples stay index-paired for outcome
+  context; unknown slots remain in team totals while player rows cover known/referenced slots.
 
 ### Live/offline integrations
 
@@ -68,7 +72,10 @@ rigorous validation/training platform unless explicitly requested.
   bands, confidence, unknown slots, unresolved identity rows. UI must not show ranges as exact
   balances or dump diagnostics in the compact pop-out.
 - Forecast consumers (foundation/economy forecast paths) use unified joint team/player bands while
-  keeping rules/outcome/interval models as versioned priors.
+  keeping rules/outcome/interval models as versioned priors. Horizon-1 forecasts propagate weighted
+  joint samples through deterministic scenario rules (`forecast_with_joint_samples`) with bounded
+  deterministic systematic thinning (`JOINT_FORECAST_SAMPLE_BUDGET`); branch/expected team+player
+  bands come from the same propagated sample set. Horizon >1 keeps the band-based path.
 
 ### Offline eval/review (`crates/engine/src/economy_eval/`)
 
@@ -214,7 +221,9 @@ cargo run --locked -p gegenschlag-engine --bin unified-economy-eval -- --self-te
   correlated observations, not independent votes.
 - Kill evidence: assisters ≠ killers; death ≠ team equipment loss; unknown weapon class → reward
   distribution/unknown, do not force a class.
-- Forecasts: unified joint bands are input, rules/outcome/interval remain versioned priors; keep
+- Forecasts: unified joint bands are input for horizon >1, rules/outcome/interval remain
+  versioned priors; horizon-1 propagates weighted joint samples through the same scenario rules
+  (bounded deterministic thinning, paired opponent samples, branch prior intervals retained); keep
   existing legacy fields/snapshots additive.
 - `economyUnified` UI: provisional ranges/bands, explicit unknown slots/provisional identity;
   keep compact popout free of diagnostics dumps.

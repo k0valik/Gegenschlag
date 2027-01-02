@@ -39,7 +39,8 @@ pub use estimates::{
 pub use forecast::{
     EconomyForecast, ExpectedIntervalMode, ForecastBranch, ForecastOptions, ForecastRequest,
     ForecastResponse, ForecastScenario, ForecastStep, FutureOutcomeProbabilitySource,
-    RuleScenarioForecaster, MAX_FORECAST_HORIZON,
+    JointForecastSample, RuleScenarioForecaster, JOINT_FORECAST_SAMPLE_BUDGET,
+    JOINT_SAMPLE_FORECAST_VERSION, MAX_FORECAST_HORIZON,
 };
 pub use forecast_calibration::{
     forecast_target_key, ForecastIntervalCalibration, BUILTIN_FORECAST_INTERVAL_CALIBRATION_JSON,

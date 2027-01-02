@@ -853,6 +853,17 @@ calibration/evaluation run.
   player 0.806/0.898/0.803/0.962, conflicts 421->89. Remaining gaps remain prior/calibration
   issues (residual `roster_kda` high-cash bias, oracle pre/spent bias/undercoverage, stale team
   buy-tag evidence) rather than sampler/coherence bugs.
+- 2027-01-02: ADR-010 horizon-1 joint-sample forecast propagation implemented: joint posterior
+  exposes weighted roster samples (`assemble_unified_posterior_with_samples` /
+  `JointPosteriorSample`); `unified/forecast.rs` converts them to exact current sample estimates
+  (known players only, unknown slots remain in team totals); `RuleScenarioForecaster::forecast_with_joint_samples`
+  runs deterministic scenario rules per sample with bounded deterministic systematic thinning
+  (`JOINT_FORECAST_SAMPLE_BUDGET = 32`), aggregates branch/expected team+player bands/tags from the
+  propagated sample distributions while retaining per-sample behavior-prior intervals and expected
+  interval calibration, and falls back to the band path for missing samples or horizon >1. Live
+  `compute_foundation` and `forecast_subjects` wire paired side samples. Tests cover determinism,
+  causal future-history invariance, team-player point coherence, dispersion, unobserved-outcome
+  branches and integration; no OCR involved.
 - 2027-01-02: canonical capture-resolution evaluation normalization implemented (gate
   implementation side): pure Rust plan `core/vision/resolution.rs` (`cs2-evaluation-1080p-v1`)
   and Pillow offline helper/manifest CLI `scripts/vision/frame_normalization.py`; uniform

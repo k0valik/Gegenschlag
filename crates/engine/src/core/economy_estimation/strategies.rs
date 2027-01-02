@@ -195,6 +195,19 @@ pub trait EconomyForecaster {
     fn supports(&self, subject: &EconomySubject) -> bool;
     /// Forecast requested subjects.
     fn forecast(&self, request: &ForecastRequest) -> Result<ForecastResponse, StrategyError>;
+    /// Forecast with weighted joint-posterior samples when the forecaster
+    /// supports sample propagation; default preserves band-based forecasts.
+    fn forecast_with_joint_samples(
+        &self,
+        request: &ForecastRequest,
+        samples_by_subject: &[(
+            crate::core::economy_estimation::subjects::ResolvedSubject,
+            Vec<super::forecast::JointForecastSample>,
+        )],
+    ) -> Result<ForecastResponse, StrategyError> {
+        let _ = samples_by_subject;
+        self.forecast(request)
+    }
 }
 
 /// Factory for estimator instances.
@@ -3234,6 +3247,17 @@ impl EconomyForecaster for RuleScenarioForecaster {
 
     fn forecast(&self, request: &ForecastRequest) -> Result<ForecastResponse, StrategyError> {
         RuleScenarioForecaster::forecast(self, request)
+    }
+
+    fn forecast_with_joint_samples(
+        &self,
+        request: &ForecastRequest,
+        samples_by_subject: &[(
+            crate::core::economy_estimation::subjects::ResolvedSubject,
+            Vec<super::forecast::JointForecastSample>,
+        )],
+    ) -> Result<ForecastResponse, StrategyError> {
+        RuleScenarioForecaster::forecast_with_joint_samples(self, request, samples_by_subject)
     }
 }
 
