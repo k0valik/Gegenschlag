@@ -45,7 +45,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Version of the deterministic joint posterior implementation.
-pub const UNIFIED_JOINT_VERSION: &str = "unified-economy-joint-2026.01.2";
+pub const UNIFIED_JOINT_VERSION: &str = "unified-economy-joint-2026.01.3";
 /// Method label emitted by the joint posterior assembler.
 pub const UNIFIED_JOINT_METHOD: &str = "deterministic_joint_particle_posterior";
 /// Default deterministic seed base for joint posterior sampling.
@@ -697,13 +697,13 @@ fn enforce_half_start_slot_pre(
     }
 }
 
-/// Sample one slot metric inside its prior band centered on the expert point
-/// instead of uniformly over the whole conservative envelope. Wide asymmetric
-/// envelopes (e.g. `point=1500`, band `[0, 11000]`) otherwise inflate every
-/// independent player mean toward the band midpoint and wildly bias the joint
-/// team sum away from the expert prior point. The two-sided piecewise uniform
-/// keeps the expected value at the point when feasible while retaining tail
-/// support; near-boundary points use a bounded skewed tail.
+/// Sample one slot metric inside its prior band while preserving the expert
+/// point as the distribution mean and keeping the conservative envelope's
+/// tail support. Sampling uniformly over the full envelope inflates asymmetric
+/// bands toward their midpoint; concentrating mass around the point fixes the
+/// mean but collapses the posterior quantile band (coverage loss). Instead use
+/// endpoint-weighted power tails on each side of the point and solve the side
+/// mixture probability so the expected value equals the prior point exactly.
 fn sample_metric_within_band(metric: &NumericEstimate, cap: f64, rng: &mut Rng) -> Option<f64> {
     let (low, high) = metric_range(metric)?;
     let low = low.clamp(0.0, cap);
@@ -711,34 +711,33 @@ fn sample_metric_within_band(metric: &NumericEstimate, cap: f64, rng: &mut Rng) 
     if high - low <= 1.0e-9 {
         return Some(low);
     }
-    let width = high - low;
     let center = finite(metric.point)
         .or_else(|| finite(metric.median))
         .unwrap_or((low + high) * 0.5)
         .clamp(low, high);
     let left = center - low;
     let right = high - center;
-    if left <= 1.0e-9 && right <= 1.0e-9 {
+    if left <= 1.0e-9 {
+        // A point pinned at the lower bound cannot put mass above it without
+        // shifting the mean away from the prior point.
         return Some(low);
     }
-    if left <= 1.0e-9 {
-        // Point at/near the lower bound: concentrate mass near low with a
-        // bounded positive tail so the band still exposes uncertainty.
-        return Some(low + width * rng.next_f64().powi(3));
-    }
     if right <= 1.0e-9 {
-        // Point at/near the upper bound: symmetric bounded lower tail.
-        return Some(high - width * rng.next_f64().powi(3));
+        return Some(high);
     }
-    let total = left + right;
-    // Choose the uniforms so the expected value equals the prior point:
-    // P(left)*(low+center)/2 + P(right)*(center+high)/2 = center.
-    let p_left = (right / total).clamp(0.1, 0.9);
-    if rng.next_f64() < p_left {
-        Some(low + rng.next_f64() * left)
+    // Left-sampled values are `low + left * u^3` (mean `low + left / 4`),
+    // right-sampled values are `high - right * u^3` (mean `high - right / 4`).
+    // The power tails keep support near both envelope edges instead of
+    // shrinking the posterior 80% band toward the point.
+    let mean_left = low + left * 0.25;
+    let mean_right = high - right * 0.25;
+    let p_left = ((mean_right - center) / (mean_right - mean_left)).clamp(0.0, 1.0);
+    let value = if rng.next_f64() < p_left {
+        low + left * rng.next_f64().powi(3)
     } else {
-        Some(center + rng.next_f64() * right)
-    }
+        high - right * rng.next_f64().powi(3)
+    };
+    Some(value.clamp(low, high))
 }
 
 fn build_slot_states(

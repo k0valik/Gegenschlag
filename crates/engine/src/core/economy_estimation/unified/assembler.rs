@@ -578,9 +578,14 @@ fn apply_half_start_rule(
     };
     let start_f = f64::from(start);
     for (index, row) in rows.iter_mut().enumerate() {
+        // An inferred prior band differing from the deterministic half-start
+        // rule is expected uncertainty, not a conflict. Only a direct
+        // observation that contradicts the exact reset money is a real
+        // conflict worth surfacing.
         let differs = row
             .metrics
             .get(METRIC_PRE_BUY_MONEY)
+            .filter(|metric| matches!(metric.source, Source::Gsi | Source::Manual | Source::Vision))
             .and_then(|metric| metric.low.zip(metric.high))
             .map(|(low, high)| {
                 (low - start_f).abs() > f64::EPSILON || (high - start_f).abs() > f64::EPSILON
@@ -592,7 +597,7 @@ fn apply_half_start_rule(
                 metric: Some(METRIC_PRE_BUY_MONEY.to_string()),
                 kind: "half_start_prebuy_rule_override".to_string(),
                 message: format!(
-                    "half-start ruleset pre-buy ${start} overrides differing player pre-buy band"
+                    "half-start ruleset pre-buy ${start} overrides differing direct player pre-buy observation"
                 ),
             });
         }

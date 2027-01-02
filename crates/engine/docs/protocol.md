@@ -360,7 +360,7 @@ strategy bypasses the mixture for that request. Foundation `economyUnified`
 estimates refine the blended prior through the deterministic seeded joint
 team+player posterior (`method:
 "deterministic_joint_particle_posterior"`, `versions.estimatorVersion:
-"unified-economy-joint-2026.01.2"`); team metrics are derived from the same
+"unified-economy-joint-2026.01.3"`); team metrics are derived from the same
 samples as player/unknown slots and causal kill/scoreboard evidence updates the
 joint bands once. `economy.forecast` and foundation forecasts consume those
 joint-posterior team/player bands while keeping scenario outcome/interval models
@@ -1744,7 +1744,7 @@ Slice 5 additive snapshot fields (tolerant readers may omit; omitted when empty/
   confidence, explicit `unknownSlots`, `coverage`, `evidence`, `versions`
   with contract/estimator/band-policy/ruleset/price versions and
   `diagnostics` conflicts/constraints/notes). Bands/posture are derived from the
-  deterministic seeded joint team+player posterior (`unified-economy-joint-2026.01.2`,
+  deterministic seeded joint team+player posterior (`unified-economy-joint-2026.01.3`,
   `deterministic_joint_particle_posterior`): team metrics are the sum of the same
   sample's active/unknown player slots, residual unknown-slot bands stay explicit,
   and the fallback deterministic baseline assembler remains available for sparse

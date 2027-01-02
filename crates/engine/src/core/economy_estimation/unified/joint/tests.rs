@@ -1370,6 +1370,122 @@ fn direct_facts_stay_exact_and_impossible_metrics_are_clamped_with_conflict() {
 }
 
 #[test]
+fn point_centered_power_tails_preserve_mean_and_prior_spread() {
+    let metric = NumericEstimate::new(
+        Some(2600.0),
+        Some(0.0),
+        Some(12_000.0),
+        Source::Inferred,
+        Confidence::Low,
+        EstimateBasis::CalibratedPrior,
+    );
+    let mut rng = Rng::new(0x1234_5678);
+    let mut values: Vec<f64> = (0..4096)
+        .map(|_| sample_metric_within_band(&metric, 16_000.0, &mut rng).unwrap())
+        .collect();
+    values.sort_by(f64::total_cmp);
+    let mean = values.iter().sum::<f64>() / values.len() as f64;
+    let p10 = values[values.len() / 10];
+    let p90 = values[values.len() * 9 / 10];
+    assert!(
+        (mean - 2600.0).abs() < 180.0,
+        "power-tail proposal should preserve the prior point mean, got {mean}"
+    );
+    assert!(
+        p10 < 1000.0 && p90 > 8000.0,
+        "power-tail proposal collapsed the prior envelope: p10={p10}, p90={p90}"
+    );
+
+    // A point pinned at the lower bound stays exact instead of being inflated
+    // by a one-sided tail.
+    let pinned = NumericEstimate::new(
+        Some(0.0),
+        Some(0.0),
+        Some(12_000.0),
+        Source::Inferred,
+        Confidence::Low,
+        EstimateBasis::CalibratedPrior,
+    );
+    let mut rng = Rng::new(99);
+    assert!((0..128)
+        .map(|_| sample_metric_within_band(&pinned, 16_000.0, &mut rng).unwrap())
+        .all(|value| value == 0.0));
+}
+
+#[test]
+fn half_start_rule_does_not_report_inferred_prior_band_as_conflict() {
+    let rules = RuleTable::default();
+    let prices = PriceTable::default();
+    let metrics = BTreeMap::from([
+        (METRIC_PRE_BUY_MONEY.to_string(), band(5000.0, 7000.0)),
+        (METRIC_POST_BUY_MONEY.to_string(), band(2000.0, 4000.0)),
+        (METRIC_SPENT.to_string(), band(1000.0, 4000.0)),
+        (METRIC_EQUIP_VALUE.to_string(), band(0.0, 3000.0)),
+    ]);
+    let player_metrics = BTreeMap::from([
+        (METRIC_PRE_BUY_MONEY.to_string(), band(5000.0, 7000.0)),
+        (METRIC_POST_BUY_MONEY.to_string(), band(2000.0, 4000.0)),
+        (METRIC_SPENT.to_string(), band(1000.0, 4000.0)),
+        (METRIC_EQUIP_VALUE.to_string(), band(0.0, 3000.0)),
+    ]);
+    let team = make_team_estimate(
+        13,
+        Side::CT,
+        metrics,
+        vec![("p1", "alice", 0, player_metrics, BTreeMap::new())],
+    );
+    let config = UnifiedAssemblerConfig {
+        roster_size: 1,
+        ..Default::default()
+    };
+    let inferred = assemble_unified_posterior(
+        &input(13, Side::CT, &team, None, &rules, &prices),
+        &config,
+        None,
+        &fast_config(),
+    );
+    assert!(
+        !inferred
+            .diagnostics
+            .conflicts
+            .iter()
+            .any(|conflict| conflict.kind == "half_start_prebuy_rule_override"),
+        "ordinary inferred prior uncertainty must not be recorded as a half-start conflict"
+    );
+    assert_eq!(
+        inferred.players[0].metrics[METRIC_PRE_BUY_MONEY].point,
+        Some(800.0)
+    );
+
+    let mut direct_metrics = BTreeMap::from([
+        (
+            METRIC_POST_BUY_MONEY.to_string(),
+            exact(500.0, Source::Inferred),
+        ),
+        (METRIC_SPENT.to_string(), exact(300.0, Source::Inferred)),
+        (METRIC_EQUIP_VALUE.to_string(), exact(0.0, Source::Inferred)),
+    ]);
+    direct_metrics.insert(METRIC_PRE_BUY_MONEY.to_string(), exact(900.0, Source::Gsi));
+    let direct_team = make_team_estimate(
+        13,
+        Side::CT,
+        direct_metrics.clone(),
+        vec![("p1", "alice", 0, direct_metrics, BTreeMap::new())],
+    );
+    let direct = assemble_unified_posterior(
+        &input(13, Side::CT, &direct_team, None, &rules, &prices),
+        &config,
+        None,
+        &fast_config(),
+    );
+    assert!(direct
+        .diagnostics
+        .conflicts
+        .iter()
+        .any(|conflict| conflict.kind == "half_start_prebuy_rule_override"));
+}
+
+#[test]
 fn evidence_round_mismatch_does_not_change_bands_and_records_conflict() {
     let rules = RuleTable::default();
     let prices = PriceTable::default();

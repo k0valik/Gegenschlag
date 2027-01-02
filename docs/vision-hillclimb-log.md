@@ -824,3 +824,16 @@ calibration/evaluation run.
   undercoverage/large late-round outliers (team pre/post coverage ~0.65-0.77), oracle
   preBuy/spent still prior-limited (~$1.1k team MAE, low coverage), team buy-tag evidence not
   updated from direct money/equip, and no real GSI/OBS/OCR archive replay yet.
+- 2027-01-02: follow-up joint review bugfix after tail/coverage tally: replaced the two-piece
+  uniform point-centered sampler (whose probability clamp broke the mean anchor and collapsed
+  posterior p10/p90 bands) with endpoint-weighted power tails whose side probability preserves
+  the prior point mean while retaining conservative envelope spread; stopped recording inferred
+  prior bands as `half_start_prebuy_rule_override` conflicts (only direct observations that
+  contradict the exact half-start reset are conflicts). Bumped joint version to
+  `unified-economy-joint-2026.01.3`; added regression tests. 10-game rerun: coverage rose from
+  team pre/post/spent/equip 0.646/0.762/0.592/0.813 to 0.743/0.848/0.689/0.912 and player
+  0.758/0.837/0.699/0.918 to 0.796/0.882/0.780/0.953 with 0 coherence violations and conflicts
+  215->28; 20-game rerun: 0 coherence violations, coverage team 0.781/0.882/0.724/0.912 and
+  player 0.806/0.898/0.803/0.962, conflicts 421->89. Remaining gaps remain prior/calibration
+  issues (residual `roster_kda` high-cash bias, oracle pre/spent bias/undercoverage, stale team
+  buy-tag evidence) rather than sampler/coherence bugs.
