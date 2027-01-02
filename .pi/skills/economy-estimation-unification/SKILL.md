@@ -69,8 +69,10 @@ rigorous validation/training platform unless explicitly requested.
   estimates use the expert mixture/joint posterior; explicit strategy requests bypass.
 - `crates/engine/src/protocol.rs` / `src/renderer/economy-shape-*.js` / `economy-live-*.js` /
   `economy-popout.*`: protocol + main/pop-out scoreboard UI consuming `economyUnified` provisional
-  bands, confidence, unknown slots, unresolved identity rows. UI must not show ranges as exact
-  balances or dump diagnostics in the compact pop-out.
+  bands, confidence, unknown slots, unresolved identity rows, plus projected next-round scoreboard
+  cards from forecast expected branches (`shapeForecastScoreboard`: per-player next cash/gear/
+  buy-outlook/confidence + team forecast summaries; unknown forecast slots stay explicit in team
+  totals). UI must not show ranges as exact balances or dump diagnostics in the compact pop-out.
 - Forecast consumers (foundation/economy forecast paths) use unified joint team/player bands while
   keeping rules/outcome/interval models as versioned priors. Horizon-1 forecasts propagate weighted
   joint samples through deterministic scenario rules (`forecast_with_joint_samples`) with bounded

@@ -303,6 +303,7 @@ const EconomyPopoutUI = (() => {
         estimates: { items: [], source: 'none' },
         forecast: { item: null },
         unified: { available: false, teams: [], round: null },
+        forecastScoreboard: { available: false, source: 'none', teams: [], round: null },
         context: { notes: [] },
         state: { state: 'loading', title: 'Connecting…', detail: '' }
       };
@@ -454,6 +455,75 @@ const EconomyPopoutUI = (() => {
     );
   }
 
+  function renderForecastScoreboard(scoreboard) {
+    if (!scoreboard?.available || !scoreboard.teams?.length) return null;
+    return el(
+      'section',
+      {
+        class: 'pop-card pop-unified pop-forecast-scoreboard',
+        'data-econ-popout-decision': 'forecast-scoreboard'
+      },
+      el(
+        'h2',
+        {},
+        'Projected scoreboard',
+        el(
+          'span',
+          { class: 'pop-chip' },
+          scoreboard.round !== null && scoreboard.round !== undefined ? `R${scoreboard.round}` : 'Next round'
+        )
+      ),
+      ...scoreboard.teams.map(team => {
+        const rows = (team.players || []).map(player =>
+          el(
+            'div',
+            { class: `pop-unified-row${player.identified ? '' : ' is-unresolved'}` },
+            el('b', {}, player.label),
+            el(
+              'span',
+              {},
+              `${player.money?.hasRange ? player.money.rangeText : player.money?.valueText || 'Unknown'} next cash · ${
+                player.equip?.hasRange ? player.equip.rangeText : player.equip?.valueText || 'Unknown'
+              } next gear`
+            ),
+            el(
+              'span',
+              { class: `pop-chip tone-${player.tone}` },
+              player.readiness +
+                (player.tag?.percent !== null && player.tag?.percent !== undefined ? ` ${Math.round(player.tag.percent)}%` : '')
+            ),
+            el(
+              'span',
+              { class: 'pop-note' },
+              `${player.confidenceLabel}${player.identified ? '' : ` · ${player.identityLabel || 'Provisional identity'}`}`
+            )
+          )
+        );
+        return el(
+          'div',
+          { class: 'pop-unified-team' },
+          el(
+            'div',
+            { class: 'pop-unified-head' },
+            el('b', {}, team.relation),
+            el('span', { class: `pop-chip tone-${team.tone}` }, team.readiness),
+            el('span', { class: 'pop-chip' }, `${team.knownPlayers}/${team.rosterSize || team.knownPlayers + team.unknownSlots} known`),
+            team.winProbabilityText ? el('span', { class: 'pop-chip' }, team.winProbabilityText) : null
+          ),
+          ...rows,
+          team.unknownSlots > 0
+            ? el(
+                'div',
+                { class: 'pop-unified-row is-unknown-slot' },
+                el('b', {}, `Unknown slots (${team.unknownSlots})`),
+                el('span', {}, 'Included in team total')
+              )
+            : null
+        );
+      })
+    );
+  }
+
   function renderCompanionBody(view) {
     if (view.state.state !== 'ready' || !view.match) {
       return [
@@ -485,6 +555,8 @@ const EconomyPopoutUI = (() => {
     children.push(renderDecisionCard('own', view.own));
     const unifiedNode = renderUnifiedScoreboard(view.unified);
     if (unifiedNode) children.push(unifiedNode);
+    const forecastScoreboardNode = renderForecastScoreboard(view.forecastScoreboard);
+    if (forecastScoreboardNode) children.push(forecastScoreboardNode);
     if (view.own.donations?.length || view.own.secondDropNote) {
       children.push(
         el(

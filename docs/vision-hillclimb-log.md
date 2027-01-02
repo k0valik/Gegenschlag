@@ -853,6 +853,13 @@ calibration/evaluation run.
   player 0.806/0.898/0.803/0.962, conflicts 421->89. Remaining gaps remain prior/calibration
   issues (residual `roster_kda` high-cash bias, oracle pre/spent bias/undercoverage, stale team
   buy-tag evidence) rather than sampler/coherence bugs.
+- 2027-01-02: projected next-round scoreboard UI wired to the horizon-1 joint-sample forecast:
+  companion renders `Next-round estimated scoreboard` and compact popout renders
+  `Projected scoreboard` from expected forecast branches, showing per-team next cash/gear/spend/
+  readiness/win probability and per-player rows (next cash/gear bands, buy outlook/tag with
+  probability where available, confidence/identity), while unknown roster slots stay explicitly
+  noted as included in team totals with no fabricated player rows. Shared shaping lives in
+  `economy-shape-companion.js`; targeted renderer/popout tests added (37 passing).
 - 2027-01-02: ADR-010 horizon-1 joint-sample forecast propagation implemented: joint posterior
   exposes weighted roster samples (`assemble_unified_posterior_with_samples` /
   `JointPosteriorSample`); `unified/forecast.rs` converts them to exact current sample estimates

@@ -2532,6 +2532,93 @@ function sampleUnifiedEstimate({ side = 'T', posture = 'has_to_force' } = {}) {
   };
 }
 
+function sampleTeamForecast({ side = 'T', targetRound = 6, label = 'You', identified = true } = {}) {
+  const metric = (point, low, high) => ({
+    point,
+    low,
+    high,
+    source: 'inferred',
+    confidence: 'low',
+    basis: 'calibrated_prior',
+    assumptions: []
+  });
+  return {
+    subject: { kind: 'team', side },
+    resolved: { kind: 'team', side },
+    fromRound: targetRound - 1,
+    targetRound,
+    horizon: 1,
+    branches: [],
+    expected: {
+      scenario: {
+        label: 'expected',
+        probability: 1,
+        winner: null,
+        planted: null,
+        defused: null,
+        exploded: null,
+        basis: 'calibrated_prior',
+        assumptions: []
+      },
+      targetRound,
+      metrics: {
+        nextRoundPreBuyMoney: metric(4200, 3600, 4800),
+        nextRoundPostBuyMoney: metric(1200, 700, 1700),
+        nextRoundSpent: metric(3000, 2400, 3600),
+        nextRoundEquipValue: metric(4200, 3300, 5100)
+      },
+      tags: {
+        teamBuyTag: {
+          point: 'full',
+          distribution: { full: 0.85, half: 0.1, force: 0.03, eco: 0.02 },
+          source: 'inferred',
+          confidence: 'low',
+          basis: 'calibrated_prior',
+          assumptions: []
+        }
+      },
+      players: [
+        {
+          playerId: side === 'T' ? '76561198000000001' : '76561198000000002',
+          name: label,
+          side,
+          slot: 0,
+          identified,
+          metrics: {
+            nextRoundPreBuyMoney: metric(4200, 3600, 4800),
+            nextRoundPostBuyMoney: metric(1200, 700, 1700),
+            nextRoundSpent: metric(3000, 2400, 3600),
+            nextRoundEquipValue: metric(4200, 3300, 5100)
+          },
+          tags: {
+            playerBuyTag: {
+              point: 'full',
+              distribution: { full: 0.9, half: 0.1 },
+              source: 'inferred',
+              confidence: 'low',
+              basis: 'calibrated_prior',
+              assumptions: []
+            }
+          },
+          source: 'inferred',
+          confidence: 'low',
+          basis: 'calibrated_prior',
+          assumptions: [],
+          unknowns: []
+        }
+      ],
+      source: 'inferred',
+      confidence: 'low',
+      basis: 'calibrated_prior',
+      assumptions: []
+    },
+    assumptions: ['forecast propagated 32 weighted joint posterior sample(s) through deterministic scenario rules'],
+    source: 'inferred',
+    confidence: 'low',
+    basis: 'calibrated_prior'
+  };
+}
+
 function foundationSnapshot(extra = {}) {
   return {
     ...sampleSnapshot(),
@@ -2668,6 +2755,43 @@ test('EconomyShape shapes slice 5 foundation estimates/forecasts/observations/ad
   assert.equal(unifiedView.unified.teams[0].players[1].money.rangeText, '$500 – $2,500');
   assert.equal(unifiedView.unified.teams[0].unknownSlots, 3);
   assert.equal(unifiedView.unified.teams[0].hasUnknownSlots, true);
+
+  const forecastBoardSnapshot = foundationSnapshot({
+    economyForecasts: [
+      sampleTeamForecast({ side: 'T', targetRound: 6 }),
+      sampleTeamForecast({ side: 'CT', targetRound: 6, label: 'Provisional CT', identified: false })
+    ]
+  });
+  const forecastBoardShaped = EconomyShape.shapeSnapshot(forecastBoardSnapshot, { now: NOW });
+  const forecastBoardView = EconomyShape.buildCompanionView({
+    shaped: forecastBoardShaped,
+    status: foundationStatus(),
+    plan: planTwoDrop,
+    now: NOW
+  });
+  assert.equal(forecastBoardView.forecastScoreboard.available, true);
+  assert.equal(forecastBoardView.forecastScoreboard.source, 'snapshot');
+  assert.equal(forecastBoardView.forecastScoreboard.round, 6);
+  assert.equal(forecastBoardView.forecastScoreboard.teams.length, 2);
+  const ownForecastTeam = forecastBoardView.forecastScoreboard.teams[0];
+  assert.equal(ownForecastTeam.side, 'T');
+  assert.equal(ownForecastTeam.relation, 'Own team');
+  assert.equal(ownForecastTeam.targetRound, 6);
+  assert.equal(ownForecastTeam.readiness, 'Full buy');
+  assert.equal(ownForecastTeam.money.point, 1200);
+  assert.equal(ownForecastTeam.equip.point, 4200);
+  assert.equal(ownForecastTeam.players.length, 1);
+  assert.equal(ownForecastTeam.players[0].label, 'You');
+  assert.equal(ownForecastTeam.players[0].money.point, 1200);
+  assert.equal(ownForecastTeam.players[0].equip.point, 4200);
+  assert.equal(ownForecastTeam.players[0].readiness, 'Full buy');
+  assert.equal(ownForecastTeam.players[0].tag.percent, 90);
+  assert.equal(ownForecastTeam.unknownSlots, 3);
+  assert.equal(ownForecastTeam.hasUnknownSlots, true);
+  const enemyForecastTeam = forecastBoardView.forecastScoreboard.teams[1];
+  assert.equal(enemyForecastTeam.relation, 'Enemy team');
+  assert.equal(enemyForecastTeam.players[0].identified, false);
+  assert.equal(enemyForecastTeam.players[0].identityLabel, 'Provisional identity');
 
   const strategy = EconomyShape.shapeStrategyResult(slice5Strategy);
   assert.equal(strategy.defaultEstimator, 'generic-rules');
@@ -3177,6 +3301,79 @@ test('economy-live compact pop-out surfaces calibrated forecast metadata without
     'Default scenario probabilities are speculative'
   ]) {
     assert.equal(text.includes(omitted), false, `compact popout omits scenario dump "${omitted}"`);
+  }
+});
+
+test('economy-live renders next-round projected scoreboard with per-player forecast rows and team summaries', async () => {
+  const snapshot = foundationSnapshot({
+    economyForecasts: [
+      sampleTeamForecast({ side: 'T', targetRound: 6 }),
+      sampleTeamForecast({ side: 'CT', targetRound: 6, label: 'Provisional CT', identified: false })
+    ]
+  });
+  const api = {
+    economyLiveStatus: async () => foundationStatus(),
+    economyLiveStart: async () => foundationStatus(),
+    economyLiveGetState: async () => snapshot,
+    economyLiveManualGet: async () => ({ overrides: {}, snapshot }),
+    economyLiveSessionList: async () => ({ sessions: [] }),
+    economyLivePopoutState: async () => ({ open: false, alwaysOnTop: true, bounds: null }),
+    economyLiveForecast: async () => slice5Forecast,
+    economyLiveEstimate: async () => slice5Estimate,
+    economyLiveVisionStatus: async () => ({ available: false, provider: 'stub', capabilities: [] })
+  };
+  const { live } = loadLiveApi({ api });
+  live.handleUpdate({ type: 'snapshot', status: foundationStatus(), snapshot });
+  live.activate();
+  await flushAsync(8);
+  const text = treeText(live.view());
+  for (const expected of [
+    'Next-round estimated scoreboard',
+    'Projected bands',
+    'R6',
+    'Full buy',
+    '$1,200',
+    '$4,200',
+    'Unknown roster slots (3)',
+    'Provisional identity'
+  ]) {
+    assert.ok(text.includes(expected), `projected scoreboard contains "${expected}"`);
+  }
+});
+
+test('economy-live compact pop-out shows projected scoreboard forecast rows and team summaries', async () => {
+  const snapshot = foundationSnapshot({
+    economyForecasts: [
+      sampleTeamForecast({ side: 'T', targetRound: 6 }),
+      sampleTeamForecast({ side: 'CT', targetRound: 6, label: 'Provisional CT', identified: false })
+    ]
+  });
+  const api = {
+    status: async () => foundationStatus(),
+    start: async () => foundationStatus(),
+    getState: async () => snapshot,
+    popoutState: async () => ({ open: true, alwaysOnTop: true, bounds: null }),
+    onUpdate: () => {},
+    onPopoutState: () => {}
+  };
+  const { ui, text: currentText } = loadPopoutUi({ api });
+  ui.init();
+  await flushAsync(8);
+  const text = currentText();
+  for (const expected of [
+    'Projected scoreboard',
+    'R6',
+    'You',
+    'Full buy',
+    'next cash',
+    '$700 – $1,700',
+    'next gear',
+    '$3,300 – $5,100',
+    'Unknown slots (3)',
+    'Included in team total',
+    'Provisional CT'
+  ]) {
+    assert.ok(text.includes(expected), `projected popout contains "${expected}"`);
   }
 });
 

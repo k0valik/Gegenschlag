@@ -540,6 +540,124 @@ const EconomyLiveSections = (() => {
       );
     }
 
+    function forecastScoreboardCard(view) {
+      const scoreboard = view?.forecastScoreboard || null;
+      if (!scoreboard?.available || !scoreboard.teams?.length) return null;
+      const teams = scoreboard.teams.map(team => {
+        const postureChip = h('span', { class: `econ-meta-chip tone-${team.tone}` }, team.readiness);
+        const summaryChips = [
+          h(
+            'span',
+            { class: 'econ-meta-chip' },
+            `Next cash ${team.money?.hasRange ? team.money.rangeText : team.money?.valueText || 'Unknown'}`
+          ),
+          h(
+            'span',
+            { class: 'econ-meta-chip' },
+            `Next gear ${team.equip?.hasRange ? team.equip.rangeText : team.equip?.valueText || 'Unknown'}`
+          ),
+          team.spend?.point !== null && team.spend?.point !== undefined
+            ? h('span', { class: 'econ-meta-chip' }, `Spend ${team.spend.hasRange ? team.spend.rangeText : team.spend.valueText}`)
+            : null,
+          h('span', { class: 'econ-meta-chip' }, `${team.knownPlayers}/${team.rosterSize || team.knownPlayers + team.unknownSlots} known`),
+          team.winProbabilityText ? h('span', { class: 'econ-meta-chip' }, team.winProbabilityText) : null
+        ].filter(Boolean);
+        const headRow = h(
+          'div',
+          { class: 'econ-unified-row econ-unified-head-row' },
+          h('span', {}, 'Player'),
+          h('span', {}, 'Next cash'),
+          h('span', {}, 'Next gear'),
+          h('span', {}, 'Buy outlook'),
+          h('span', {}, 'Confidence')
+        );
+        const rows = team.players.map(player => {
+          const outlook =
+            player.readiness +
+            (player.tag?.percent !== null && player.tag?.percent !== undefined ? ` ${Math.round(player.tag.percent)}%` : '');
+          return h(
+            'div',
+            {
+              class: `econ-unified-row${player.identified ? '' : ' is-unresolved'}`,
+              'data-econ-forecast-player': player.key
+            },
+            h(
+              'span',
+              { class: 'econ-unified-player' },
+              h('b', {}, player.label),
+              player.identified ? null : h('span', { class: 'econ-meta-chip tone-warn' }, player.identityLabel || 'Provisional identity'),
+              player.slot !== null && player.slot !== undefined ? h('span', { class: 'hint' }, `slot ${player.slot}`) : null
+            ),
+            h('span', {}, player.money?.hasRange ? player.money.rangeText : player.money?.valueText || 'Unknown'),
+            h('span', {}, player.equip?.hasRange ? player.equip.rangeText : player.equip?.valueText || 'Unknown'),
+            h('span', { class: `tone-${player.tone}` }, outlook),
+            h('span', {}, player.confidenceLabel)
+          );
+        });
+        const unknownRow =
+          team.unknownSlots > 0
+            ? h(
+                'div',
+                {
+                  class: 'econ-unified-row is-unknown-slot',
+                  'data-econ-forecast-unknown': String(team.unknownSlots)
+                },
+                h(
+                  'span',
+                  { class: 'econ-unified-player' },
+                  h('b', {}, `Unknown roster slot${team.unknownSlots === 1 ? '' : 's'} (${team.unknownSlots})`)
+                ),
+                h('span', {}, 'In team total'),
+                h('span', {}, 'In team total'),
+                h('span', { class: 'tone-muted' }, 'Unknown'),
+                h('span', {}, 'Unknown')
+              )
+            : null;
+        return h(
+          'div',
+          {
+            class: 'econ-unified-team',
+            'data-econ-forecast-team': team.side || team.relation
+          },
+          h(
+            'div',
+            { class: 'econ-unified-team-head' },
+            h('div', {}, h('b', {}, team.relation), h('span', { class: 'econ-session-meta' }, team.sideLabel), postureChip),
+            h('div', { class: 'econ-decision-meta' }, ...summaryChips)
+          ),
+          h('div', { class: 'econ-unified-table' }, headRow, ...rows, unknownRow),
+          team.hasUnknownSlots
+            ? h(
+                'div',
+                { class: 'hint' },
+                'Unknown roster slots remain in the team forecast total; no individual forecast rows are invented for them.'
+              )
+            : null,
+          team.notes?.length ? h('div', { class: 'hint' }, team.notes[0]) : null
+        );
+      });
+      return h(
+        'section',
+        {
+          class: 'card econ-card econ-unified-card econ-forecast-scoreboard-card',
+          'data-econ-companion': 'forecast-scoreboard'
+        },
+        h(
+          'div',
+          { class: 'econ-card-head' },
+          h('h3', {}, 'Next-round estimated scoreboard'),
+          h('span', { class: 'econ-meta-chip' }, 'Projected bands'),
+          pickNumberOrNull(scoreboard.round) !== null ? h('span', { class: 'econ-meta-chip' }, `R${scoreboard.round}`) : null
+        ),
+        h(
+          'div',
+          { class: 'hint' },
+          'Next-round player and team bands propagated from the joint posterior through scenario rules. Projections remain provisional bands, not exact balances.'
+        ),
+        ...teams
+      );
+    }
+
     function pickNumberOrNull(value) {
       return value === null || value === undefined || value === '' ? null : Number.isFinite(Number(value)) ? Number(value) : null;
     }
@@ -1575,6 +1693,7 @@ const EconomyLiveSections = (() => {
         estimates: { items: [], source: 'none' },
         forecast: { item: null },
         unified: { available: false, teams: [], round: null },
+        forecastScoreboard: { available: false, source: 'none', teams: [], round: null },
         context: { notes: [] },
         statusPills: [],
         state: { state: 'loading', title: 'Connecting to the Economy sidecar…', detail: '' }
@@ -1591,6 +1710,7 @@ const EconomyLiveSections = (() => {
           : null,
         companionHero(st, viewCompanion),
         viewCompanion.state?.state === 'ready' && viewCompanion.match ? unifiedScoreboardCard(viewCompanion) : null,
+        viewCompanion.state?.state === 'ready' && viewCompanion.match ? forecastScoreboardCard(viewCompanion) : null,
         viewCompanion.state?.state === 'ready' && viewCompanion.match
           ? h(
               'div',

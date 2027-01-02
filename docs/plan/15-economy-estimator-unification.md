@@ -576,7 +576,10 @@ default rollout.
   horizon > 1. Live foundation and `economyRuntime::forecastSubjects` wire paired side samples for
   team/player subjects. Tests cover determinism, causal future-history invariance, team↔player
   forecast point coherence, preserved dispersion, unobserved-outcome branch aggregation, horizon
-  fallback and runtime integration.
+  fallback and runtime integration. Companion and compact popout now render a projected next-round
+  scoreboard (`Next-round estimated scoreboard` / `Projected scoreboard`): per-player next cash/
+  gear/buy-outlook/confidence rows plus per-team next cash/gear/spend/readiness/win-probability
+  summaries, with explicit unknown-slot inclusion in team totals and no fabricated unknown rows.
 - **Lightweight semantic review harness (narrow corpus, no training):** `--review-out <dir>` streams
   `rounds.jsonl` (one record per demo/round/side/regime with consolidated team+player estimates
   side-by-side demo truth, deltas/band coverage, identity/roster status, round context and compact

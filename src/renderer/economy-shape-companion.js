@@ -660,6 +660,143 @@ const EconomyShapeCompanion = (() => {
     };
   }
 
+  function topForecastBuyTag(tags, preferredKey = '') {
+    const list = Array.isArray(tags) ? tags : [];
+    const entry =
+      (preferredKey && list.find(item => item && item.key === preferredKey)) ||
+      list.find(item => item && (item.key === 'teamBuyTag' || item.key === 'playerBuyTag')) ||
+      null;
+    const top = entry?.distribution?.[0] || null;
+    const raw = cleanString(top?.tag ?? top?.key ?? entry?.point, 32);
+    const percent = pickNumber(top?.percent);
+    if (!raw) {
+      return { raw: '', kind: '', label: 'Unknown', tone: 'muted', percent: null };
+    }
+    const kind = normalizePlanKind(raw);
+    if (!kind) {
+      return {
+        raw,
+        kind: '',
+        label: raw.replace(/_/g, ' '),
+        tone: 'muted',
+        percent
+      };
+    }
+    const meta = planKindMeta(kind);
+    return { raw, kind, label: meta.label, tone: meta.tone, percent };
+  }
+
+  function shapeForecastPlayerRow(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const side = normalizeSide(raw.side);
+    const metrics = Array.isArray(raw.metrics) ? raw.metrics : [];
+    const label = cleanString(raw.label, 80) || cleanString(raw.name, 80) || cleanString(raw.playerId, 80) || 'Player';
+    const tag = topForecastBuyTag(raw.tags, 'playerBuyTag');
+    return {
+      key: cleanString(raw.playerId, 80) || cleanString(raw.name, 80) || `${side || 'player'}:${raw.slot ?? label}`,
+      slot: pickNumber(raw.slot),
+      playerId: cleanString(raw.playerId, 80),
+      name: cleanString(raw.name, 80),
+      label,
+      side,
+      identified: raw.identified === true,
+      identityLabel: raw.identified === true ? 'Identified' : 'Provisional identity',
+      money: metricDisplay(metrics, ['nextRoundPostBuyMoney', 'nextRoundPreBuyMoney', 'nextPreBuyMoney', 'postBuyMoney', 'preBuyMoney']),
+      preBuy: metricDisplay(metrics, ['nextRoundPreBuyMoney', 'nextPreBuyMoney', 'preBuyMoney']),
+      equip: metricDisplay(metrics, ['nextRoundEquipValue', 'equipValue']),
+      spend: metricDisplay(metrics, ['nextRoundSpent', 'spent']),
+      tag,
+      readiness: tag.label,
+      tone: tag.tone,
+      sourceLabel: cleanString(raw.info?.sourceLabel, 24) || sourceLabel(raw.source),
+      confidenceLabel: cleanString(raw.info?.confidenceLabel, 24) || confidenceLabel(raw.confidence),
+      unknowns: Array.isArray(raw.unknowns) ? raw.unknowns : [],
+      assumptions: normalizeAssumptions(raw.assumptions, 6),
+      metrics
+    };
+  }
+
+  function shapeForecastTeam(forecast, matchSide, currentTeam = null) {
+    if (!forecast || typeof forecast !== 'object') return null;
+    const side = normalizeSide(forecast.side ?? forecast.resolved?.side);
+    const relation = matchSide && side ? (side === matchSide ? 'Own team' : 'Enemy team') : side ? `Team ${side}` : 'Team';
+    const branch =
+      forecast.expected ||
+      (Array.isArray(forecast.branches)
+        ? forecast.branches.find(item => item && Array.isArray(item.metrics) && item.metrics.length) || forecast.branches[0]
+        : null);
+    if (!branch) return null;
+    const metrics = Array.isArray(branch.metrics) ? branch.metrics : [];
+    const tag = topForecastBuyTag(branch.tags, 'teamBuyTag');
+    const players = (Array.isArray(branch.players) ? branch.players : []).map(shapeForecastPlayerRow).filter(Boolean);
+    const summary = shapeForecastSummary(forecast) || {};
+    const unknownSlots = pickNumber(currentTeam?.unknownSlots) ?? 0;
+    const knownPlayers = pickNumber(currentTeam?.knownPlayers) ?? players.length;
+    const rosterSize = pickNumber(currentTeam?.rosterSize) ?? Math.max(knownPlayers, players.length + unknownSlots);
+    return {
+      side,
+      relation,
+      sideLabel: side ? `Team ${side}` : 'Team',
+      fromRound: pickNumber(forecast.fromRound),
+      targetRound: pickNumber(forecast.targetRound) ?? pickNumber(branch.targetRound),
+      horizon: pickNumber(forecast.horizon) ?? 1,
+      readiness: tag.label,
+      tone: tag.tone,
+      tag,
+      money: metricDisplay(metrics, ['nextRoundPostBuyMoney', 'nextRoundPreBuyMoney']),
+      preBuy: metricDisplay(metrics, ['nextRoundPreBuyMoney', 'nextPreBuyMoney']),
+      equip: metricDisplay(metrics, ['nextRoundEquipValue']),
+      spend: metricDisplay(metrics, ['nextRoundSpent']),
+      winProbabilityText: summary.winProbabilityText || '',
+      basisLabel: summary.basisLabel || cleanString(forecast.basisLabel, 40) || 'Forecast',
+      confidenceLabel: summary.confidenceLabel || confidenceLabel(forecast.confidence),
+      outcomeModelVersion: summary.outcomeModelVersion || cleanString(forecast.outcomeModelVersion, 80),
+      isSpeculative: summary.isSpeculative === true || forecast.isSpeculative === true,
+      players,
+      unknownSlots,
+      knownPlayers,
+      rosterSize,
+      hasUnknownSlots: unknownSlots > 0,
+      notes: normalizeAssumptions(forecast.assumptions, 3),
+      assumptions: normalizeAssumptions(forecast.assumptions, 8)
+    };
+  }
+
+  function shapeForecastScoreboard(shaped, foundation, matchSide, unified = null) {
+    const live = foundation?.forecastResult?.forecasts;
+    const snapshot = shaped?.economyForecasts;
+    const source = Array.isArray(live) && live.length ? 'live' : Array.isArray(snapshot) && snapshot.length ? 'snapshot' : 'none';
+    const list = source === 'live' ? live : source === 'snapshot' ? snapshot : [];
+    const teamForecasts = list.filter(forecast => {
+      const kind = forecast?.subjectKind ?? forecast?.subject?.kind;
+      const resolvedKind = forecast?.resolved?.kind;
+      return kind === 'team' || kind === 'ownTeam' || kind === 'enemyTeam' || resolvedKind === 'team';
+    });
+    const bySide = new Map();
+    for (const forecast of teamForecasts) {
+      const side = normalizeSide(forecast.side ?? forecast.resolved?.side);
+      if (!side || bySide.has(side)) continue;
+      bySide.set(side, forecast);
+    }
+    const currentTeams = Array.isArray(unified?.teams) ? unified.teams : [];
+    const teams = [];
+    for (const [side, forecast] of bySide.entries()) {
+      const currentTeam = currentTeams.find(team => team.side === side) || null;
+      const team = shapeForecastTeam(forecast, matchSide, currentTeam);
+      if (team) teams.push(team);
+    }
+    teams.sort((a, b) => {
+      const rank = team => (matchSide && team.side === matchSide ? 0 : 1);
+      return rank(a) - rank(b) || String(a.side).localeCompare(String(b.side));
+    });
+    return {
+      available: teams.length > 0,
+      source,
+      teams,
+      round: pickNumber(teams[0]?.targetRound)
+    };
+  }
+
   function enemyCategoryFromTag(value) {
     const raw = cleanString(value, 32).toLowerCase();
     if (!raw || raw === 'unknown') return '';
@@ -1427,6 +1564,7 @@ const EconomyShapeCompanion = (() => {
     const estimates = shapeEstimatesCollection(shaped, input.foundation);
     const forecast = shapeForecastCollection(shaped, input.foundation);
     const unified = shapeUnifiedScoreboard(shaped);
+    const forecastScoreboard = shapeForecastScoreboard(shaped, input.foundation, normalizeSide(shaped?.match?.side), unified);
     const context = deriveContext(shaped, plan, own, enemy, planState);
     const state = deriveViewState({ status, shaped, planState });
     return {
@@ -1442,6 +1580,7 @@ const EconomyShapeCompanion = (() => {
       estimates,
       forecast,
       unified,
+      forecastScoreboard,
       context,
       state,
       updatedAt: now
@@ -1615,6 +1754,10 @@ const EconomyShapeCompanion = (() => {
     shapeUnifiedScoreboard,
     shapeUnifiedTeam,
     shapeUnifiedPlayerRow,
+    shapeForecastScoreboard,
+    shapeForecastTeam,
+    shapeForecastPlayerRow,
+    topForecastBuyTag,
     deriveEnemyPotentialBuy,
     liveSignature,
     createRefreshScheduler,
