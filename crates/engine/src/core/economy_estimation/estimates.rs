@@ -218,8 +218,11 @@ impl WeightedSamples {
         let point = self.mean();
         let q_low = self.quantile(low_q);
         let q_high = self.quantile(high_q);
-        let low = (point - inflation * (point - q_low)).max(0.0);
-        let high = (point + inflation * (q_high - point)).max(low);
+        // Quantiles of a skewed/discrete weighted sample can both sit on one
+        // side of the mean (e.g. mostly-zero spend with a positive tail).
+        // The point estimate must always remain inside the reported band.
+        let low = (point - inflation * (point - q_low)).max(0.0).min(point);
+        let high = (point + inflation * (q_high - point)).max(point).max(low);
         let mut estimate = NumericEstimate::new(
             Some(point),
             Some(low),
@@ -1071,6 +1074,29 @@ mod tests {
         samples.push(f64::NAN, 1.0);
         samples.push(150.0, 0.0);
         assert_eq!(samples.len(), 3);
+    }
+
+    #[test]
+    fn skewed_weighted_quantiles_keep_point_inside_band() {
+        let mut samples = WeightedSamples::new();
+        for _ in 0..9 {
+            samples.push(0.0, 1.0);
+        }
+        samples.push(100.0, 1.0);
+        let estimate = samples.to_numeric_estimate(
+            0.1,
+            0.9,
+            1.0,
+            Source::Inferred,
+            Confidence::Low,
+            EstimateBasis::CalibratedPrior,
+        );
+        assert_eq!(estimate.point_i32(), Some(10));
+        let low = estimate.low.unwrap();
+        let high = estimate.high.unwrap();
+        assert!(low <= estimate.point.unwrap() && estimate.point.unwrap() <= high);
+        assert!(low >= 0.0);
+        assert!(high >= 10.0);
     }
 
     #[test]

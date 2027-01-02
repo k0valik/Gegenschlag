@@ -20,7 +20,7 @@ use super::assembler::{
     assemble_unified_baseline_with_evidence, unknown_posture_for, UnifiedAssembleInput,
 };
 use super::band::{derive_posture_from_samples, derive_subject_posture, PosturePolicy};
-use super::coherence::{is_player_additive_metric, summarize_metrics_provenance};
+use super::coherence::{is_player_additive_metric, sanitize_metrics, summarize_metrics_provenance};
 use super::contract::{
     PostureBand, UnifiedAssemblerConfig, UnifiedConflict, UnifiedCoverage, UnifiedDiagnostics,
     UnifiedEconomyEstimate, UnifiedPlayerRow, UnifiedTeamSummary, UnifiedVersions,
@@ -45,7 +45,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Version of the deterministic joint posterior implementation.
-pub const UNIFIED_JOINT_VERSION: &str = "unified-economy-joint-2026.01.1";
+pub const UNIFIED_JOINT_VERSION: &str = "unified-economy-joint-2026.01.2";
 /// Method label emitted by the joint posterior assembler.
 pub const UNIFIED_JOINT_METHOD: &str = "deterministic_joint_particle_posterior";
 /// Default deterministic seed base for joint posterior sampling.
@@ -669,6 +669,78 @@ fn plan_brackets(
     plan
 }
 
+/// Re-apply the exact half/OT start-money rule after generic metric
+/// projection so a random prior post-buy value above the rule start cannot
+/// lift pre-buy cash off the rule value; clamp post to the start and derive
+/// spent coherently.
+fn enforce_half_start_slot_pre(
+    metrics: &mut BTreeMap<String, f64>,
+    half_start: Option<i32>,
+    cap: f64,
+) {
+    let Some(start) = half_start else {
+        return;
+    };
+    let start = f64::from(start).clamp(0.0, cap);
+    if !metrics.contains_key(METRIC_PRE_BUY_MONEY) {
+        return;
+    }
+    metrics.insert(METRIC_PRE_BUY_MONEY.to_string(), start);
+    if let Some(post) = metrics.get_mut(METRIC_POST_BUY_MONEY) {
+        *post = (*post).clamp(0.0, start);
+        let spent = (start - *post).clamp(0.0, cap);
+        metrics.insert(METRIC_SPENT.to_string(), spent);
+    } else if metrics.contains_key(METRIC_SPENT) {
+        let spent = metrics[METRIC_SPENT].clamp(0.0, start);
+        metrics.insert(METRIC_SPENT.to_string(), spent);
+        metrics.insert(METRIC_POST_BUY_MONEY.to_string(), (start - spent).max(0.0));
+    }
+}
+
+/// Sample one slot metric inside its prior band centered on the expert point
+/// instead of uniformly over the whole conservative envelope. Wide asymmetric
+/// envelopes (e.g. `point=1500`, band `[0, 11000]`) otherwise inflate every
+/// independent player mean toward the band midpoint and wildly bias the joint
+/// team sum away from the expert prior point. The two-sided piecewise uniform
+/// keeps the expected value at the point when feasible while retaining tail
+/// support; near-boundary points use a bounded skewed tail.
+fn sample_metric_within_band(metric: &NumericEstimate, cap: f64, rng: &mut Rng) -> Option<f64> {
+    let (low, high) = metric_range(metric)?;
+    let low = low.clamp(0.0, cap);
+    let high = high.clamp(low, cap);
+    if high - low <= 1.0e-9 {
+        return Some(low);
+    }
+    let width = high - low;
+    let center = finite(metric.point)
+        .or_else(|| finite(metric.median))
+        .unwrap_or((low + high) * 0.5)
+        .clamp(low, high);
+    let left = center - low;
+    let right = high - center;
+    if left <= 1.0e-9 && right <= 1.0e-9 {
+        return Some(low);
+    }
+    if left <= 1.0e-9 {
+        // Point at/near the lower bound: concentrate mass near low with a
+        // bounded positive tail so the band still exposes uncertainty.
+        return Some(low + width * rng.next_f64().powi(3));
+    }
+    if right <= 1.0e-9 {
+        // Point at/near the upper bound: symmetric bounded lower tail.
+        return Some(high - width * rng.next_f64().powi(3));
+    }
+    let total = left + right;
+    // Choose the uniforms so the expected value equals the prior point:
+    // P(left)*(low+center)/2 + P(right)*(center+high)/2 = center.
+    let p_left = (right / total).clamp(0.1, 0.9);
+    if rng.next_f64() < p_left {
+        Some(low + rng.next_f64() * left)
+    } else {
+        Some(center + rng.next_f64() * right)
+    }
+}
+
 fn build_slot_states(
     templates: &[SlotTemplate],
     baseline: &UnifiedEconomyEstimate,
@@ -692,14 +764,10 @@ fn build_slot_states(
                     metrics.insert(key.clone(), f64::from(half_start.unwrap_or(0)));
                     continue;
                 }
-                let range = template
-                    .metrics
-                    .get(key)
-                    .and_then(exact_or_band_range)
-                    .map(|(low, high)| (low.clamp(0.0, cap), high.clamp(0.0, cap)));
-                if let Some((low, high)) = range {
-                    let value = rng.uniform(low, high).clamp(0.0, cap);
-                    metrics.insert(key.clone(), value);
+                if let Some(metric) = template.metrics.get(key) {
+                    if let Some(value) = sample_metric_within_band(metric, cap, rng) {
+                        metrics.insert(key.clone(), value);
+                    }
                 }
             }
         } else if half_start.is_some() {
@@ -751,6 +819,12 @@ fn build_slot_states(
                 .metrics
                 .insert(key.clone(), split.get(offset).copied().unwrap_or(0.0));
         }
+    }
+    // Unknown-slot metric totals are split independently per key above;
+    // restore per-slot cash/spend coherence after all keys exist.
+    for state in states.iter_mut() {
+        constraints::project_player_metrics(&mut state.metrics, cap);
+        enforce_half_start_slot_pre(&mut state.metrics, half_start, cap);
     }
     let _ = (baseline, cap);
     states
@@ -1498,6 +1572,13 @@ pub fn assemble_unified_posterior(
             half_start,
             cap,
         );
+        // Exact team-prior projections can adjust one metric independently;
+        // re-establish per-slot `pre = post + spent`/cap coherence before
+        // weighting and deriving team sums.
+        for slot in slots.iter_mut() {
+            constraints::project_player_metrics(&mut slot.metrics, cap);
+            enforce_half_start_slot_pre(&mut slot.metrics, half_start, cap);
+        }
         let mut sample = JointSample {
             slots,
             log_weight: 0.0,
@@ -1587,6 +1668,16 @@ pub fn assemble_unified_posterior(
             bracket_plan.death_slots.contains(&index),
         );
         rows.push(row);
+    }
+    for (index, row) in rows.iter_mut().enumerate() {
+        sanitize_metrics(
+            &mut row.metrics,
+            &format!("players[{index}]"),
+            1,
+            input.rules,
+            &mut conflicts,
+            &mut constraints_applied,
+        );
     }
 
     // Team posterior metrics: only keys defined for every slot in every sample
@@ -1679,6 +1770,14 @@ pub fn assemble_unified_posterior(
             unknown_slot_metrics.insert(key.clone(), metric);
         }
     }
+    sanitize_metrics(
+        &mut team_metrics,
+        "team",
+        roster_size,
+        input.rules,
+        &mut conflicts,
+        &mut constraints_applied,
+    );
 
     let tags = baseline.team.tags.clone();
     let team_posture = posture_from_slot_samples(

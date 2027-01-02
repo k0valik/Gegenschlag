@@ -813,3 +813,14 @@ calibration/evaluation run.
   scoreboard pixel detectors with optional `ReviewEvidence.visionPrepass` slot; no OCR/models/image
   decode triggered. Existing aggregate eval/calibration outputs unchanged; model-free self-test now
   9 checks including semantic review + vision prepass helpers.
+- 2027-01-02: economy review bugfixes after 30-game semantic tally (10 + 20 other top-level demos,
+  `roster_kda` + `scoreboard_money_oracle`): fixed skewed weighted-sample bands excluding the mean
+  point, applied coherence cap/band sanitization to joint posterior outputs, replaced uniform
+  prior-band joint sampling with point-centered bounded sampling (removed massive asymmetric-band
+  inflation; 10-game team preBuy MAE 5829->2875, player postBuy MAE 1259->774), and projected
+  latent unknown slots/team projections back into `pre=post+spent` coherence (20-game violation
+  records 4->0 while preserving exact half-start pre-buy). Bumped joint estimator version to
+  `unified-economy-joint-2026.01.2`; added regression tests. Remaining observed gaps: roster_kda
+  undercoverage/large late-round outliers (team pre/post coverage ~0.65-0.77), oracle
+  preBuy/spent still prior-limited (~$1.1k team MAE, low coverage), team buy-tag evidence not
+  updated from direct money/equip, and no real GSI/OBS/OCR archive replay yet.

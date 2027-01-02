@@ -242,6 +242,122 @@ fn full_roster_posterior_is_deterministic_and_team_sum_is_from_same_samples() {
 }
 
 #[test]
+fn skewed_wide_prior_bands_stay_centered_on_point_and_respect_caps() {
+    let rules = RuleTable::default();
+    let prices = PriceTable::default();
+    let skewed = |point: f64, low: f64, high: f64| {
+        NumericEstimate::new(
+            Some(point),
+            Some(low),
+            Some(high),
+            Source::Inferred,
+            Confidence::Low,
+            EstimateBasis::CalibratedPrior,
+        )
+    };
+    // Asymmetric envelope like a mixture of experts: low point with a wide
+    // upper tail. Uniform band sampling used to inflate every player mean far
+    // above the point; the joint point should stay near the sum of player
+    // points, bands should contain their points, and caps should hold.
+    let player_metrics = || {
+        BTreeMap::from([
+            (
+                METRIC_PRE_BUY_MONEY.to_string(),
+                skewed(3000.0, 1000.0, 16000.0),
+            ),
+            (
+                METRIC_POST_BUY_MONEY.to_string(),
+                skewed(1500.0, 0.0, 15000.0),
+            ),
+            (METRIC_SPENT.to_string(), skewed(1500.0, 0.0, 15000.0)),
+            (
+                METRIC_EQUIP_VALUE.to_string(),
+                skewed(2200.0, 400.0, 6000.0),
+            ),
+        ])
+    };
+    let team_metrics = BTreeMap::from([
+        (
+            METRIC_PRE_BUY_MONEY.to_string(),
+            skewed(15000.0, 9000.0, 60000.0),
+        ),
+        (
+            METRIC_POST_BUY_MONEY.to_string(),
+            skewed(7500.0, 500.0, 55000.0),
+        ),
+        (METRIC_SPENT.to_string(), skewed(7500.0, 500.0, 20000.0)),
+        (
+            METRIC_EQUIP_VALUE.to_string(),
+            skewed(14000.0, 4000.0, 25000.0),
+        ),
+    ]);
+    let team = make_team_estimate(
+        9,
+        Side::CT,
+        team_metrics,
+        vec![
+            ("p1", "alice", 0, player_metrics(), BTreeMap::new()),
+            ("p2", "bob", 1, player_metrics(), BTreeMap::new()),
+            ("p3", "cara", 2, player_metrics(), BTreeMap::new()),
+            ("p4", "drew", 3, player_metrics(), BTreeMap::new()),
+            ("p5", "erin", 4, player_metrics(), BTreeMap::new()),
+        ],
+    );
+    let config = UnifiedAssemblerConfig {
+        roster_size: 5,
+        ..Default::default()
+    };
+    let out = assemble_unified_posterior(
+        &input(9, Side::CT, &team, None, &rules, &prices),
+        &config,
+        None,
+        &fast_config(),
+    );
+    let team_pre = out.team.metrics[METRIC_PRE_BUY_MONEY].point.unwrap();
+    let team_post = out.team.metrics[METRIC_POST_BUY_MONEY].point.unwrap();
+    assert!(
+        team_pre > 9000.0 && team_pre < 26000.0,
+        "skewed team pre-buy point should stay near the player prior sum, got {team_pre}"
+    );
+    assert!(
+        team_post > 3000.0 && team_post < 16000.0,
+        "skewed team post-buy point should stay near the player prior sum, got {team_post}"
+    );
+    let cap = f64::from(rules.money_cap);
+    for row in &out.players {
+        for (metric_key, metric) in &row.metrics {
+            let (Some(point), Some(low), Some(high)) = (metric.point, metric.low, metric.high)
+            else {
+                continue;
+            };
+            assert!(
+                low <= point && point <= high,
+                "{metric_key}: {low}..{point}..{high}"
+            );
+            assert!(low >= 0.0, "{metric_key} negative bound {low}");
+            assert!(
+                high <= cap + 1.0,
+                "{metric_key} cap exceeded: {high} > {cap}"
+            );
+        }
+    }
+    for (metric_key, metric) in &out.team.metrics {
+        let (Some(point), Some(low), Some(high)) = (metric.point, metric.low, metric.high) else {
+            continue;
+        };
+        assert!(
+            low <= point && point <= high,
+            "team {metric_key}: {low}..{point}..{high}"
+        );
+        assert!(
+            high <= cap * 5.0 + 1.0,
+            "team {metric_key} cap exceeded: {high} > {}",
+            cap * 5.0
+        );
+    }
+}
+
+#[test]
 fn partial_roster_keeps_unknown_slots_explicit_and_team_point_is_known_plus_latent() {
     let rules = RuleTable::default();
     let prices = PriceTable::default();
@@ -322,6 +438,22 @@ fn partial_roster_keeps_unknown_slots_explicit_and_team_point_is_known_plus_late
     assert!(
         unknown_post > 0.0,
         "unknown slots must not be silently treated as zero"
+    );
+    let team_pre = out.team.metrics[METRIC_PRE_BUY_MONEY].point.unwrap();
+    let team_spent = out.team.metrics[METRIC_SPENT].point.unwrap();
+    assert!(
+        (team_pre - (team_post + team_spent)).abs() < 1e-6,
+        "partial roster team points must preserve pre = post + spent: {team_pre} vs {team_post} + {team_spent}"
+    );
+    let unknown_pre = out.diagnostics.unknown_slot_metrics[METRIC_PRE_BUY_MONEY]
+        .point
+        .expect("latent unknown slot pre band");
+    let unknown_spent = out.diagnostics.unknown_slot_metrics[METRIC_SPENT]
+        .point
+        .expect("latent unknown slot spent band");
+    assert!(
+        (unknown_pre - (unknown_post + unknown_spent)).abs() < 1e-6,
+        "latent unknown-slot points must preserve pre = post + spent: {unknown_pre} vs {unknown_post} + {unknown_spent}"
     );
     assert!(out
         .unknowns

@@ -201,6 +201,10 @@ cargo run --locked -p gegenschlag-engine --bin unified-economy-eval -- --self-te
 
 - Exact team total with narrow Gaussian weighting → importance degeneracy/collapsed quantiles. Use
   hard projection onto feasible non-pinned slots; keep direct facts pinned.
+- Uniform sampling over an asymmetric conservative expert band inflates independent slot means
+  far from the prior point; sample centered on the point while retaining bounded tails, and
+  sanitize final bands for caps/point-inside-band. Partial-roster unknown metrics must also be
+  projected into `pre = post + spent` without overriding exact half-start pre-buy rules.
 - Team/player band coherence only checked at marginals: ensure joint sample sums/invariants are
   maintained by construction (tests cover team=sum, unknown slots, caps, half-start/OT resets,
   pre=post+spent, evidence-once, scoreboard bracket dedup/conflict/mid-round).
