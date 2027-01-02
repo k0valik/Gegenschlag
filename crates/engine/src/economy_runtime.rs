@@ -1648,10 +1648,12 @@ mod tests {
         assert!(subjects.iter().any(|s| **s == EconomySubject::EnemyTeam));
         assert!(!cache.forecasts.is_empty());
         assert_eq!(cache.forecasts.len(), cache.estimates.len());
-        assert!(cache.forecasts.iter().all(|forecast| forecast
-            .assumptions
-            .iter()
-            .any(|assumption| assumption.contains("unified joint posterior"))));
+        assert!(cache.forecasts.iter().all(|forecast| {
+            forecast
+                .assumptions
+                .iter()
+                .any(|assumption| assumption.contains("unified joint posterior"))
+        }));
         assert!(cache
             .forecasts
             .iter()
@@ -2055,6 +2057,22 @@ mod tests {
             item.horizon_steps[0].target_round + 1
         );
         assert!(item.expected.is_some());
+        assert!(item.assumptions.iter().any(|assumption| {
+            assumption.contains("forecast propagated")
+                && assumption.contains("weighted joint posterior sample")
+        }));
+        assert!(item
+            .evidence
+            .sources
+            .iter()
+            .any(|source| source == "joint_forecast_samples"));
+        for step in &item.horizon_steps {
+            let expected = step.expected.as_ref().expect("step expected branch");
+            assert!(expected.assumptions.iter().any(|assumption| {
+                assumption
+                    .contains("expected branch propagated through weighted joint posterior samples")
+            }));
+        }
         let again = forecast_subjects(
             &tracker,
             &model,

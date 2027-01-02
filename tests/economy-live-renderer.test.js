@@ -2532,7 +2532,7 @@ function sampleUnifiedEstimate({ side = 'T', posture = 'has_to_force' } = {}) {
   };
 }
 
-function sampleTeamForecast({ side = 'T', targetRound = 6, label = 'You', identified = true } = {}) {
+function sampleTeamForecast({ side = 'T', targetRound = 6, label = 'You', identified = true, horizon = 1 } = {}) {
   const metric = (point, low, high) => ({
     point,
     low,
@@ -2545,9 +2545,9 @@ function sampleTeamForecast({ side = 'T', targetRound = 6, label = 'You', identi
   return {
     subject: { kind: 'team', side },
     resolved: { kind: 'team', side },
-    fromRound: targetRound - 1,
+    fromRound: targetRound - horizon,
     targetRound,
-    horizon: 1,
+    horizon,
     branches: [],
     expected: {
       scenario: {
@@ -2772,6 +2772,7 @@ test('EconomyShape shapes slice 5 foundation estimates/forecasts/observations/ad
   assert.equal(forecastBoardView.forecastScoreboard.available, true);
   assert.equal(forecastBoardView.forecastScoreboard.source, 'snapshot');
   assert.equal(forecastBoardView.forecastScoreboard.round, 6);
+  assert.equal(forecastBoardView.forecastScoreboard.horizon, 1);
   assert.equal(forecastBoardView.forecastScoreboard.teams.length, 2);
   const ownForecastTeam = forecastBoardView.forecastScoreboard.teams[0];
   assert.equal(ownForecastTeam.side, 'T');
@@ -3341,6 +3342,42 @@ test('economy-live renders next-round projected scoreboard with per-player forec
   }
 });
 
+test('economy-live renders multi-round projected scoreboard with horizon-aware labels', async () => {
+  const snapshot = foundationSnapshot({
+    economyForecasts: [
+      sampleTeamForecast({ side: 'T', targetRound: 8, horizon: 2 }),
+      sampleTeamForecast({ side: 'CT', targetRound: 8, horizon: 2, label: 'Provisional CT', identified: false })
+    ]
+  });
+  const api = {
+    economyLiveStatus: async () => foundationStatus(),
+    economyLiveStart: async () => foundationStatus(),
+    economyLiveGetState: async () => snapshot,
+    economyLiveManualGet: async () => ({ overrides: {}, snapshot }),
+    economyLiveSessionList: async () => ({ sessions: [] }),
+    economyLivePopoutState: async () => ({ open: false, alwaysOnTop: true, bounds: null }),
+    economyLiveForecast: async () => slice5Forecast,
+    economyLiveEstimate: async () => slice5Estimate,
+    economyLiveVisionStatus: async () => ({ available: false, provider: 'stub', capabilities: [] })
+  };
+  const { live } = loadLiveApi({ api });
+  live.handleUpdate({ type: 'snapshot', status: foundationStatus(), snapshot });
+  live.activate();
+  await flushAsync(8);
+  const text = treeText(live.view());
+  for (const expected of [
+    'Round 8 projected scoreboard',
+    'Multi-round (horizon 2)',
+    'Projected bands',
+    'R8',
+    'Full buy',
+    'Unknown roster slots (3)'
+  ]) {
+    assert.ok(text.includes(expected), `multi-round projected scoreboard contains "${expected}"`);
+  }
+  assert.ok(!text.includes('Next-round estimated scoreboard'), 'multi-round title should not say next-round');
+});
+
 test('economy-live compact pop-out shows projected scoreboard forecast rows and team summaries', async () => {
   const snapshot = foundationSnapshot({
     economyForecasts: [
@@ -3374,6 +3411,30 @@ test('economy-live compact pop-out shows projected scoreboard forecast rows and 
     'Provisional CT'
   ]) {
     assert.ok(text.includes(expected), `projected popout contains "${expected}"`);
+  }
+});
+
+test('economy-live compact pop-out labels multi-round projected scoreboard horizon', async () => {
+  const snapshot = foundationSnapshot({
+    economyForecasts: [
+      sampleTeamForecast({ side: 'T', targetRound: 8, horizon: 2 }),
+      sampleTeamForecast({ side: 'CT', targetRound: 8, horizon: 2, label: 'Provisional CT', identified: false })
+    ]
+  });
+  const api = {
+    status: async () => foundationStatus(),
+    start: async () => foundationStatus(),
+    getState: async () => snapshot,
+    popoutState: async () => ({ open: true, alwaysOnTop: true, bounds: null }),
+    onUpdate: () => {},
+    onPopoutState: () => {}
+  };
+  const { ui, text: currentText } = loadPopoutUi({ api });
+  ui.init();
+  await flushAsync(8);
+  const text = currentText();
+  for (const expected of ['Projected scoreboard', 'R8 · H2', 'Full buy', '$700 – $1,700']) {
+    assert.ok(text.includes(expected), `multi-round projected popout contains "${expected}"`);
   }
 });
 

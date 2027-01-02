@@ -37,11 +37,14 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Forecast strategy method label.
 pub const FORECAST_METHOD: &str = "rule_scenario";
 /// Version label for propagated joint-posterior sample forecasts.
-pub const JOINT_SAMPLE_FORECAST_VERSION: &str = "joint-sample-forecast-2026.01.1";
+pub const JOINT_SAMPLE_FORECAST_VERSION: &str = "joint-sample-forecast-2026.01.2";
 /// Deterministic maximum number of weighted joint samples propagated per
 /// horizon-1 forecast (keeps live forecast latency bounded while preserving
 /// the posterior distribution via systematic weighted resampling).
 pub const JOINT_FORECAST_SAMPLE_BUDGET: usize = 32;
+/// Smaller deterministic sample budget for multi-round propagation where each
+/// sample expands through multiple scenario steps.
+pub const JOINT_FORECAST_MULTI_HORIZON_SAMPLE_BUDGET: usize = 16;
 /// Maximum supported multi-round forecast horizon (branch tree is bounded to
 /// keep payloads/evaluation deterministic and small).
 pub const MAX_FORECAST_HORIZON: u32 = 4;
@@ -682,9 +685,8 @@ impl RuleScenarioForecaster {
     }
 
     /// Forecast with weighted joint-posterior samples propagated through the
-    /// deterministic scenario rules. Horizon-1 supports sample propagation;
-    /// subjects without samples (or horizon > 1) fall back to the existing
-    /// band-based forecast path.
+    /// deterministic scenario rules for every supported horizon. Missing
+    /// samples fall back to the existing band-based forecast path.
     pub fn forecast_with_joint_samples(
         &self,
         request: &ForecastRequest,
@@ -748,16 +750,10 @@ impl RuleScenarioForecaster {
                 });
                 continue;
             };
-            let joint_samples = if request.options.horizon == 1 {
-                samples_by_subject
-                    .iter()
-                    .find(|(resolved_key, samples)| {
-                        resolved_key == &resolved && !samples.is_empty()
-                    })
-                    .map(|(_, samples)| samples.as_slice())
-            } else {
-                None
-            };
+            let joint_samples = samples_by_subject
+                .iter()
+                .find(|(resolved_key, samples)| resolved_key == &resolved && !samples.is_empty())
+                .map(|(_, samples)| samples.as_slice());
             let forecast = if let Some(samples) = joint_samples {
                 self.forecast_subject_from_joint_samples(
                     subject.clone(),
@@ -806,8 +802,14 @@ impl RuleScenarioForecaster {
             .iter()
             .find(|candidate| candidate.resolved == opponent_resolved)
             .cloned();
+        let horizon = request.options.horizon;
+        let budget = if horizon > 1 {
+            JOINT_FORECAST_MULTI_HORIZON_SAMPLE_BUDGET
+        } else {
+            JOINT_FORECAST_SAMPLE_BUDGET
+        };
         let mut sample_forecasts: Vec<(f64, EconomyForecast)> = Vec::new();
-        for sample in thin_joint_forecast_samples(samples, JOINT_FORECAST_SAMPLE_BUDGET) {
+        for sample in thin_joint_forecast_samples(samples, budget) {
             let opponent = sample
                 .opponent_estimate
                 .clone()
@@ -826,120 +828,100 @@ impl RuleScenarioForecaster {
         }
         let base = sample_forecasts[0].1.clone();
         let from_round = request.from_round;
-        let target_round = from_round + 1;
+        let target_round = from_round + horizon;
         let regime = IntervalRegime::from_frame(&request.current_observations);
         let role = if request.perspective.local_side == Some(target_side) {
             "own"
         } else {
             "enemy"
         };
-        let mut branch_order: Vec<String> = Vec::new();
-        let mut branch_groups: BTreeMap<String, (ForecastScenario, Vec<(f64, ForecastBranch)>)> =
-            BTreeMap::new();
-        let mut expected_entries: Vec<(f64, ForecastBranch)> = Vec::new();
-        let mut expected_has_all_probabilities = true;
-        for (sample_weight, forecast) in &sample_forecasts {
-            for branch in &forecast.branches {
-                let label = branch.scenario.label.clone();
-                if !branch_order.iter().any(|existing| existing == &label) {
-                    branch_order.push(label.clone());
-                }
-                branch_groups
-                    .entry(label)
-                    .or_insert_with(|| (branch.scenario.clone(), Vec::new()))
-                    .1
-                    .push((*sample_weight, branch.clone()));
-                match branch.scenario.probability {
-                    Some(probability) if probability.is_finite() && probability >= 0.0 => {
-                        expected_entries.push((*sample_weight * probability, branch.clone()));
-                    }
-                    _ => {
-                        expected_has_all_probabilities = false;
-                    }
-                }
-            }
-        }
-        let mut branches = Vec::new();
-        for label in &branch_order {
-            let Some((mut scenario, entries)) = branch_groups.remove(label) else {
-                continue;
-            };
-            let base_weight_sum: f64 = entries.iter().map(|(weight, _)| *weight).sum();
-            let all_probabilities = entries
+        let mut horizon_steps: Vec<ForecastStep> = Vec::new();
+        let (branches, expected) = if horizon == 1 {
+            let sample_branches: Vec<(f64, Vec<ForecastBranch>)> = sample_forecasts
                 .iter()
-                .all(|(_, branch)| branch.scenario.probability.is_some());
-            if all_probabilities && base_weight_sum > 0.0 {
-                let probability = entries
-                    .iter()
-                    .filter_map(|(weight, branch)| Some(*weight * branch.scenario.probability?))
-                    .sum::<f64>()
-                    / base_weight_sum;
-                scenario.probability = Some(probability.clamp(0.0, 1.0));
-            } else {
-                scenario.probability = None;
-            }
-            let weighted_entries: Vec<(f64, ForecastBranch)> = entries
-                .into_iter()
-                .map(|(weight, branch)| {
-                    let probability = branch
-                        .scenario
-                        .probability
-                        .filter(|value| value.is_finite() && *value >= 0.0)
-                        .unwrap_or(1.0);
-                    (weight * probability, branch)
-                })
+                .map(|(weight, forecast)| (*weight, forecast.branches.clone()))
                 .collect();
-            if let Some(branch) = self.aggregate_forecast_samples(
-                scenario,
-                &weighted_entries,
+            let base_expected_assumptions = base
+                .expected
+                .as_ref()
+                .map(|branch| branch.assumptions.clone())
+                .unwrap_or_default();
+            self.aggregate_sample_branches(
+                &sample_branches,
+                target_side,
                 request,
-                false,
                 1,
                 regime,
                 role,
                 target_round,
-            ) {
-                branches.push(branch);
+                &base_expected_assumptions,
+            )
+        } else {
+            if base.horizon_steps.len() != horizon as usize
+                || sample_forecasts
+                    .iter()
+                    .any(|(_, forecast)| forecast.horizon_steps.len() != base.horizon_steps.len())
+            {
+                return self.forecast_subject(subject, resolved, estimate, request);
             }
-        }
+            for (step_index, base_step) in base.horizon_steps.iter().enumerate() {
+                let sample_branches: Vec<(f64, Vec<ForecastBranch>)> = sample_forecasts
+                    .iter()
+                    .map(|(weight, forecast)| {
+                        (*weight, forecast.horizon_steps[step_index].branches.clone())
+                    })
+                    .collect();
+                let base_expected_assumptions = base_step
+                    .expected
+                    .as_ref()
+                    .map(|branch| branch.assumptions.clone())
+                    .unwrap_or_default();
+                let (step_branches, step_expected) = self.aggregate_sample_branches(
+                    &sample_branches,
+                    target_side,
+                    request,
+                    base_step.step,
+                    regime,
+                    role,
+                    base_step.target_round,
+                    &base_expected_assumptions,
+                );
+                if step_branches.is_empty() {
+                    return self.forecast_subject(subject, resolved, estimate, request);
+                }
+                let mut assumptions = base_step.assumptions.clone();
+                for (_, forecast) in &sample_forecasts {
+                    for assumption in &forecast.horizon_steps[step_index].assumptions {
+                        if !assumptions.iter().any(|existing| existing == assumption) {
+                            assumptions.push(assumption.clone());
+                        }
+                    }
+                }
+                let mut unknowns = base_step.unknowns.clone();
+                for (_, forecast) in &sample_forecasts {
+                    for unknown in &forecast.horizon_steps[step_index].unknowns {
+                        if !unknowns.iter().any(|existing| {
+                            existing.path == unknown.path && existing.reason == unknown.reason
+                        }) {
+                            unknowns.push(unknown.clone());
+                        }
+                    }
+                }
+                horizon_steps.push(ForecastStep {
+                    step: base_step.step,
+                    target_round: base_step.target_round,
+                    branches: step_branches,
+                    expected: step_expected,
+                    assumptions,
+                    unknowns,
+                });
+            }
+            let terminal = horizon_steps.last().expect("validated horizon steps");
+            (terminal.branches.clone(), terminal.expected.clone())
+        };
         if branches.is_empty() {
             return self.forecast_subject(subject, resolved, estimate, request);
         }
-        let expected = if expected_has_all_probabilities && !expected_entries.is_empty() {
-            let mut expected_scenario = ForecastScenario::new("expected", target_side);
-            expected_scenario.winner = None;
-            expected_scenario.probability = Some(1.0);
-            expected_scenario.basis = branches
-                .iter()
-                .map(|branch| branch.basis)
-                .fold(EstimateBasis::DeterministicRules, |acc, basis| {
-                    acc.combine(basis)
-                });
-            self.aggregate_forecast_samples(
-                expected_scenario,
-                &expected_entries,
-                request,
-                true,
-                1,
-                regime,
-                role,
-                target_round,
-            )
-            .map(|mut branch| {
-                if let Some(mut assumptions) =
-                    base.expected.as_ref().map(|e| e.assumptions.clone())
-                {
-                    assumptions.push(format!(
-                        "expected branch propagated through weighted joint posterior samples using {}",
-                        JOINT_SAMPLE_FORECAST_VERSION
-                    ));
-                    branch.assumptions = assumptions;
-                }
-                branch
-            })
-        } else {
-            None
-        };
         let mut assumptions = base.assumptions.clone();
         for (_, forecast) in &sample_forecasts {
             for assumption in &forecast.assumptions {
@@ -1000,9 +982,9 @@ impl RuleScenarioForecaster {
             resolved,
             from_round,
             target_round,
-            horizon: 1,
+            horizon,
             branches,
-            horizon_steps: Vec::new(),
+            horizon_steps,
             expected,
             source,
             confidence,
@@ -1018,6 +1000,122 @@ impl RuleScenarioForecaster {
                 .clamp(0.0, 1.0),
             adaptive_context: base.adaptive_context.clone(),
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn aggregate_sample_branches(
+        &self,
+        sample_branches: &[(f64, Vec<ForecastBranch>)],
+        target_side: Side,
+        request: &ForecastRequest,
+        step: u32,
+        regime: IntervalRegime,
+        role: &str,
+        target_round: u32,
+        base_expected_assumptions: &[String],
+    ) -> (Vec<ForecastBranch>, Option<ForecastBranch>) {
+        let mut branch_order: Vec<String> = Vec::new();
+        let mut branch_groups: BTreeMap<String, (ForecastScenario, Vec<(f64, ForecastBranch)>)> =
+            BTreeMap::new();
+        let mut expected_entries: Vec<(f64, ForecastBranch)> = Vec::new();
+        let mut expected_has_all_probabilities = true;
+        for (sample_weight, branches) in sample_branches {
+            for branch in branches {
+                let label = branch.scenario.label.clone();
+                if !branch_order.iter().any(|existing| existing == &label) {
+                    branch_order.push(label.clone());
+                }
+                branch_groups
+                    .entry(label)
+                    .or_insert_with(|| (branch.scenario.clone(), Vec::new()))
+                    .1
+                    .push((*sample_weight, branch.clone()));
+                match branch.scenario.probability {
+                    Some(probability) if probability.is_finite() && probability >= 0.0 => {
+                        expected_entries.push((*sample_weight * probability, branch.clone()));
+                    }
+                    _ => {
+                        expected_has_all_probabilities = false;
+                    }
+                }
+            }
+        }
+        let mut branches = Vec::new();
+        for label in &branch_order {
+            let Some((mut scenario, entries)) = branch_groups.remove(label) else {
+                continue;
+            };
+            let base_weight_sum: f64 = entries.iter().map(|(weight, _)| *weight).sum();
+            let all_probabilities = entries
+                .iter()
+                .all(|(_, branch)| branch.scenario.probability.is_some());
+            if all_probabilities && base_weight_sum > 0.0 {
+                let probability = entries
+                    .iter()
+                    .filter_map(|(weight, branch)| Some(*weight * branch.scenario.probability?))
+                    .sum::<f64>()
+                    / base_weight_sum;
+                scenario.probability = Some(probability.clamp(0.0, 1.0));
+            } else {
+                scenario.probability = None;
+            }
+            let weighted_entries: Vec<(f64, ForecastBranch)> = entries
+                .into_iter()
+                .map(|(weight, branch)| {
+                    let probability = branch
+                        .scenario
+                        .probability
+                        .filter(|value| value.is_finite() && *value >= 0.0)
+                        .unwrap_or(1.0);
+                    (weight * probability, branch)
+                })
+                .collect();
+            if let Some(branch) = self.aggregate_forecast_samples(
+                scenario,
+                &weighted_entries,
+                request,
+                false,
+                step,
+                regime,
+                role,
+                target_round,
+            ) {
+                branches.push(branch);
+            }
+        }
+        let expected = if expected_has_all_probabilities && !expected_entries.is_empty() {
+            let mut expected_scenario = ForecastScenario::new("expected", target_side);
+            expected_scenario.winner = None;
+            expected_scenario.probability = Some(1.0);
+            expected_scenario.basis = branches
+                .iter()
+                .map(|branch| branch.basis)
+                .fold(EstimateBasis::DeterministicRules, |acc, basis| {
+                    acc.combine(basis)
+                });
+            self.aggregate_forecast_samples(
+                expected_scenario,
+                &expected_entries,
+                request,
+                true,
+                step,
+                regime,
+                role,
+                target_round,
+            )
+            .map(|mut branch| {
+                let mut assumptions = base_expected_assumptions.to_vec();
+                assumptions.push(format!(
+                    "expected branch propagated through weighted joint posterior samples using {}",
+                    JOINT_SAMPLE_FORECAST_VERSION
+                ));
+                branch.assumptions = assumptions;
+                branch
+            })
+        } else {
+            None
+        };
+        (branches, expected)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5445,8 +5543,9 @@ mod tests {
         assert_eq!(forecast.horizon, 1);
         assert!(!forecast.branches.is_empty());
         assert!(forecast.expected.is_some());
-        assert!(forecast.assumptions.iter().any(|assumption| assumption
-            .contains("forecast propagated 2 weighted joint posterior sample")));
+        assert!(forecast.assumptions.iter().any(|assumption| {
+            assumption.contains("forecast propagated 2 weighted joint posterior sample")
+        }));
         assert!(forecast
             .evidence
             .sources
@@ -5501,11 +5600,12 @@ mod tests {
     }
 
     #[test]
-    fn joint_samples_fall_back_for_multi_round_horizon_without_banding_regression() {
+    fn joint_samples_propagate_through_multi_round_horizon_steps() {
         let behavior = EnemyBehaviorCalibration::builtin();
         let forecaster =
             RuleScenarioForecaster::new(RuleTable::default(), behavior, versions(), None);
-        let base = team_estimate(12, Side::T, 3000.0, 12000.0, 25000.0);
+        let sample_a = team_estimate(12, Side::T, 3000.0, 12000.0, 25000.0);
+        let sample_b = team_estimate(12, Side::T, 4500.0, 15500.0, 27000.0);
         let request = ForecastRequest {
             from_round: 12,
             perspective: EconomyPerspective::with_local_side(Side::CT),
@@ -5520,7 +5620,7 @@ mod tests {
                 }),
                 ..Default::default()
             },
-            estimates: vec![base.clone()],
+            estimates: vec![sample_a.clone()],
             options: ForecastOptions {
                 horizon: 2,
                 ..Default::default()
@@ -5528,19 +5628,77 @@ mod tests {
             evidence: EvidenceSummary::default(),
         };
         let resolved = ResolvedSubject::Team { side: Side::T };
-        let samples = vec![(
+        let keyed = vec![(
             resolved,
-            vec![JointForecastSample {
-                weight: 1.0,
-                estimate: base,
-                opponent_estimate: None,
-            }],
+            vec![
+                JointForecastSample {
+                    weight: 0.5,
+                    estimate: sample_a,
+                    opponent_estimate: None,
+                },
+                JointForecastSample {
+                    weight: 0.5,
+                    estimate: sample_b,
+                    opponent_estimate: None,
+                },
+            ],
         )];
-        let response = forecaster
-            .forecast_with_joint_samples(&request, &samples)
+        let first = forecaster
+            .forecast_with_joint_samples(&request, &keyed)
             .unwrap();
-        assert_eq!(response.forecasts[0].horizon, 2);
-        assert_eq!(response.forecasts[0].horizon_steps.len(), 2);
+        let second = forecaster
+            .forecast_with_joint_samples(&request, &keyed)
+            .unwrap();
+        assert_eq!(
+            first, second,
+            "multi-round sample-propagated forecast must be deterministic"
+        );
+        let forecast = &first.forecasts[0];
+        assert_eq!(forecast.horizon, 2);
+        assert_eq!(forecast.target_round, 14);
+        assert_eq!(forecast.horizon_steps.len(), 2);
+        assert_eq!(forecast.horizon_steps[0].target_round, 13);
+        assert_eq!(forecast.horizon_steps[1].target_round, 14);
+        assert_eq!(forecast.branches, forecast.horizon_steps[1].branches);
+        assert_eq!(forecast.expected, forecast.horizon_steps[1].expected);
+        assert!(forecast.expected.is_some());
+        assert!(forecast
+            .evidence
+            .sources
+            .iter()
+            .any(|source| source == "joint_forecast_samples"));
+        assert!(forecast.assumptions.iter().any(|assumption| {
+            assumption.contains("forecast propagated 2 weighted joint posterior sample")
+        }));
+        for step in &forecast.horizon_steps {
+            assert!(!step.branches.is_empty());
+            let expected = step.expected.as_ref().expect("step expected branch");
+            assert!(expected.assumptions.iter().any(|assumption| {
+                assumption
+                    .contains("expected branch propagated through weighted joint posterior samples")
+            }));
+            for branch in step.branches.iter().chain(std::iter::once(expected)) {
+                for key in [
+                    METRIC_NEXT_ROUND_PRE_BUY_MONEY,
+                    METRIC_NEXT_ROUND_POST_BUY_MONEY,
+                    METRIC_NEXT_ROUND_SPENT,
+                    METRIC_NEXT_ROUND_EQUIP_VALUE,
+                ] {
+                    let Some(team) = branch.metrics.get(key).and_then(|metric| metric.point) else {
+                        continue;
+                    };
+                    let player_sum: f64 = branch
+                        .players
+                        .iter()
+                        .filter_map(|player| player.metrics.get(key)?.point)
+                        .sum();
+                    assert!(
+                        (team - player_sum).abs() <= 1e-4,
+                        "multi-round team-player forecast coherence mismatch for {key}: team={team} players={player_sum}"
+                    );
+                }
+            }
+        }
     }
     #[test]
     fn joint_samples_aggregate_unobserved_outcome_probability_branches() {

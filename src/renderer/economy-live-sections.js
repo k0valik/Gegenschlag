@@ -636,6 +636,18 @@ const EconomyLiveSections = (() => {
           team.notes?.length ? h('div', { class: 'hint' }, team.notes[0]) : null
         );
       });
+      const horizon = pickNumberOrNull(scoreboard.horizon) || 1;
+      const round = pickNumberOrNull(scoreboard.round);
+      const title =
+        horizon > 1
+          ? round !== null
+            ? `Round ${round} projected scoreboard`
+            : 'Multi-round projected scoreboard'
+          : 'Next-round estimated scoreboard';
+      const hint =
+        horizon > 1
+          ? `Multi-round (horizon ${horizon}) player and team bands propagated from the joint posterior samples through scenario rules. Projections remain provisional bands, not exact balances.`
+          : 'Next-round player and team bands propagated from the joint posterior through scenario rules. Projections remain provisional bands, not exact balances.';
       return h(
         'section',
         {
@@ -645,15 +657,11 @@ const EconomyLiveSections = (() => {
         h(
           'div',
           { class: 'econ-card-head' },
-          h('h3', {}, 'Next-round estimated scoreboard'),
+          h('h3', {}, title),
           h('span', { class: 'econ-meta-chip' }, 'Projected bands'),
-          pickNumberOrNull(scoreboard.round) !== null ? h('span', { class: 'econ-meta-chip' }, `R${scoreboard.round}`) : null
+          round !== null ? h('span', { class: 'econ-meta-chip' }, `R${round}`) : null
         ),
-        h(
-          'div',
-          { class: 'hint' },
-          'Next-round player and team bands propagated from the joint posterior through scenario rules. Projections remain provisional bands, not exact balances.'
-        ),
+        h('div', { class: 'hint' }, hint),
         ...teams
       );
     }
@@ -1693,7 +1701,7 @@ const EconomyLiveSections = (() => {
         estimates: { items: [], source: 'none' },
         forecast: { item: null },
         unified: { available: false, teams: [], round: null },
-        forecastScoreboard: { available: false, source: 'none', teams: [], round: null },
+        forecastScoreboard: { available: false, source: 'none', teams: [], round: null, horizon: 1 },
         context: { notes: [] },
         statusPills: [],
         state: { state: 'loading', title: 'Connecting to the Economy sidecar…', detail: '' }

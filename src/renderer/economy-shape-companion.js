@@ -793,7 +793,8 @@ const EconomyShapeCompanion = (() => {
       available: teams.length > 0,
       source,
       teams,
-      round: pickNumber(teams[0]?.targetRound)
+      round: pickNumber(teams[0]?.targetRound),
+      horizon: pickNumber(teams[0]?.horizon) ?? 1
     };
   }
 

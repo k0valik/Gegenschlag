@@ -303,7 +303,7 @@ const EconomyPopoutUI = (() => {
         estimates: { items: [], source: 'none' },
         forecast: { item: null },
         unified: { available: false, teams: [], round: null },
-        forecastScoreboard: { available: false, source: 'none', teams: [], round: null },
+        forecastScoreboard: { available: false, source: 'none', teams: [], round: null, horizon: 1 },
         context: { notes: [] },
         state: { state: 'loading', title: 'Connecting…', detail: '' }
       };
@@ -457,22 +457,22 @@ const EconomyPopoutUI = (() => {
 
   function renderForecastScoreboard(scoreboard) {
     if (!scoreboard?.available || !scoreboard.teams?.length) return null;
+    const horizon = Number(scoreboard.horizon) > 1 ? Math.round(Number(scoreboard.horizon)) : 1;
+    const roundLabel =
+      scoreboard.round !== null && scoreboard.round !== undefined
+        ? horizon > 1
+          ? `R${scoreboard.round} · H${horizon}`
+          : `R${scoreboard.round}`
+        : horizon > 1
+          ? `H${horizon}`
+          : 'Next round';
     return el(
       'section',
       {
         class: 'pop-card pop-unified pop-forecast-scoreboard',
         'data-econ-popout-decision': 'forecast-scoreboard'
       },
-      el(
-        'h2',
-        {},
-        'Projected scoreboard',
-        el(
-          'span',
-          { class: 'pop-chip' },
-          scoreboard.round !== null && scoreboard.round !== undefined ? `R${scoreboard.round}` : 'Next round'
-        )
-      ),
+      el('h2', {}, 'Projected scoreboard', el('span', { class: 'pop-chip' }, roundLabel)),
       ...scoreboard.teams.map(team => {
         const rows = (team.players || []).map(player =>
           el(

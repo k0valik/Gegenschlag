@@ -92,9 +92,10 @@ are consolidated here so the current backlog lives in one place.
       `baseline|unified-mixture|unified-joint`; forecast consumes unified joint bands; provisional
       aggregate-only calibration fixture; horizon-1 forecast sample propagation (weighted joint
       samples -> deterministic scenario branches, bounded deterministic thinning, team/player
-      coherence). Remaining: full-corpus/LODO validation + fixture refit, vision/OCR calibrated
-      likelihoods/live bridge, optional joint smoothing, horizon >1 joint-sample forecast
-      propagation, short-handed/bot roster-rule calibration, rollout gates.
+      coherence); multi-round horizon >1 joint-sample propagation across each `horizonSteps` slice
+      (2027-01-02). Remaining: full-corpus/LODO validation + fixture refit, vision/OCR calibrated
+      likelihoods/live bridge, optional joint smoothing, short-handed/bot roster-rule calibration,
+      rollout gates.
 - [x] Lightweight unified economy semantic review harness (2027-01-02): `unified-economy-eval
       --review-out <dir>` streams per-demo/round/side/regime team+player estimates side-by-side demo
       truth (`rounds.jsonl`) plus deterministic top-discrepancy `review.md` for agent/human semantic

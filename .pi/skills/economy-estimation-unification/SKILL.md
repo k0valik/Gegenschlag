@@ -223,9 +223,11 @@ cargo run --locked -p gegenschlag-engine --bin unified-economy-eval -- --self-te
   correlated observations, not independent votes.
 - Kill evidence: assisters ≠ killers; death ≠ team equipment loss; unknown weapon class → reward
   distribution/unknown, do not force a class.
-- Forecasts: unified joint bands are input for horizon >1, rules/outcome/interval remain
-  versioned priors; horizon-1 propagates weighted joint samples through the same scenario rules
-  (bounded deterministic thinning, paired opponent samples, branch prior intervals retained); keep
+- Forecasts: unified joint bands seed the scenario forecaster and weighted joint samples propagate
+  through the same deterministic rules for every supported horizon (bounded deterministic thinning
+  — 32 samples for horizon 1, 16 for multi-round — paired opponent samples, each `horizonSteps`
+  slice aggregated independently with branch prior intervals/calibration retained); band fallback
+  remains for absent/incompatible samples; rules/outcome/interval remain versioned priors; keep
   existing legacy fields/snapshots additive.
 - `economyUnified` UI: provisional ranges/bands, explicit unknown slots/provisional identity;
   keep compact popout free of diagnostics dumps.

@@ -871,6 +871,17 @@ calibration/evaluation run.
   `compute_foundation` and `forecast_subjects` wire paired side samples. Tests cover determinism,
   causal future-history invariance, team-player point coherence, dispersion, unobserved-outcome
   branches and integration; no OCR involved.
+- 2027-01-02: ADR-010 multi-round joint-sample forecast propagation implemented: all supported
+  horizons now propagate weighted joint-posterior samples through deterministic scenario rules
+  (bounded deterministic thinning: 32 samples for horizon 1, 16 for horizon >1); each
+  `horizon_steps` slice aggregates branches/expected team+player bands/tags independently, terminal
+  fields mirror the final step, and calibration/outcome/behavior models remain versioned priors.
+  Band-path fallback is now only for absent/incompatible samples. `JOINT_SAMPLE_FORECAST_VERSION`
+  bumped to `joint-sample-forecast-2026.01.2`. Tests cover multi-round determinism, step/branch
+  mirroring, team-player coherence, expected branch provenance and runtime wiring. Companion and
+  compact-popout projected scoreboards now label multi-round horizons explicitly (`Round N projected
+  scoreboard`, `Multi-round (horizon H)` / `RN · HH`) with renderer/popout coverage (39 tests); no
+  OCR involved.
 - 2027-01-02: canonical capture-resolution evaluation normalization implemented (gate
   implementation side): pure Rust plan `core/vision/resolution.rs` (`cs2-evaluation-1080p-v1`)
   and Pillow offline helper/manifest CLI `scripts/vision/frame_normalization.py`; uniform
