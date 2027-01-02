@@ -278,9 +278,14 @@ def audit(capture_dir: Path) -> dict:
                     "health": (gt.get("health") or {}).get("level"),
                 }
                 for key in ("map", "mode"):
-                    if gt.get(key) != link.get(key):
+                    demo_value = gt.get(key)
+                    if demo_value in (None, ""):
+                        info("demo_metadata_unavailable",
+                             f"Extracted demo ground truth has no {key}; cross-check skipped",
+                             demo=demo_name, field=key)
+                    elif demo_value != link.get(key):
                         error("demo_metadata_mismatch", f"Linked demo {key} differs from match-link",
-                              demoValue=gt.get(key), linkValue=link.get(key))
+                              demoValue=demo_value, linkValue=link.get(key))
                 if gt.get("status") != "ok" or (gt.get("health") or {}).get("level") not in (None, "ok"):
                     warn("demo_ground_truth_health", "Extracted demo ground truth reports a health issue",
                          status=gt.get("status"), health=gt.get("health"), warnings=gt.get("warnings"))
@@ -312,24 +317,32 @@ def audit(capture_dir: Path) -> dict:
                                              linked_score.get("t") != final_scores.get("T")):
                             error("demo_score_mismatch", "match-link score differs from extracted demo final score",
                                   demoScore=final_scores, linkScore=linked_score)
-    receipt_times = [p.get("receivedAtMs") for p in payloads]
+    match_path = capture_dir / "payloads.match.ndjson"
+    match_entries = read_ndjson(match_path) if match_path.exists() else []
+    raw_receipt_times = [p.get("receivedAtMs") for p in payloads]
+    if raw_receipt_times and all(isinstance(t, int) for t in raw_receipt_times):
+        if any(g < 0 for g in gaps(raw_receipt_times)):
+            warn("payload_time_nonmonotonic", "GSI receivedAtMs timestamps go backwards")
+    gap_payloads = match_entries or payloads
+    gap_scope = "match" if match_entries else "raw_session"
+    receipt_times = [p.get("receivedAtMs") for p in gap_payloads]
     if receipt_times and all(isinstance(t, int) for t in receipt_times):
         payload_gaps = gaps(receipt_times)
-        if any(g < 0 for g in payload_gaps):
-            warn("payload_time_nonmonotonic", "GSI receivedAtMs timestamps go backwards")
-        elif payload_gaps:
+        if payload_gaps:
             metrics["payloadGapMs"] = {
+                "scope": gap_scope, "payloadCount": len(gap_payloads),
                 "median": statistics.median(payload_gaps), "p95": percentile(payload_gaps, 0.95),
                 "max": max(payload_gaps),
             }
             if max(payload_gaps) > 30000:
-                warn("payload_gap_outlier", "GSI payload receipt has a gap over 30s; nearby frame timing may be stale",
+                warn("payload_gap_outlier", f"{gap_scope} GSI payload receipt has a gap over 30s; "
+                     "nearby frame timing may be stale",
                      p95Ms=percentile(payload_gaps, 0.95), maxMs=max(payload_gaps))
             elif max(payload_gaps) > 10000:
-                info("sparse_payload_gap", "GSI payload receipt has a gap over 10s; this is common in live CS2",
+                info("sparse_payload_gap", f"{gap_scope} GSI payload receipt has a gap over 10s; "
+                     "this is common in live CS2",
                      p95Ms=percentile(payload_gaps, 0.95), maxMs=max(payload_gaps))
 
-    match_path = capture_dir / "payloads.match.ndjson"
     if match_path.exists():
         raw_lines = payload_path.read_text(encoding="utf-8").splitlines()
         match_lines = match_path.read_text(encoding="utf-8").splitlines()
@@ -487,6 +500,66 @@ def self_test() -> int:
         check(report["status"] == "ok" and
               "no_capture_manifest" in {f["code"] for f in report["findings"]},
               "capture without OBS manifest is handled")
+    with tempfile.TemporaryDirectory() as tmp:
+        capture = Path(tmp) / "eval" / "gsi-captures" / "20270101T000000000Z-test"
+        capture.mkdir(parents=True)
+        (capture / "meta.json").write_text(json.dumps({
+            "sessionId": capture.name, "mapName": "de_inferno", "mode": "competitive",
+            "roundsSeen": 1, "payloadCount": 0,
+        }), encoding="utf-8")
+        (capture / "match-link.json").write_text(json.dumps({
+            "sessionId": capture.name, "map": "de_inferno", "mode": "competitive", "roundsSeen": 1,
+            "demo": "demos/demo.dem", "score": {"ct": 13, "t": 4},
+        }), encoding="utf-8")
+        (capture / "payloads.ndjson").write_text("", encoding="utf-8")
+        gt_dir = Path(tmp) / "eval" / "vision" / "ground-truth"
+        gt_dir.mkdir(parents=True)
+        gt_entry = {
+            "demo": "demo.dem", "map": "de_inferno", "mode": None, "status": "ok",
+            "counts": {"rounds": 1}, "health": {"level": "ok"},
+            "outputs": {"rounds": "rounds.json"},
+        }
+        (gt_dir / "index.json").write_text(json.dumps({"demos": [gt_entry]}), encoding="utf-8")
+        (gt_dir / "rounds.json").write_text(json.dumps({
+            "rounds": [{"postScores": {"CT": 13, "T": 4}}],
+        }), encoding="utf-8")
+        report = audit(capture)
+        codes = {f["code"] for f in report["findings"]}
+        check(report["status"] == "ok" and "demo_metadata_unavailable" in codes and
+              "demo_metadata_mismatch" not in codes,
+              "missing demo mode is unavailable metadata rather than a mismatch")
+        gt_entry["mode"] = "wingman"
+        (gt_dir / "index.json").write_text(json.dumps({"demos": [gt_entry]}), encoding="utf-8")
+        report = audit(capture)
+        check(report["status"] == "errors" and
+              "demo_metadata_mismatch" in {f["code"] for f in report["findings"]},
+              "present but conflicting demo mode remains an error")
+    with tempfile.TemporaryDirectory() as tmp:
+        capture = Path(tmp) / "20270101T000000000Z-test"
+        capture.mkdir()
+        (capture / "meta.json").write_text(json.dumps({
+            "sessionId": capture.name, "mapName": "de_inferno", "mode": "competitive",
+            "roundsSeen": 1, "payloadCount": 3,
+        }), encoding="utf-8")
+        (capture / "match-link.json").write_text(json.dumps({
+            "sessionId": capture.name, "map": "de_inferno", "mode": "competitive", "roundsSeen": 1,
+            "matchWindow": {"startLine": 1, "endLine": 2},
+        }), encoding="utf-8")
+        rows = [
+            {"seq": 1, "receivedAtMs": 1000, "raw": {}},
+            {"seq": 2, "receivedAtMs": 16000, "raw": {}},
+            {"seq": 3, "receivedAtMs": 61000, "raw": {}},
+        ]
+        raw_text = "".join(json.dumps(row) + "\n" for row in rows)
+        (capture / "payloads.ndjson").write_text(raw_text, encoding="utf-8")
+        (capture / "payloads.match.ndjson").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows[:2]), encoding="utf-8")
+        report = audit(capture)
+        codes = {f["code"] for f in report["findings"]}
+        check(report["status"] == "ok" and "payload_gap_outlier" not in codes and
+              report["metrics"]["payloadGapMs"]["scope"] == "match" and
+              report["metrics"]["payloadGapMs"]["max"] == 15000,
+              "payload gap audit uses the match window instead of post-game payloads")
     for ok, label in checks:
         print(f"{'ok' if ok else 'not ok'} - {label}")
     print(f"audit-match-archive self-test: {sum(ok for ok, _ in checks)}/{len(checks)} checks")
