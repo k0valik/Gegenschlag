@@ -44,9 +44,9 @@ docs, synthetic fixtures and aggregate metrics belong in git.
   539 reconstructed rounds**, all JSON-valid and explicitly flagged `pro-hltv`. Rio Overpass p1/p2
   remain separate partial fragments rather than being silently rewritten into a synthetic full match.
 
-## BLOCKING GATE — capture/evaluation resolution (must be fixed before ADR-011 or any new hillclimb stage)
+## BLOCKING GATE — capture/evaluation resolution (normalization implemented; fresh 1440p capture validation pending)
 
-**Do not start ADR-011 (multi-frame row tracker) or any other new vision/OCR hillclimb work until this is fixed and re-evaluated.**
+**Do not start ADR-011 (multi-frame row tracker) or any other new vision/OCR hillclimb work until this gate exits (fresh 1440p capture evaluated on the canonical baseline).**
 
 - **Why the existing corpus is 1280×720:** OBS screenshots were requested with a default `imageWidth=1280`
   (`crates/engine/src/capture/config.rs` previously `DEFAULT_IMAGE_WIDTH = 1280` / the capture UI
@@ -66,15 +66,30 @@ docs, synthetic fixtures and aggregate metrics belong in git.
   - 720p (1280×720) → upscale to 1080p;
   - ultrawide → scale to 1080p-class preserving aspect ratio (no stretching; letterbox/pad as
     needed; exact padding policy to be fixed with the implementation).
+- **Normalization implementation (done 2027-01-02):** canonical policy
+  `cs2-evaluation-1080p-v1` is implemented in pure geometry Rust
+  (`crates/engine/src/core/vision/resolution.rs`) and offline Pillow Python
+  (`crates/engine/scripts/vision/frame_normalization.py`), with parity-tested plans and
+  synthetic coverage for 720p/1080p/1440p/4K/ultrawide/4:3. Policy: uniform aspect-preserving
+  fit into 1920×1080, centered, black padding (letterbox for ultrawide, pillarbox for 4:3; no
+  stretching/cropping). `corpus_catalog.py --evaluation-resolution canonical-1080p` normalizes
+  frames in memory before producing ROI crops and records per-frame source/canonical metadata;
+  source mode remains the legacy-compatible default. 1280×720 sources are marked legacy in
+  catalog metadata. Local real 1440p validation (2027-01-01 archived session
+  `20270101T191837466Z-db36d7`, 264 frames, 2560×1440): canonical catalog emitted 264 1920×1080
+  frames with zero legacy sources; killfeed detector ran (217 representatives, presence reps=84,
+  OCR candidates=52) and scoreboard detector ran (14 candidates, 94.7% skipped) on the canonical
+  crops. No raw names/IDs/labels committed.
 - **New data:** the next capture session will be at **1440p**; use it to validate the full-resolution
   capture → 1080p normalization path and rebuild the evaluation baseline. Do not mix downscaled
-  1280×720 corpus metrics with the new 1080p baseline.
+  1280×720 corpus metrics with the new 1080p baseline. Old 1280×720 metrics remain historical/
+  legacy even if normalized.
 - **Explicitly out of scope for now:** colorblind modes, theme variations, and other resolutions
   outside the normalization policy above. Do not spend hillclimb time on those until reopened.
 - **Exit condition for this gate:** full-resolution capture default/config fixed (done: full source
-  resolution = desktop size), 1080p normalization implemented and tested at 1440p/4K/720p/ultrawide,
-  new 1440p capture evaluated, and the old 1280×720 metrics clearly marked historical/legacy in
-  reports. Only then start ADR-011.
+  resolution = desktop size), 1080p normalization implemented and tested at 1440p/4K/720p/ultrawide
+  (done 2027-01-02), new 1440p capture evaluated on the canonical baseline, and the old 1280×720
+  metrics clearly marked historical/legacy in reports. Only then start ADR-011.
 
 ## Working rules for this hillclimb
 
@@ -212,12 +227,13 @@ docs, synthetic fixtures and aggregate metrics belong in git.
 
 ### Immediate remaining work
 
-0. **BLOCKING GATE — fix capture/evaluation resolution first (before ADR-011 or any other hillclimb
-   work):** stop OBS `GetSourceScreenshot` from forcing `imageWidth=1280`; implement canonical
-   1080p evaluation normalization (1440p/4K downscale, 720p upscale, ultrawide scale preserving
-   A/R with padding), validate on the new 1440p capture session, and mark old 1280×720 metrics
-   legacy. Colorblind/theme/other resolutions are explicitly out of scope for now. See BLOCKING
-   GATE above and ADR-011 prerequisite note. Do not start ADR-011 before this exit condition.
+0. **BLOCKING GATE — capture/evaluation resolution first (before ADR-011 or any other hillclimb
+   work):** full-source capture default fixed; canonical 1080p evaluation normalization implemented
+   and synthetically tested for 1440p/4K/720p/ultrawide/4:3 with catalog canonical mode and legacy
+   source metadata. Remaining: evaluate the new 1440p capture on the canonical baseline and keep
+   old 1280×720 metrics marked legacy. Colorblind/theme/other resolutions are explicitly out of scope
+   for now. See BLOCKING GATE above and ADR-011 prerequisite note. Do not start ADR-011 before this
+   exit condition.
 1. **Stage 2 real OCR validation (complete for bounded local corpus; follow-ups open):** real
    medium-tier recognition-only OCR + cache/accuracy measurement done via tracked adapter/harness;
    next: calibrate name-cluster false-hit/ambiguity thresholds, broader corpus/language coverage,
@@ -837,6 +853,15 @@ calibration/evaluation run.
   player 0.806/0.898/0.803/0.962, conflicts 421->89. Remaining gaps remain prior/calibration
   issues (residual `roster_kda` high-cash bias, oracle pre/spent bias/undercoverage, stale team
   buy-tag evidence) rather than sampler/coherence bugs.
+- 2027-01-02: canonical capture-resolution evaluation normalization implemented (gate
+  implementation side): pure Rust plan `core/vision/resolution.rs` (`cs2-evaluation-1080p-v1`)
+  and Pillow offline helper/manifest CLI `scripts/vision/frame_normalization.py`; uniform
+  aspect-preserving fit into 1920x1080 with centered black padding (16:9 fills, ultrawide
+  letterboxed, 4:3 pillarboxed); parity-tested plans at 720p/1080p/1440p/4K/ultrawide/4:3 and
+  deterministic pixel/output tests. `corpus_catalog.py --evaluation-resolution canonical-1080p`
+  normalizes frames, maps ROI boxes into canonical coordinates, records source/canonical metadata
+  and legacy 720p flags; source mode remains legacy-compatible. Fresh 1440p capture validation
+  still pending; ADR-011 remains gated.
 - 2027-01-02: corpus-wide (44 demo: 35 PUG + 9 pro HLTV) review fixes: added explicit
   `roster_complete` observation marker so complete active-roster snapshots shrink short-handed
   rosters, prune stale historical named rows, and stop forcing 5-slot team totals (eval-only

@@ -14,9 +14,12 @@ Do **not** start implementing this tracker on the existing 1280×720 corpus. The
 corpus was downscaled by OBS (`imageWidth=1280`), and the evaluation baseline must first be fixed
 to full-resolution capture normalized to 1080p (1440p/4K downscale, 720p upscale, ultrawide scale
 preserving aspect ratio; new session at 1440p). Colorblind/theme/other resolutions are out of
-scope for now. See the BLOCKING GATE in
-[`docs/vision-hillclimb-log.md`](../../vision-hillclimb-log.md); this ADR may be refined/proposed,
-but implementation starts only after that gate exits.
+scope for now. Status update 2027-01-02: full-source capture default and canonical 1080p
+normalization policy (`cs2-evaluation-1080p-v1`, Rust plan + Python offline helper + catalog
+`canonical-1080p` mode) are implemented and synthetically tested; the gate still requires the new
+1440p capture to be evaluated on that canonical baseline and old 720p metrics to remain legacy. See
+the BLOCKING GATE in [`docs/vision-hillclimb-log.md`](../../vision-hillclimb-log.md); this ADR may be
+refined/proposed, but implementation starts only after that gate exits.
 
 ## Context
 

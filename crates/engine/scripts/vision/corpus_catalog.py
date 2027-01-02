@@ -13,8 +13,15 @@ used. Raw frames/crops/contact sheets stay under the gitignored `eval/` tree.
 Run from the repo root:
 
     python3 crates/engine/scripts/vision/corpus_catalog.py
+    python3 crates/engine/scripts/vision/corpus_catalog.py         --evaluation-resolution canonical-1080p --out eval/vision/corpus-1080p
     python3 crates/engine/scripts/vision/corpus_catalog.py --capture <sessionId|path> [...]
     python3 crates/engine/scripts/vision/corpus_catalog.py --self-test
+
+`--evaluation-resolution canonical-1080p` normalizes each source frame to the
+canonical 1920x1080 evaluation canvas (aspect-preserving fit, centered black
+padding; see `frame_normalization.py`) before cropping ROIs. The default
+`source` mode preserves legacy source-resolution crops for the old 1280x720
+corpus; 1280x720 sources are marked legacy in the catalog metadata.
 
 With no --capture/--session, all capture sessions are rebuilt from scratch.
 With one or more --capture/--session selectors, only those sessions are
@@ -39,6 +46,27 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw, ImageFont
+
+try:
+    from frame_normalization import (
+        CANONICAL_EVALUATION_HEIGHT,
+        CANONICAL_EVALUATION_WIDTH,
+        NORMALIZATION_VERSION,
+        is_legacy_stage0_source,
+        map_source_rect_to_canonical,
+        normalize_image,
+        plan_for_size,
+    )
+except ImportError:  # pragma: no cover - package-style import fallback
+    from .frame_normalization import (
+        CANONICAL_EVALUATION_HEIGHT,
+        CANONICAL_EVALUATION_WIDTH,
+        NORMALIZATION_VERSION,
+        is_legacy_stage0_source,
+        map_source_rect_to_canonical,
+        normalize_image,
+        plan_for_size,
+    )
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 DEFAULT_CAPTURES = REPO_ROOT / "eval" / "gsi-captures"
@@ -669,6 +697,12 @@ def build_session_summary(
     dims_seen = sorted(
         {f"{frame['width']}x{frame['height']}" for frame in session_frames}
     )
+    source_dims_seen = sorted(
+        {
+            f"{frame.get('sourceWidth', frame['width'])}x{frame.get('sourceHeight', frame['height'])}"
+            for frame in session_frames
+        }
+    )
     trigger_counts: dict[str, int] = {}
     phase_counts: dict[str, int] = {}
     match_quality_counts: dict[str, int] = {}
@@ -700,6 +734,12 @@ def build_session_summary(
         "firstFrameId": session_frames[0]["frameId"],
         "lastFrameId": session_frames[-1]["frameId"],
         "dimensions": dims_seen,
+        "sourceDimensions": source_dims_seen,
+        "evaluationMode": (
+            (session_frames[0].get("evaluationNormalization") or {}).get("mode")
+            if session_frames
+            else None
+        ),
         "triggerCounts": trigger_counts,
         "roundPhaseCounts": phase_counts,
         "matchQualityCounts": match_quality_counts,
@@ -740,7 +780,10 @@ def frame_in_capture_match_window(frame_meta: dict, match_link: dict | None) -> 
 
 
 def process_session(
-    session: dict, out_dir: Path, rois_dir: Path
+    session: dict,
+    out_dir: Path,
+    rois_dir: Path,
+    evaluation_resolution: str = "source",
 ) -> tuple[list[dict], list[dict], list[dict], list[dict], dict]:
     """Process one capture session into records, groups, segments, reps and summary."""
     session_id = session["sessionId"]
@@ -806,7 +849,14 @@ def process_session(
         for frame_index, frame_meta in enumerate(frames_meta):
             frame_id = int(frame_meta["frameId"])
             pump_prefetch(frame_index)
-            image, source_sha256, file_size = image_futures.pop(frame_index).result()
+            source_image, source_sha256, file_size = image_futures.pop(frame_index).result()
+            source_width, source_height = source_image.size
+            normalization_plan = None
+            if evaluation_resolution == "canonical-1080p":
+                normalization_plan = plan_for_size(source_width, source_height)
+                image, _ = normalize_image(source_image)
+            else:
+                image = source_image
             width, height = image.size
             source_path = source_paths[frame_index]
 
@@ -817,7 +867,12 @@ def process_session(
             sig_bytes: dict[str, bytes] = {}
             crops_png = {}
             for roi_name in ("killfeed", "scoreboard"):
-                box = roi_box_for_frame(roi_name, width, height)
+                source_box = roi_box_for_frame(roi_name, source_width, source_height)
+                box = (
+                    map_source_rect_to_canonical(normalization_plan, source_box)
+                    if normalization_plan is not None
+                    else source_box
+                )
                 normalized = ROI_DEFINITIONS[roi_name]["normalized"]
                 roi_boxes[roi_name] = {
                     **box,
@@ -913,7 +968,28 @@ def process_session(
                 "format": frame_meta.get("format"),
                 "width": width,
                 "height": height,
+                "sourceWidth": source_width,
+                "sourceHeight": source_height,
                 "dimensions": {"width": width, "height": height},
+                "sourceDimensions": {
+                    "width": source_width,
+                    "height": source_height,
+                },
+                "evaluationNormalization": {
+                    "mode": evaluation_resolution,
+                    "policyVersion": NORMALIZATION_VERSION,
+                    "canonicalEvaluationFrame": normalization_plan is not None,
+                    "canonicalWidth": CANONICAL_EVALUATION_WIDTH,
+                    "canonicalHeight": CANONICAL_EVALUATION_HEIGHT,
+                    "plan": normalization_plan,
+                    "legacyStage0Source": (
+                        is_legacy_stage0_source(normalization_plan)
+                        if normalization_plan is not None
+                        else (
+                            source_width == 1280 and source_height == 720
+                        )
+                    ),
+                },
                 "manifestWidth": frame_meta.get("width"),
                 "manifestHeight": frame_meta.get("height"),
                 "capturedAtMs": frame_meta.get("capturedAtMs"),
@@ -1077,6 +1153,7 @@ def finalize_corpus(
     labels: dict[tuple[str, int], dict],
     overview_sessions: set[str] | None = None,
     merge_sheets: bool = False,
+    evaluation_resolution: str = "source",
 ) -> dict:
     write_jsonl(out_dir / "frames.jsonl", all_frames)
     write_jsonl(out_dir / "representatives.jsonl", representatives)
@@ -1296,6 +1373,40 @@ def finalize_corpus(
                 "signatures/features are computed on downscaled grayscale analysis copies only",
             ],
         },
+        "evaluationNormalization": {
+            "mode": evaluation_resolution,
+            "policyVersion": NORMALIZATION_VERSION,
+            "canonicalWidth": CANONICAL_EVALUATION_WIDTH,
+            "canonicalHeight": CANONICAL_EVALUATION_HEIGHT,
+            "canonicalEvaluationFrame": evaluation_resolution == "canonical-1080p",
+            "legacyStage0SourceFrames": sum(
+                1
+                for frame in all_frames
+                if ((frame.get("evaluationNormalization") or {}).get("legacyStage0Source"))
+                or (
+                    frame.get("sourceWidth") == 1280
+                    and frame.get("sourceHeight") == 720
+                )
+            ),
+            "sourceDimensions": {
+                dim: sum(
+                    1
+                    for frame in all_frames
+                    if f"{frame.get('sourceWidth', frame['width'])}x{frame.get('sourceHeight', frame['height'])}" == dim
+                )
+                for dim in sorted(
+                    {
+                        f"{frame.get('sourceWidth', frame['width'])}x{frame.get('sourceHeight', frame['height'])}"
+                        for frame in all_frames
+                    }
+                )
+            },
+            "notes": [
+                "canonical-1080p normalizes source frames to 1920x1080 with aspect-preserving fit, centered placement and black padding",
+                "source mode keeps legacy source-resolution crops for pre-gate compatibility",
+                "1280x720 sources are marked legacy because they were downscaled capture artifacts, not native 1080p evidence",
+            ],
+        },
         "frameCounts": {
             "total": len(all_frames),
             "sessions": len(session_summaries),
@@ -1394,6 +1505,7 @@ def finalize_corpus(
             "Scoreboard scores are a transparent no-OCR visual heuristic; candidate precision/recall is not guaranteed and labels are seed annotations.",
             "Raw crops, contact sheets and labels stay under gitignored eval/vision/ and are never committed.",
             "Run `python3 crates/engine/scripts/vision/corpus_catalog.py --self-test` for synthetic checks of crop geometry, diff, clustering and scoreboard heuristic.",
+            "Use `--evaluation-resolution canonical-1080p` for the canonical 1920x1080 evaluation baseline; source mode crops are source-resolution and legacy 1280x720 metrics remain historical.",
         ],
     }
     write_json(out_dir / "summary.json", summary)
@@ -1404,7 +1516,12 @@ def process_corpus(
     captures_dir: Path,
     out_dir: Path,
     select_sessions: list[str] | None = None,
+    evaluation_resolution: str = "source",
 ) -> dict:
+    if evaluation_resolution not in ("source", "canonical-1080p"):
+        raise ValueError(
+            f"unsupported evaluation resolution mode: {evaluation_resolution}"
+        )
     sessions, skipped_sessions = discover_sessions(captures_dir)
     if not sessions:
         raise RuntimeError(f"no capture sessions with frames found under {captures_dir}")
@@ -1443,6 +1560,13 @@ def process_corpus(
             if existing_roi not in (None, ROI_PROFILE_ID):
                 raise RuntimeError(
                     "existing corpus ROI profile mismatch; run a full rebuild without --capture"
+                )
+            existing_eval_mode = (
+                existing_summary.get("evaluationNormalization") or {}
+            ).get("mode")
+            if existing_eval_mode not in (None, evaluation_resolution):
+                raise RuntimeError(
+                    "existing corpus evaluation-resolution mode mismatch; run a full rebuild without --capture"
                 )
         old_summaries = {
             entry["sessionId"]: entry
@@ -1492,7 +1616,9 @@ def process_corpus(
             session_segments,
             session_reps,
             session_summary,
-        ) = process_session(session, out_dir, rois_dir)
+        ) = process_session(
+            session, out_dir, rois_dir, evaluation_resolution=evaluation_resolution
+        )
         all_frames.extend(session_frames)
         all_groups.extend(session_groups)
         all_segments.extend(session_segments)
@@ -1555,6 +1681,7 @@ def process_corpus(
         labels,
         overview_sessions=overview_sessions,
         merge_sheets=merge_sheets,
+        evaluation_resolution=evaluation_resolution,
     )
 
 
@@ -1809,6 +1936,21 @@ def run_self_test() -> int:
         and kf_720["right"] == math.ceil(1366 / 1366 * 1280)
         and kf_720["bottom"] == math.ceil(235 / 768 * 720),
         "killfeed floor/ceil scaling mismatch",
+    )
+
+    # 1b. Canonical 1080p evaluation normalization plan and geometry.
+    check(
+        plan_for_size(2560, 1440)["contentWidth"] == CANONICAL_EVALUATION_WIDTH
+        and plan_for_size(2560, 1440)["contentHeight"] == CANONICAL_EVALUATION_HEIGHT
+        and plan_for_size(1280, 720)["contentWidth"] == CANONICAL_EVALUATION_WIDTH
+        and plan_for_size(1280, 720)["offsetX"] == 0
+        and plan_for_size(3440, 1440)["contentWidth"] == CANONICAL_EVALUATION_WIDTH
+        and plan_for_size(3440, 1440)["contentHeight"] == 804
+        and plan_for_size(3440, 1440)["offsetY"] == 138
+        and plan_for_size(1024, 768)["contentWidth"] == 1440
+        and plan_for_size(1024, 768)["offsetX"] == 240
+        and plan_for_size(2560, 1440)["version"] == NORMALIZATION_VERSION,
+        "canonical evaluation normalization plan mismatch",
     )
 
     # 2. Crop preserves source pixels/coordinates (no stretch/resample).
@@ -2144,6 +2286,67 @@ def run_self_test() -> int:
         full_again = process_corpus(captures, out_dir)
         check(full_again["frameCounts"]["total"] == 7, "full rebuild after merge wrong")
 
+        # Canonical evaluation mode normalizes 1440p source frames to 1920x1080
+        # and maps ROI crops into canonical canvas coordinates.
+        canonical_captures = temp / "canonical-captures"
+        canonical_session = canonical_captures / "synthetic-1440p"
+        canonical_frames_dir = canonical_session / "capture" / "frames"
+        canonical_frames_dir.mkdir(parents=True)
+        canonical_pattern = Image.new("RGB", (2560, 1440), (28, 36, 54))
+        canonical_pattern.save(
+            canonical_frames_dir / "frame-00000301.png", format="PNG"
+        )
+        (canonical_session / "capture" / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "format": 0,
+                    "sessionId": "synthetic-1440p",
+                    "frames": [
+                        {
+                            "frameId": 301,
+                            "sessionId": "synthetic-1440p",
+                            "capturedAtMs": 3000000,
+                            "trigger": "timed",
+                            "width": 2560,
+                            "height": 1440,
+                            "format": "png",
+                            "filePath": "capture/frames/frame-00000301.png",
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        canonical_out = temp / "canonical-out"
+        canonical_summary = process_corpus(
+            canonical_captures,
+            canonical_out,
+            evaluation_resolution="canonical-1080p",
+        )
+        canonical_row = read_jsonl(canonical_out / "frames.jsonl")[0]
+        check(
+            canonical_row["width"] == CANONICAL_EVALUATION_WIDTH
+            and canonical_row["height"] == CANONICAL_EVALUATION_HEIGHT
+            and canonical_row["sourceWidth"] == 2560
+            and canonical_row["sourceHeight"] == 1440
+            and canonical_row["evaluationNormalization"]["canonicalEvaluationFrame"]
+            and canonical_row["evaluationNormalization"]["plan"]["contentWidth"]
+            == CANONICAL_EVALUATION_WIDTH
+            and canonical_summary["evaluationNormalization"]["mode"]
+            == "canonical-1080p"
+            and canonical_summary["evaluationNormalization"]["legacyStage0SourceFrames"] == 0,
+            "canonical 1440p evaluation frame metadata mismatch",
+        )
+        canonical_crop = canonical_out / canonical_row["roiCrops"]["scoreboard"]
+        with Image.open(canonical_crop) as crop_image:
+            sb = canonical_row["roiBoxes"]["scoreboard"]
+            check(
+                crop_image.size == (sb["w"], sb["h"])
+                and sb["w"] > 1000
+                and sb["h"] > 500,
+                "canonical scoreboard ROI crop size mismatch",
+            )
+
     print(f"self-test OK ({checks} checks)")
     return 0
 
@@ -2177,6 +2380,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="only process this capture session id/dir and merge into existing output (repeatable); default rebuilds all",
     )
     parser.add_argument(
+        "--evaluation-resolution",
+        choices=("source", "canonical-1080p"),
+        default="source",
+        help=(
+            "evaluation frame policy: source keeps source-resolution crops (legacy / old corpus), "
+            "canonical-1080p normalizes each frame to 1920x1080 with aspect-preserving black padding"
+        ),
+    )
+    parser.add_argument(
         "--self-test",
         action="store_true",
         help="run deterministic synthetic self-tests and exit without reading real frames",
@@ -2194,6 +2406,7 @@ def main(argv: list[str] | None = None) -> int:
         captures.resolve(),
         out_dir.resolve(),
         select_sessions=args.capture_selectors or None,
+        evaluation_resolution=args.evaluation_resolution,
     )
     print(
         json.dumps(
